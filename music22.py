@@ -1,0 +1,866 @@
+"""NVMe-backed recovery of failed Lidarr imports. Writes require a verified trial."""
+
+import contextlib
+import csv
+import fcntl
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import secrets
+import sqlite3
+import time
+
+from music_audio import (
+    AUDIO,
+    RULE,
+    Defect,
+    Review,
+    Retry,
+    mounted,
+    opened,
+    stamp as file_stamp,
+    copy_checked,
+    digest,
+    edit_copy,
+    inventory,
+    relative,
+    sha256_file,
+    verify_copy,
+)
+from music_lidarr import Lidarr, command, compare_audio, origin, positive
+
+DOWNLOADS = Path('/music-downloads')
+LIBRARY = Path('/music-library')
+STAGE = Path('/music-stage')
+DEFAULT = dict(
+    enabled=False,
+    url='',
+    sab_url='',
+    client='SABnzbd',
+    source='',
+    category='music',
+    inbox='/ssd_downloads',
+    sab_path='/ssd_downloads',
+    library='/data/music',
+    stage='/ssd_downloads/books-audio',
+    interval=600,
+    quiet=120,
+    retries=[30, 120, 600],
+    max_tracks=60,
+    max_mb=2048,
+    tolerance_ms=2000,
+    exclude=['karaoke', 'cover version', 'remix', 'live version', 'radio edit', 'hörspiel'],
+    protected_tags=[],
+    formats=['flac', 'mp3'],
+    upgrades=True,
+    tags=True,
+    cover=True,
+    lyrics=False,
+    gain=False,
+    convert=False,
+    gate_confirmed=False,
+    sole_owner=False,
+    block_defects=True,
+    searches=1,
+    search_delay=3600,
+    stalled=3600,
+    playlist=False,
+    recommendations=False,
+    retention_days=30,
+)
+RANGES = dict(
+    searches=(0, 5),
+    search_delay=(300, 86400),
+    interval=(30, 86400),
+    quiet=(30, 86400),
+    max_tracks=(1, 250),
+    max_mb=(32, 16384),
+    tolerance_ms=(0, 5000),
+    stalled=(60, 604800),
+    retention_days=(1, 365),
+)
+PENDING = ('sending', 'sent', 'uncertain')
+FINAL = ('closed', 'held', 'verified', 'quarantine', 'stopped', 'gone', 'finished')
+
+
+class Store:
+    def __init__(self, db):
+        self.db = db
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+        CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, status TEXT, updated INTEGER, data TEXT);
+        CREATE INDEX IF NOT EXISTS music_status ON jobs(status, updated);
+        CREATE TABLE IF NOT EXISTS journal(id TEXT, at INTEGER, status TEXT, reason TEXT);
+        CREATE TABLE IF NOT EXISTS proofs(key TEXT PRIMARY KEY, result TEXT);
+        """)
+        self.config = DEFAULT | self.get('config', {})
+
+    def get(self, k, default=None):
+        row = self.db.execute('SELECT v FROM meta WHERE k=?', (k,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def put(self, k, v):
+        self.db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)', (k, json.dumps(v)))
+
+    def job(self, key):
+        row = self.db.execute('SELECT data FROM jobs WHERE id=?', (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def jobs(self, where='1', args=(), limit=200, offset=0, order='updated DESC'):
+        for (data,) in self.db.execute(
+            'SELECT data FROM jobs WHERE ' + where + ' ORDER BY ' + order + ',id LIMIT ? OFFSET ?',
+            (*args, limit, offset),
+        ):
+            yield json.loads(data)
+
+    def save(self, job, status, reason):
+        stamp = int(time.time())
+        changed = (job.get('status'), job.get('reason')) != (status, reason)
+        job.update(status=status, reason=reason, updated=stamp)
+        with self.db:
+            self.db.execute(
+                'INSERT OR REPLACE INTO jobs VALUES (?,?,?,?)', (job['id'], status, stamp, json.dumps(job))
+            )
+            if changed:
+                self.db.execute('INSERT INTO journal VALUES (?,?,?,?)', (job['id'], stamp, status, reason))
+
+    def pending(self):
+        return self.db.execute(
+            "SELECT COUNT(*) FROM jobs WHERE status IN ('sent','sending','uncertain')"
+        ).fetchone()[0]
+
+
+@contextlib.contextmanager
+def database(ctx, write=True):
+    path = Path(ctx['root'])
+    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (path / 'music.lock').open('a') as lock:
+        if write:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Review('Eine Musikprüfung läuft bereits') from None
+        with contextlib.closing(sqlite3.connect(path / 'music.sqlite', isolation_level=None)) as con:
+            yield Store(con)
+
+
+def configure(db, payload, ctx):
+    old = db.config
+    cfg = old.copy()
+    if not payload.keys() <= set(DEFAULT) | {'key', 'sab_key'}:
+        raise Review('Unbekannte Musikeinstellung')
+    for k, v in payload.items():
+        if k not in DEFAULT:
+            continue
+        if type(v) is not type(DEFAULT[k]):
+            raise Review('Falscher Typ für ' + k)
+        if k in RANGES and not RANGES[k][0] <= v <= RANGES[k][1]:
+            raise Review('Wert außerhalb des Bereichs für ' + k)
+        if isinstance(v, str):
+            if k in ('url', 'sab_url'):
+                v = origin(v) if v else ''
+            elif k == 'source' and v == '':
+                pass
+            elif k in ('inbox', 'sab_path', 'stage', 'library'):
+                relative(v, '/')
+            elif not v.strip() or len(v) > 120 or not v.isprintable():
+                raise Review('Ungültiger Name')
+        if isinstance(v, list):
+            if len(v) > 50:
+                raise Review('Zu viele Einträge')
+            if k in ('retries', 'protected_tags'):
+                if not all(type(n) is int and 0 < n <= 86400 for n in v) or (
+                    k == 'retries' and not (1 <= len(v) <= 8 and min(v) >= 30)
+                ):
+                    raise Review('Ungültige Wartezeiten oder Tag-IDs')
+            elif not all(isinstance(n, str) and 0 < len(n) < 80 and n.strip() for n in v):
+                raise Review('Ungültige Filterliste')
+            elif k == 'formats' and (not v or not set(v) <= {'flac', 'mp3'}):
+                raise Review('Als Format MP3 oder FLAC wählen')
+        cfg[k] = v
+    for prefix in ('', 'sab_'):
+        key = payload.get(prefix + 'key')
+        if key:
+            if not isinstance(key, str) or not key.isascii() or not key.isprintable() or len(key) > 1024:
+                raise Review('Ungültiger API-Schlüssel')
+            cfg[prefix + 'secret'] = ctx['seal'](key)
+        elif old[prefix + 'url'] != cfg[prefix + 'url']:
+            cfg.pop(prefix + 'secret', None)
+    if cfg['source']:
+        source = db.get('clients', {}).get(cfg['source'])
+        if (
+            not source
+            or cfg['client'] != cfg['source']
+            or source['category'] != cfg['category']
+            or source['kind'] in ('soularr', 'slskd')
+        ):
+            raise Review('Ein eindeutiges Clientprofil mit identischem Namen und Kategorie auswählen')
+        cfg['source_profile'] = source
+    else:
+        cfg.pop('source_profile', None)
+    if cfg['enabled'] and not (cfg['url'] and cfg.get('secret')):
+        raise Review('Lidarr-Adresse und API-Schlüssel fehlen')
+    if cfg != old:
+        if db.pending() and (cfg | {'enabled': True}) != (old | {'enabled': True}):
+            raise Review('Übermittelte Aufträge zuerst abgleichen')
+        db.put('auto', False)
+        db.put('tested', None)
+        db.put('last', 0)
+        db.put('config', cfg)
+        db.config = cfg
+
+
+def queue_record(row):
+    fields = (
+        'id',
+        'title',
+        'downloadId',
+        'downloadClient',
+        'outputPath',
+        'status',
+        'trackedDownloadState',
+        'albumId',
+        'artistId',
+        'size',
+        'sizeleft',
+        'timeleft',
+        'indexer',
+        'protocol',
+    )
+    out = {k: row.get(k) for k in fields}
+    if out.get('status') == 'completed':
+        out['timeleft'] = None
+    out['warnings'] = [str(x.get('title', ''))[:300] for x in (row.get('statusMessages') or [])[:8]]
+    return out
+
+
+def identity(cfg, row):
+    return digest([cfg['url'], cfg['client'], row['downloadId'], row.get('albumId'), row.get('artistId')])
+
+
+def ready(cfg, row):
+    from music_clients import TORRENT
+
+    protocol = 'torrent' if cfg.get('source_profile', {}).get('kind') in TORRENT else 'usenet'
+    return (
+        row.get('downloadClient') == cfg['client']
+        and row.get('status') == 'completed'
+        and row.get('sizeleft') == 0
+        and row.get('trackedDownloadState') == 'importFailed'
+        and row.get('protocol') == protocol
+        and row.get('albumId')
+        and row.get('artistId')
+    )
+
+
+def poll(db, api, now):
+    cfg = db.config
+    status = api.get('system/status')
+    if status.get('appName') != 'Lidarr' or not str(status.get('version', '')).startswith('3.'):
+        raise Review('Lidarr-Version nicht für diese API geprüft')
+    rows = api.queue()
+    keys = set()
+    for source in rows:
+        if source.get('downloadClient') != cfg['client'] or not source.get('downloadId'):
+            continue
+        row = queue_record(source)
+        key = identity(cfg, row)
+        if key in keys:
+            duplicate = db.job(key)
+            if duplicate['status'] not in (*PENDING, *FINAL):
+                db.save(duplicate, 'review', 'Mehrfache Download-ID im selben Ziel')
+            continue
+        keys.add(key)
+        job = db.job(key) or {'id': key, 'created': now, 'progress': now}
+        if job.get('status') in (
+            *PENDING,
+            'verified',
+            'quarantine',
+            'stopped',
+            'held',
+            'closed',
+            'preparing',
+        ) or job.get('prep_error'):
+            continue
+        if (
+            job.get('row') == row
+            and job.get('config') == digest(cfg)
+            and job.get('status') not in ('gone', 'waiting')
+        ):
+            continue
+        if job.get('row') != row:
+            job['progress'] = now
+            job['attempts'] = 0
+        job.update(row=row, config=digest(cfg))
+        job.pop('plan', None)
+        job.pop('input_snapshot', None)
+        job.pop('input_files', None)
+        if ready(cfg, row):
+            db.save(job, 'new', 'Abschluss gemeldet, Dateiprüfung im Medienfenster vorgemerkt')
+        elif row['status'] != 'completed' and now - job['progress'] > cfg['stalled']:
+            db.save(job, 'review', 'Kein Fortschritt im eingestellten Zeitraum')
+        else:
+            db.save(job, 'waiting', 'Download läuft oder Lidarr ist noch zuständig')
+    for job in db.jobs(
+        "status IN ('new','waiting','review','retry','trial','ready','approved','finished')", limit=2500
+    ):
+        if job['id'] not in keys:
+            db.save(job, 'gone', 'Nicht mehr in der letzten vollständigen Warteschlange')
+    import cleanup22
+
+    cleanup22.observe(db, getattr(api, 'ctx', {}), rows, now)
+    db.put('version', status['version'])
+    db.put('total', len(keys))
+    db.put('last', now)
+
+
+def folder_of(row, cfg):
+    folder = relative(row['outputPath'], cfg['inbox'])
+    for a, b in ((row['outputPath'], cfg['stage']), (cfg['stage'], row['outputPath'])):
+        if PurePosixPath(a).is_relative_to(b):
+            raise Review('Arbeitsverzeichnis und Eingang überlappen sich')
+    return folder
+
+
+def require_window(ctx):
+    if not ctx['media_allowed']():
+        raise Review('Wartet auf das Medienfenster oder auf die Freigabe der Laufwerke')
+
+
+def refresh(api, cfg, row):
+    rows = [r for r in api.queue() if r.get('downloadId') == row['downloadId']]
+    if len(rows) != 1 or queue_record(rows[0]) != row or not ready(cfg, row):
+        raise Review('Download inzwischen geändert, mehrfach vorhanden oder nicht mehr betroffen')
+    if not (cfg['sole_owner'] and cfg['gate_confirmed']):
+        raise Review('Zuständigkeit und vorhandene Audioprüfung zuerst bestätigen')
+    if cfg.get('source'):
+        from music_clients import require_complete
+
+        require_complete(cfg, api.ctx, cfg['source_profile'], row)
+    else:
+        api.active_sab(row)
+    api.check_idle()
+
+
+def prepare(db, job, folder, entries, ctx):
+    import music_sources22
+    from music_recovery import begin_work, remember
+
+    cfg = db.config
+    mounted(STAGE)
+    token = secrets.token_hex(16)
+    work = STAGE / token
+    work.mkdir(mode=0o750)
+    job.update(work=token, evidence=[], backups=[])
+    begin_work(job, work)
+    db.save(job, 'preparing', 'Unabhängige Arbeitskopien und Toninhalt prüfen')
+    paths = []
+    actions = {a['file']: a for a in job['plan']['actions']}
+    external = music_sources22.prepare(db, ctx, job, job['plan'])
+    for i, (name, stamp) in enumerate(sorted(entries.items())):
+        ext = Path(name).suffix.lower()
+        if ext not in AUDIO:
+            continue
+        path = work / f'{i:04d}{ext}'
+        raw = copy_checked(DOWNLOADS, folder / name, path, stamp)
+        remember(job, path, raw)
+        db.save(job, 'preparing', job['reason'])
+        key = digest([RULE, job['id'], raw])
+        cached = db.db.execute('SELECT result FROM proofs WHERE key=?', (key,)).fetchone()
+        try:
+            proof = json.loads(cached[0]) if cached else verify_copy(path)
+        except Defect:
+            job['defect'] = {'name': name, 'copy': path.name, 'hash': raw}
+            raise
+        if not cached:
+            db.db.execute('INSERT OR REPLACE INTO proofs VALUES (?,?)', (key, json.dumps(proof)))
+        if name not in actions:
+            if not path.is_symlink() and path.stat().st_nlink == 1 and sha256_file(path) == raw:
+                path.unlink()
+            continue
+        item = actions[name]
+        compare_audio(item, proof, cfg)
+        edits = edit_copy(
+            path, item, cfg, proof, DOWNLOADS, folder, entries, external=external.get(str(item['track']))
+        )
+        remember(job, path, sha256_file(path))
+        db.save(job, 'preparing', job['reason'])
+        job['evidence'].append(
+            {
+                'track': item['track'],
+                'old': proof['tags'],
+                'changes': edits,
+                'original': raw,
+                'pcm': proof['pcm'],
+                'copy': job['prep']['files'][path.name]['hash'],
+                'path': path.name,
+            }
+        )
+        if item.get('old_id'):
+            rel = relative(item['old'], cfg['library'])
+            old = work / ('old-' + str(item['old_id']) + Path(rel).suffix)
+            with opened(LIBRARY, rel) as fd:
+                stamp_old = file_stamp(os.fstat(fd))
+            sha = copy_checked(LIBRARY, rel, old, stamp_old)
+            remember(job, old, sha)
+            db.save(job, 'preparing', job['reason'])
+            if old.stat().st_size != item['old_size']:
+                raise Review('Größe der zu ersetzenden Aufnahme stimmt nicht')
+            try:
+                old_proof = verify_copy(old)
+            except Defect:
+                raise Review('Bestehende Datei muss geprüft werden') from None
+            if (
+                old_proof['rate'] > proof['rate']
+                or old_proof['channels'] > proof['channels']
+                or old_proof['bits'] > proof['bits']
+            ):
+                raise Review('Keine eindeutige technische Qualitätsverbesserung')
+            compare_audio(item, old_proof, cfg)
+            job['backups'].append({'old': item['old'], 'copy': old.name, 'hash': sha, 'stamp': stamp_old})
+    if inventory(DOWNLOADS, folder, cfg) != entries:
+        raise Review('Bestand während der Audioprüfung geändert')
+    for item in job['plan']['actions']:
+        proof = next(p for p in job['evidence'] if p['track'] == item['track'])
+        paths.append(str(PurePosixPath(cfg['stage']) / token / proof['path']))
+    return command(job['row'], job['plan'], paths)
+
+
+def process(db, api, ctx, job):
+    from music_recovery import album_open
+
+    cfg, row = db.config, job['row']
+    if job.get('work'):
+        raise Review('Vorheriges Arbeitsverzeichnis vor neuem Versuch prüfen')
+    album_open(db, row['albumId'])
+    if job.get('config') != digest(cfg):
+        raise Review('Regeln geändert, neue Prüfung erforderlich')
+    require_window(ctx)
+    folder = folder_of(row, cfg)
+    album_info = api.album(row)
+    summary = api.snapshot(album_info)
+    job['snapshot'] = summary
+    if not summary['missing'] and not cfg['upgrades']:
+        return db.save(job, 'finished', 'Alle Titel dieser Ausgabe vorhanden')
+    try:
+        entries = inventory(DOWNLOADS, folder, cfg)
+    except FileNotFoundError:
+        if not summary['missing']:
+            return db.save(
+                job, 'finished', 'Alle Titel dieser Ausgabe vorhanden. Download nicht mehr verfügbar.'
+            )
+        raise Review('Download fehlt. Tatsächliche Kataloglücken bleiben sichtbar.') from None
+    plan = api.plan(row, entries, album_info)
+    job['input_snapshot'] = digest(entries)
+    job['input_files'] = sorted(name for name in entries if Path(name).suffix.lower() in AUDIO)
+    prior = job.get('plan', {}).get('revision')
+    approved = job.get('status') in ('trial', 'approved')
+    trial = job.get('status') == 'trial'
+    job['plan'] = plan
+    if plan['issues']:
+        return db.save(job, 'review', plan['issues'][0])
+    if not plan['actions']:
+        return db.save(
+            job,
+            'review' if plan['missing'] else 'finished',
+            'Offene Lücken' if plan['missing'] else 'Kein Import nötig',
+        )
+    auto = db.get('auto') and db.get('tested') == digest(cfg)
+    if (approved and prior != plan['revision']) or not (approved or auto):
+        return db.save(job, 'ready', 'Vorschau bereit, Freigabe erforderlich')
+    if db.pending():
+        raise Review('Vorherigen Auftrag abgleichen')
+    refresh(api, cfg, row)
+    body = prepare(db, job, folder, entries, ctx)
+    require_window(ctx)
+    refresh(api, cfg, row)
+    if api.plan(row, inventory(DOWNLOADS, folder, cfg))['revision'] != plan['revision']:
+        raise Review('Belegung oder Vorschau während der Prüfung geändert')
+    for item in job['evidence']:
+        path = STAGE / job['work'] / item['path']
+        if path.is_symlink() or path.stat().st_nlink != 1 or sha256_file(path) != item['copy']:
+            raise Review('Arbeitskopie verändert')
+    for backup in job['backups']:
+        require_window(ctx)
+        with opened(LIBRARY, relative(backup['old'], cfg['library'])) as fd:
+            if file_stamp(os.fstat(fd)) != backup['stamp']:
+                raise Review('Bestehende Datei seit der Sicherung geändert')
+        if sha256_file(STAGE / job['work'] / backup['copy']) != backup['hash']:
+            raise Review('Rücknahmekopie nicht mehr gültig')
+    require_window(ctx)
+    job.update(body=body, trial=trial, sent_at=int(time.time()))
+    db.save(job, 'sending', 'Vor dem Senden dauerhaft vorgemerkt')
+    response = api.call('command', data=body)
+    job['command'] = positive(response['id'])
+    db.save(job, 'sent', 'Übermittelt, warte auf Auftrag, Historie und neue Trackdateien')
+
+
+def reconcile(db, api, ctx, job, now):
+    if not job.get('command'):
+        job['command'] = api.recover(job['body'])
+        if not job['command']:
+            return db.save(job, 'uncertain', 'Keine eindeutige Antwort, keine doppelte Übermittlung')
+    if api.verify(job):
+        job['expires'] = now + db.config['retention_days'] * 86400
+        db.save(job, 'verified', 'Trackdateien und Importhistorie bestätigt')
+        if job.get('trial') and job['config'] == digest(db.config):
+            db.put('tested', job['config'])
+            db.put('auto', True)
+            for (key,) in db.db.execute("SELECT id FROM jobs WHERE status='ready'").fetchall():
+                db.save(db.job(key), 'new', 'Testimport bestätigt, erneute Prüfung vor Übermittlung')
+        ctx['notify']('music-' + job['id'], 'Musikimport bestätigt · ' + job['row']['title'])
+    elif now - job['sent_at'] > 1800:
+        db.save(job, 'uncertain', 'Zielbeleg unvollständig, weitere Importe gestoppt')
+    else:
+        db.save(job, 'sent', 'Auftragsende, Historie oder neue Trackdatei noch ausstehend')
+
+
+def failure(db, job, exc, now):
+    reason = (
+        str(exc)[:300] if isinstance(exc, Review) else 'Dienst- oder Dateifehler (' + type(exc).__name__ + ')'
+    )
+    if job['status'] == 'verified':
+        return
+    if job['status'] in PENDING:
+        return db.save(job, 'uncertain', 'Keine Wiederholung. ' + reason)
+    if job.get('prep') and not job.get('sent_at') and not isinstance(exc, Defect):
+        from music_recovery import cleanup_failed
+
+        cleanup_failed(job)
+        if job.get('prep_error'):
+            reason += ' · Arbeitsordner prüfen'
+    if isinstance(exc, Defect):
+        return db.save(job, 'quarantine', 'Arbeitskopie isoliert. ' + reason)
+    count = job.get('attempts', 0)
+    if (
+        (isinstance(exc, Retry) or not isinstance(exc, Review))
+        and count < len(db.config['retries'])
+        and job['status'] == 'new'
+    ):
+        job.update(next=now + db.config['retries'][count], attempts=count + 1)
+        return db.save(job, 'retry', reason)
+    db.save(job, 'review', reason)
+
+
+def tick(ctx):
+    now = int(time.time())
+    with database(ctx) as db:
+        cfg = db.config
+        if not cfg['enabled']:
+            return
+        api = Lidarr(cfg, ctx)
+        if now - db.get('last', 0) >= cfg['interval']:
+            try:
+                poll(db, api, now)
+                db.put('error', '')
+                ctx['notify']('music-queue', 'Lidarr-Warteschlange wieder vollständig abrufbar', 'recovered')
+            except Exception as exc:
+                db.put('error', 'Warteschlange nicht aktualisiert (' + type(exc).__name__ + ')')
+                ctx['notify']('music-queue', db.get('error'), 'critical')
+                return
+        if not ctx['media_allowed']():
+            return
+        for job in db.jobs(
+            "status IN ('sent','sending','uncertain','preparing','trial','approved','retry','new')",
+            order="CASE WHEN status IN ('sent','sending','uncertain') THEN 0 WHEN status IN ('trial','approved') THEN 1 ELSE 2 END,updated",
+        ):
+            try:
+                if job['status'] in PENDING:
+                    reconcile(db, api, ctx, job, now)
+                elif job['status'] == 'preparing':
+                    from music_recovery import cleanup_failed
+
+                    cleanup_failed(job)
+                    db.save(job, 'review', 'Unterbrochene Arbeitskopie prüfen')
+                elif job['status'] == 'retry' and job.get('next', 0) > now:
+                    continue
+                else:
+                    if job['status'] == 'retry':
+                        job['status'] = 'new'
+                    process(db, api, ctx, job)
+            except Exception as exc:
+                failure(db, job, exc, now)
+                if job['status'] == 'quarantine' and job.get('defect'):
+                    from music_defects import quarantine
+
+                    try:
+                        quarantine(db, api, ctx, job, now)
+                    except Exception as problem:
+                        reason = (
+                            str(problem)
+                            if isinstance(problem, Review)
+                            else 'Sperre oder Suche nicht bestätigt'
+                        )
+                        db.save(job, 'quarantine', reason)
+                if job['status'] in ('quarantine', 'uncertain'):
+                    ctx['notify']('music-check-' + job['id'], job['reason'], 'critical')
+            break
+        else:
+            import music_batch
+            from music_catalog import scheduled_gaps
+
+            import music_discovery
+
+            if music_discovery.transfer_tick(db, api, ctx):
+                return
+            music_batch.tick(db, api, ctx, now)
+            if db.get('gapWatches'):
+                scheduled_gaps(db, api, ctx, now)
+
+
+def overview(db, payload):
+    cfg = db.config
+    page = payload.get('page', 1)
+    if type(page) is not int or not 1 <= page <= 10000:
+        raise Review('Ungültige Seite')
+    jobs = []
+    for job in db.jobs(limit=50, offset=(page - 1) * 50):
+        plan = job.get('plan') or job.get('snapshot', {})
+        jobs.append(
+            dict(
+                id=job['id'],
+                status=job['status'],
+                title=job['row']['title'],
+                client=job['row']['downloadClient'],
+                download=job['row']['downloadId'],
+                reason=job['reason'],
+                updated=job['updated'],
+                locked=bool(job.get('work') or job.get('block_requested') or job.get('undo_for')),
+                revision=plan.get('revision'),
+                actions=len(plan.get('actions', [])),
+                missing=len(plan.get('missing', [])),
+            )
+        )
+    return dict(
+        config={k: cfg[k] for k in DEFAULT},
+        has_key=bool(cfg.get('secret')),
+        has_sab=bool(cfg.get('sab_secret')),
+        version=db.get('version'),
+        last=db.get('last'),
+        total=db.get('total'),
+        warning=db.get('error'),
+        tested=db.get('tested') == digest(cfg),
+        auto=db.get('auto', False),
+        pending=db.pending(),
+        jobs=jobs,
+        page=page,
+        counts=dict(db.db.execute('SELECT status,COUNT(*) FROM jobs GROUP BY status')),
+        history=[
+            dict(id=k, stamp=t, state=s, reason=r)
+            for k, t, s, r in db.db.execute('SELECT * FROM journal ORDER BY rowid DESC LIMIT 50')
+        ],
+    )
+
+
+def ask(db, api, ctx, job, task, payload):
+    if task not in ('music.match', 'music.metadata', 'music.cleanup', 'music.gaps'):
+        raise Review('Unbekannte Aufgabe')
+    plan = job.get('plan', {})
+    additional = {'tracks': plan.get('missing', [])[:20]}
+    if task in ('music.match', 'music.metadata') and job.get('input_snapshot'):
+        from music_evidence22 import evidence
+
+        additional = evidence(db, api, ctx, job, payload.get('source_index'))
+    return ctx['ai'](
+        task,
+        dict(
+            title=job['row']['title'],
+            artist=plan.get('artist', ''),
+            album=plan.get('album', ''),
+            context=job['reason'],
+            **additional,
+            candidates=[
+                dict(id=str(t['track']), title=t['title'], status=t['status'])
+                for t in plan.get('tracks', [])[:25]
+            ],
+        ),
+    )
+
+
+def _handle(action, payload, ctx):
+    if not isinstance(payload, dict):
+        raise Review('Ungültige Musik-Anfrage')
+    if action.startswith('cleanup_'):
+        import cleanup22
+
+        return cleanup22.handle(action[len('cleanup_') :], payload, ctx)
+    if action.startswith('discovery_'):
+        import music_discovery
+
+        return music_discovery.handle(action[len('discovery_') :], payload, ctx)
+    readonly = action in ('status', 'overview', 'list', 'history', 'csv')
+    with database(ctx, not readonly) as db:
+        cfg = db.config
+        api = Lidarr(cfg, ctx)
+        if action.startswith('batch_'):
+            import music_batch
+
+            if not cfg['enabled']:
+                raise Review('Musikprofil aktivieren')
+            return music_batch.handle(db, api, ctx, action[len('batch_') :], payload)
+        if action.startswith('metadata_'):
+            import music_metadata
+
+            return music_metadata.handle(db, api, ctx, action[len('metadata_') :], payload)
+        if action in ('profiles', 'profile', 'inspect'):
+            import music_clients
+
+            return music_clients.handle(db, ctx, action, payload)
+        if action in ('status', 'overview', 'list'):
+            return overview(db, payload)
+        if action == 'csv':
+            out = io.StringIO()
+            w = csv.writer(out, delimiter=';')
+            w.writerow(['Zeit', 'ID', 'Zustand', 'Grund'])
+            for k, t, s, r in db.db.execute('SELECT * FROM journal ORDER BY rowid DESC LIMIT 2000'):
+                w.writerow([t, k, s, ("'" + r if r.lstrip().startswith(('=', '+', '-', '@')) else r)])
+            return {'csv': out.getvalue()}
+        if action == 'save':
+            configure(db, payload, ctx)
+            return overview(db, {})
+        if action == 'webhook':
+            if payload.get('source') == 'tidarr':
+                from music_batch import tidarr
+
+                return tidarr(db, payload)
+            # Lidarr events are wakeups only. Never accept paths, commands or identity.
+            event = str(payload.get('eventType', '')).lower()
+            if event == 'test':
+                return {'ok': True}
+            if event not in ('importfailure', 'downloadfailure', 'downloadfailed', 'importfailed'):
+                raise Review('Unbekanntes Lidarr-Ereignis')
+            db.put('last', 0)
+            return {'ok': True}
+        if action == 'auto':
+            if type(payload.get('enabled')) is not bool or (
+                payload['enabled'] and db.get('tested') != digest(cfg)
+            ):
+                raise Review('Zuerst einen Testimport bestätigen und vollständig abgleichen')
+            db.put('auto', payload['enabled'])
+            if payload['enabled']:
+                for (key,) in db.db.execute("SELECT id FROM jobs WHERE status='ready'").fetchall():
+                    db.save(db.job(key), 'new', 'Erneute Prüfung nach Fortsetzung')
+            return overview(db, {})
+        if action == 'poll':
+            if not cfg['enabled']:
+                raise Review('Profil zuerst aktivieren')
+            poll(db, api, int(time.time()))
+            db.put('error', '')
+            return overview(db, {})
+        if action in (
+            'diagnostics',
+            'unmapped',
+            'rescan',
+            'catalog',
+            'playlist',
+            'discover',
+            'discography',
+            'aiPlaylist',
+        ):
+            if not cfg['enabled']:
+                raise Review('Profil zuerst aktivieren')
+            from music_catalog import catalog
+
+            require_window(ctx)
+            return catalog(db, api, ctx, action, payload)
+        key = payload.get('id')
+        job = db.job(key) if isinstance(key, str) else None
+        if not job:
+            raise Review('Unbekannter Import')
+        if action in ('resolution_preview', 'resolution'):
+            from music_recovery import resolution
+
+            return resolution(db, api, ctx, job, payload, action == 'resolution')
+        if action == 'discard_preparation':
+            from music_recovery import release_preparation
+
+            if (
+                job.get('status') not in ('stopped', 'gone', 'review', 'finished', 'quarantine')
+                or job.get('block_id')
+                or payload.get('work') != job.get('work')
+                or payload.get('confirm') is not True
+            ):
+                raise Review('Nur geprüfte ungesendete Kopien freigeben')
+            release_preparation(job)
+            db.save(job, 'stopped', 'Ungesendete Arbeitskopien entfernt')
+            return overview(db, {})
+        if action == 'gap_watch':
+            from music_catalog import watch
+
+            return watch(db, job, payload)
+        if action == 'history':
+            job['gapWatch'] = db.get('gapWatches', {}).get(job['id'], {})
+            job['gapHistory'] = db.get('gaps:' + job['id'], [])
+            return job
+        if action == 'gaps':
+            from music_catalog import gaps
+
+            if not cfg['enabled'] or job['config'] != digest(cfg):
+                raise Review('Aktueller Katalog und aktive Verbindung erforderlich')
+            require_window(ctx)
+            return gaps(db, api, ctx, job, payload.get('ai') is True)
+        if action == 'ai':
+            return ask(db, api, ctx, job, payload.get('task'), payload)
+        if action in ('trial', 'approve'):
+            if (
+                job['status'] != 'ready'
+                or job.get('config') != digest(cfg)
+                or not cfg['enabled']
+                or not cfg['sole_owner']
+                or not cfg['gate_confirmed']
+                or db.pending()
+                or not (cfg.get('source') or cfg.get('sab_secret') and cfg['sab_url'])
+                or not payload.get('revision')
+                or payload.get('revision') != job['plan']['revision']
+            ):
+                raise Review('Aktuelle Vorschau, bestätigter Prüfweg und Zugang zu SABnzbd erforderlich')
+            if action == 'trial':
+                if db.get('tested') == digest(cfg) or next(db.jobs("status='trial'", limit=1), None):
+                    raise Review('Ein Test ist bereits vorgemerkt oder abgeschlossen')
+                db.save(job, 'trial', 'Testimport mit anschließender Automatik vorgemerkt')
+            else:
+                if db.get('tested') != digest(cfg):
+                    raise Review('Testimport fehlt')
+                db.save(job, 'approved', 'Einzelfreigabe vorgemerkt')
+        elif action == 'stop' and job['status'] not in (*PENDING, *FINAL):
+            db.save(job, 'stopped', 'Angehalten, Quelldaten bleiben erhalten')
+        elif action == 'rollback':
+            from music_recovery import rollback
+
+            if job.get('undo_for'):
+                raise Review('Rücknahme bereits durchgeführt')
+            rollback(db, api, ctx, job, payload)
+        elif action == 'purge':
+            from music_recovery import release_storage
+
+            release_storage(db, job, int(time.time()))
+        elif action == 'restore':
+            from music_defects import restore
+
+            restore(db, api, ctx, job, payload.get('block_id'))
+        elif action == 'replacement':
+            from music_defects import replacement
+
+            replacement(db, ctx, job, int(time.time()))
+        elif (
+            action == 'retry'
+            and job['status'] not in (*PENDING, 'verified', 'gone', 'held', 'closed')
+            and not job.get('work')
+            and not job.get('undo_for')
+            and not job.get('block_requested')
+        ):
+            job.update(attempts=0)
+            job.pop('plan', None)
+            db.save(job, 'new', 'Erneute Prüfung vorgemerkt')
+            db.put('last', 0)
+        else:
+            raise Review('Aktion für diesen Zustand nicht zulässig')
+        return overview(db, {})
+
+
+def handle(action, payload, ctx):
+    try:
+        return _handle(action, payload, ctx)
+    except Review as exc:
+        raise ValueError(str(exc)) from None

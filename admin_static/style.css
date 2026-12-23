@@ -54,3 +54,23 @@
   .delivery-stages { grid-template-columns:1fr; gap:.25rem; }
   .delivery-stages dd { margin-bottom:.5rem; }
 }
+.sidebar{overflow-y:auto}
+.ba22{overflow-wrap:anywhere;min-width:0}
+.ba22 .panel{margin-bottom:18px}
+.ba22 .schedule-fields,.ba22 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:14px;align-items:end;margin:12px 0}
+.ba22 details>summary{cursor:pointer;color:var(--accent);font-weight:650}
+.ba22 input:not([type=checkbox]),.ba22 textarea,.ba22 select{width:100%;min-width:0;padding:10px;border-radius:8px;color:inherit;background:white;border:1px solid var(--line);font:inherit}
+.ba22 textarea{min-height:84px;resize:vertical;margin:10px 0}
+.ba22 input[type=checkbox]{width:auto;margin-right:8px;accent-color:var(--accent)}
+.ba22 label{font-size:13px;font-weight:600;display:block}
+.ba22 input,.ba22 select{margin-top:5px}
+.ba22 .help{color:var(--muted);font-size:13px;line-height:1.55}
+.ba22 pre{white-space:pre-wrap;overflow:auto;max-height:300px;padding:12px;background:#f2f5fa;border-radius:8px}
+.ba22 .record{border-top:1px solid var(--line);padding:16px 0}
+.ba22 .record h3{margin:0 0 6px}
+.ba22 .card-actions{align-items:center}
+.ba22 a{font-weight:650;color:var(--accent)}
+.ba22 button:focus-visible,.ba22 summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.ba22 button[aria-pressed=true]{background:var(--accent);color:white}
+@media(min-width:960px){.sidebar nav{max-height:calc(100vh - 212px);overflow-y:auto}.sidebar .nav-item{padding:10px 12px}}
+@media(max-width:959px){.ba22 .panel{padding:16px}.ba22 .card-actions{gap:7px}}

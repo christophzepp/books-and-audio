@@ -1,6 +1,11 @@
 # Books & Audio
 
-**Öffentliche Beta · v0.1.0-beta.21**
+**Books & Audio · v0.1.0-beta.22**
+
+Hörpositionen und Lesestände synchronisieren, Hörspielreihen sortieren und Musikimporte prüfen. Unter **Wartung** lassen sich Zeitfenster und Abhängigkeiten planen. Unter **KI** kannst du Anbieter und Modell je Aufgabe wählen. Alle Bereiche funktionieren auch ohne KI.
+
+**Vor dem Wechsel von Beta 21** bitte die [Migration](MIGRATION22.md) lesen. Das neue Dockge-Profil führt die Prozesse in einem gemeinsamen Container aus. Die bisherige Compose-Datei durch einen vorbereiteten, überprüften Entwurf ersetzen. [Funktionsumfang und Tests](BETA22.md) · [Hörspielregeln](SERIES22.md) · [Musik](MUSIC22.md) · [KI und Werkzeuge](AI22.md) · [Nachtlauf](HOST22.md)
+
 
 Unter **Podcasts** findest du offene Zustellungen an Floppy mit Grund, letztem Versuch und einem Link zur Folge. Eine optionale Meldung weist auf ausstehende Zustellungen nach wiederholten Floppy-Abrufen hin. Die Übersicht zeigt außerdem das Ergebnis der letzten isolierten Wiederherstellungsprobe für Hauptdienst und gPodder-Relay. [Sicherung prüfen](RESTORE.md)
 
@@ -32,9 +37,9 @@ Die deutsche Weboberfläche zeigt zuerst Titel mit Handlungsbedarf. Bücher, Hö
 
 Füge die [fertige Compose-Datei](compose.dockge.yaml) in einen neuen Dockge-Stack ein, setze `BOOKS_AUDIO_HOST` auf den Namen oder die IP deines Servers und wähle **Deploy**. Dockge lädt das fertige Image `ghcr.io/christophzepp/books-and-audio:beta` für AMD64 oder ARM64. Spätere Versionen installierst du über **Update** im selben Stack. Die [Dockge-Anleitung](DOCKGE.md) erklärt Anmeldung, Datenspeicherung und Versionswahl.
 
-## Mit Docker ausprobieren
+## Lokalen Basisabgleich mit getrennter Entwicklungs-Compose ausprobieren
 
-Du brauchst Docker mit Compose v2. Diese Schritte starten eine **leere, pausierte Instanz** auf dem eigenen Rechner. Es sind weder Medienkonten noch Beispieldaten hinterlegt.
+Für die neuen Module verwende das vollständige Dockge-Profil oben. Die lokale Entwicklungsdatei startet den bisherigen Basisabgleich. Du brauchst Docker mit Compose v2. Diese Schritte starten eine **leere, pausierte Instanz** auf dem eigenen Rechner. Es sind weder Medienkonten noch Beispieldaten hinterlegt.
 
 ```sh
 git clone https://github.com/christophzepp/books-and-audio.git

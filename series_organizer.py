@@ -129,7 +129,8 @@ def receive(queue, key):
 
         def do_POST(self):
             source = self.path.removeprefix('/imports/')
-            if self.path != '/imports/' + source or source not in ARR | {'shelfmark'}:
+            extra = {'local', 'tidarr'} if hasattr(queue, 'series_ctx') else set()
+            if self.path != '/imports/' + source or source not in ARR | {'shelfmark'} | extra:
                 self.send_error(404)
                 return
             auth = self.headers.get('Authorization', '')
@@ -147,7 +148,11 @@ def receive(queue, key):
                     self.send_error(413)
                     return
                 event = json.loads(self.rfile.read(size))
-                job = from_event(source, event)
+                if hasattr(queue, 'series_ctx'):
+                    from series22_import import from_webhook
+                    job = from_webhook(queue.series_ctx, source, event)
+                else:
+                    job = from_event(source, event)
                 if job:
                     queue.enqueue(job)
             except (ValueError, KeyError, TypeError, AttributeError):

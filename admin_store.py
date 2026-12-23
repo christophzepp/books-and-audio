@@ -159,7 +159,8 @@ class AdminStore:
     def status(self):
         try: value = json.loads((self.control / 'status.json').read_text())
         except (OSError, ValueError):
-            value = {'summary': {'healthy': False}, 'books': [], 'blocked': [], 'message': 'Warte auf den Sync-Dienst'}
+            value = {'summary': {'healthy': False}, 'books': [], 'blocked': [], 'message': 'Warte auf den Sync-Dienst',
+                     'paused': self.paused()}
         age = max(0, time.time() - value.get('published_at', 0))
         value['stale'] = age > 180
         value['age_seconds'] = round(age)

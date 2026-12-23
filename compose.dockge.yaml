@@ -21,50 +21,88 @@ services:
       - state:/state
       - control:/state/control
 
-  web:
+  books-audio:
     <<: *service
     restart: unless-stopped
+    mem_limit: "${BOOKS_AUDIO_MEMORY:-1024m}"
+    pids_limit: 192
+    stop_grace_period: 60s
     depends_on:
       init:
         condition: service_completed_successfully
+    command: [python, runtime22.py]
     environment:
       ADMIN_ALLOWED_HOSTS: "localhost,127.0.0.1,${BOOKS_AUDIO_HOST:-localhost}"
       ADMIN_KEY_FILE: /keys/secret.key
+      BA22_ROOT: /state/automation22
+      BOOK_PROGRESS_ADMIN_CONTROL: "1"
+      BA22_NOTIFY_HOSTS: "${BA22_NOTIFY_HOSTS:-ntfy.sh,discord.com}"
+      MUSIC_WEBHOOK_KEY_FILE: "${MUSIC_WEBHOOK_KEY_FILE:-}"
+      SERIES_STATE: /state/series-status
+      SERIES_SETTINGS: /state/series-control/settings.json
+      SERIES_DRAMA_MOUNT: /series-write
+      SERIES_INTAKE_ROOT: /series-intake
+      LISTENARR_ORIGIN: "${SERIES_LISTENARR_URL:-}"
+      LISTENARR_KEY_FILE: "${SERIES_LISTENARR_KEY_FILE-/series-config/listenarr.key}"
+      LISTENARR_CONFIG_FILE: "${SERIES_LISTENARR_CONFIG_FILE:-}"
+      SERIES_SPECIAL_ASINS: "${SERIES_SPECIAL_ASINS:-}"
+      SERIES_MAINTENANCE_LOCK_DIR: "${SERIES_MAINTENANCE_LOCK_DIR:-}"
+      SERIES_IMPORT_KEY_FILE: "${SERIES_IMPORT_KEY_FILE:-}"
+      SERIES_READARR_ORIGIN: "${SERIES_READARR_ORIGIN:-}"
+      SERIES_READARR_KEY_FILE: "${SERIES_READARR_KEY_FILE:-}"
+      SERIES_BOOKSHELF_ORIGIN: "${SERIES_BOOKSHELF_ORIGIN:-}"
+      SERIES_BOOKSHELF_KEY_FILE: "${SERIES_BOOKSHELF_KEY_FILE:-}"
+      SERIES_CHAPTARR_ORIGIN: "${SERIES_CHAPTARR_ORIGIN:-}"
+      SERIES_CHAPTARR_KEY_FILE: "${SERIES_CHAPTARR_KEY_FILE:-}"
+      SERIES_RMAB_ORIGIN: "${SERIES_RMAB_ORIGIN:-}"
+      SERIES_RMAB_KEY_FILE: "${SERIES_RMAB_KEY_FILE:-}"
+      SERIES_ABS_ORIGIN: "${SERIES_ABS_ORIGIN:-}"
+      SERIES_ABS_KEY_FILE: "${SERIES_ABS_KEY_FILE:-}"
+      SERIES_ABS_LIBRARY_ID: "${SERIES_ABS_LIBRARY_ID:-}"
+      SERIES_ABS_RMAB_ROOT: "${SERIES_ABS_RMAB_ROOT:-}"
+      SERIES_ABS_DRAMA_LIBRARY_ID: "${SERIES_ABS_DRAMA_LIBRARY_ID:-}"
+      SERIES_ABS_DRAMA_ROOT: "${SERIES_ABS_DRAMA_ROOT:-}"
+      SERIES_JELLYFIN_ORIGIN: "${SERIES_JELLYFIN_ORIGIN:-}"
+      SERIES_JELLYFIN_KEY_FILE: "${SERIES_JELLYFIN_KEY_FILE:-}"
+      SERIES_JELLYFIN_LIBRARY_ID: "${SERIES_JELLYFIN_LIBRARY_ID:-}"
+      SERIES_JELLYFIN_USER_ID: "${SERIES_JELLYFIN_USER_ID:-}"
+      SERIES_JELLYFIN_ROOT: "${SERIES_JELLYFIN_ROOT:-}"
     ports:
       - "${BOOKS_AUDIO_BIND:-0.0.0.0}:${BOOKS_AUDIO_PORT:-8790}:8790"
+      # Optional nach Einrichtung der Webhooks oder MCP
+      # - "127.0.0.1:8793:8793"
+      # - "127.0.0.1:8791:8791"
     volumes:
+      - config:/installation:ro
       - web_key:/keys:ro
       - web:/admin-state
+      - state:/state
+      - control:/state/control
       - control:/admin-state/control
+      # Für aktivierte Module passende absolute Hostpfade in Dockge eintragen.
+      # - /run/books-audio-host:/host-bridge:ro
+      # - /run/lock:/server-locks:ro
+      # - ./series-config:/series-config:ro
+      # - /mnt/storage/audio-dramas:/audio-dramas:ro
+      # - /mnt/storage/audio-dramas:/series-write:rw
+      # - /mnt/storage/audiobooks:/audiobooks:ro
+      # - /mnt/storage/ebooks:/ebooks:ro
+      # - /mnt/storage/podcasts:/podcasts:ro
+      # - ./series-intake:/series-intake:ro
+      # - /mnt/storage/music:/music-library:ro
+      # - /opt/downloads:/music-downloads:ro
+      # - /opt/downloads/books-audio:/music-stage:rw
       # Optional bei installiertem Tracking-Stack. Den tatsächlichen NVMe-Pfad verwenden.
       # - /opt/stacks/books-audio-tracking/tracking/state:/tracking-readonly:ro
       # Für Adressfreigaben in beiden Stacks dieselben beiden Hostpfade eintragen.
       # - /opt/stacks/books-audio-tracking/tracking/proof:/tracking-proof:ro
       # - /opt/stacks/books-audio-tracking/tracking/address-approvals:/tracking-alias:rw
     healthcheck:
-      test: [CMD, python, admin_web.py, --health]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-
-  worker:
-    <<: *service
-    restart: unless-stopped
-    depends_on:
-      init:
-        condition: service_completed_successfully
-    environment:
-      BOOK_PROGRESS_ADMIN_CONTROL: "1"
-    command: [python, sync.py, --config, /installation/current/config.json, --credentials, /installation/current/credentials.enc, --key, /installation/current/secret.key, --apply, --loop]
-    volumes:
-      - config:/installation:ro
-      - state:/state
-      - control:/state/control
-    healthcheck:
-      test: [CMD, python, sync.py, --health]
+      test: [CMD, python, runtime22.py, --health]
       interval: 20s
-      timeout: 5s
+      timeout: 15s
       retries: 5
+      start_period: 30s
 
   restore-check:
     <<: *service
@@ -90,52 +128,6 @@ services:
         target: /result
         volume: {subpath: restore-check, nocopy: true}
 
-  series-organizer:
-    <<: *service
-    profiles: [hoerspiele]
-    restart: unless-stopped
-    depends_on:
-      init:
-        condition: service_completed_successfully
-    command: [python, series_organizer.py, --loop]
-    environment:
-      LISTENARR_ORIGIN: "${SERIES_LISTENARR_URL:-}"
-      LISTENARR_KEY_FILE: "${SERIES_LISTENARR_KEY_FILE-/series-config/listenarr.key}"
-      LISTENARR_CONFIG_FILE: "${SERIES_LISTENARR_CONFIG_FILE:-}"
-      SERIES_SPECIAL_ASINS: "${SERIES_SPECIAL_ASINS:-}"
-      SERIES_MAINTENANCE_LOCK_DIR: "${SERIES_MAINTENANCE_LOCK_DIR:-}"
-      SERIES_IMPORT_KEY_FILE: "${SERIES_IMPORT_KEY_FILE:-}"
-      SERIES_READARR_ORIGIN: "${SERIES_READARR_ORIGIN:-}"
-      SERIES_READARR_KEY_FILE: "${SERIES_READARR_KEY_FILE:-}"
-      SERIES_BOOKSHELF_ORIGIN: "${SERIES_BOOKSHELF_ORIGIN:-}"
-      SERIES_BOOKSHELF_KEY_FILE: "${SERIES_BOOKSHELF_KEY_FILE:-}"
-      SERIES_CHAPTARR_ORIGIN: "${SERIES_CHAPTARR_ORIGIN:-}"
-      SERIES_CHAPTARR_KEY_FILE: "${SERIES_CHAPTARR_KEY_FILE:-}"
-      SERIES_RMAB_ORIGIN: "${SERIES_RMAB_ORIGIN:-}"
-      SERIES_RMAB_KEY_FILE: "${SERIES_RMAB_KEY_FILE:-}"
-      SERIES_ABS_ORIGIN: "${SERIES_ABS_ORIGIN:-}"
-      SERIES_ABS_KEY_FILE: "${SERIES_ABS_KEY_FILE:-}"
-      SERIES_ABS_LIBRARY_ID: "${SERIES_ABS_LIBRARY_ID:-}"
-      SERIES_ABS_RMAB_ROOT: "${SERIES_ABS_RMAB_ROOT:-}"
-    volumes:
-      - type: volume
-        source: state
-        target: /series-control
-        read_only: true
-        volume: {subpath: series-control, nocopy: true}
-      - type: volume
-        source: state
-        target: /series-state
-        volume: {subpath: series-status, nocopy: true}
-      - type: bind
-        source: ${SERIES_CONFIG_DIR:-./series-config}
-        target: /series-config
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${SERIES_MEDIA_DIR:-./hoerspiele}
-        target: /audio-dramas
-        bind: {create_host_path: false}
 
 volumes:
   config:

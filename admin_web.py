@@ -328,11 +328,24 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 result["csrf"] = nonce
             return self.respond(200, result, cookies=[self.set_cookie(CSRF_COOKIE, nonce, max_age=SESSION_SECONDS if session else CSRF_SECONDS)])
         static = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
+        for name in ("series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22"):
+            static["/"+name+".js"]=(name+".js","text/javascript; charset=utf-8")
         if self.command == "GET" and path in static:
             filename, content_type = static[path]
             return self.respond(200, (self.server.static / filename).read_bytes(), content_type=content_type)
         if self.command == "GET":
             self.require_session(session)
+            if path == "/api/modules" or re.fullmatch(r"/api/modules/[a-f0-9]{32,64}",path):
+                ops=getattr(self.server,"operations",None)
+                if ops is None:
+                    raise WebError(503,"Gemeinsamer Modulbetrieb ist deaktiviert.")
+                if path!="/api/modules":
+                    return self.respond(200,ops.poll(path.split("/")[-1]))
+                with ops.transaction(False) as c:
+                    notices=[dict(r) for r in c.execute("SELECT stamp,level,message FROM notices ORDER BY seq DESC LIMIT 40")]
+                    errors=[dict(r) for r in c.execute("SELECT channel,state,stamp FROM deliveries WHERE state!='sent' ORDER BY seq DESC LIMIT 10")]
+                return self.respond(200,{"timeline":ops.get("timeline",{}),"events":ops.journal(), "notices":notices,
+                                         "errors":errors,"processes":ops.get("processes",{})})
             if delivery_route:
                 import admin_delivery
                 if path.endswith("/open"):
@@ -364,6 +377,20 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             raise WebError(404, "Die Seite wurde nicht gefunden.")
         if self.command != "POST":
             raise WebError(405, "Diese Anfrageart ist nicht erlaubt.")
+        if path=="/api/music/webhook" and self.command=="POST":
+            key_file=os.environ.get("MUSIC_WEBHOOK_KEY_FILE")
+            if not key_file or not getattr(self.server,"operations",None) or self.headers.get("Origin"):
+                raise WebError(403,"Webhook deaktiviert.")
+            key=private_read(Path(key_file),4096).strip()
+            supplied=self.headers.get_all("Authorization",[])
+            if len(key)<32 or len(supplied)!=1 or not hmac.compare_digest(supplied[0].encode(),b"Bearer "+key):
+                raise WebError(403,"Zugang abgelehnt.")
+            data=self.body()
+            if data.get("eventType")=="Test":
+                return self.respond(200,{"ok":True})
+            from operations22 import digest
+            job=self.server.operations.submit("music22","webhook",data,digest(["lidarr",data]))
+            return self.respond(202,{"id":job})
         self.origin(host)
         csrf_headers = self.headers.get_all("X-CSRF-Token", [])
         self.server.auth.check_csrf(session, cookies.get(CSRF_COOKIE), csrf_headers[0] if len(csrf_headers) == 1 else None)
@@ -373,6 +400,16 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             token, csrf = method(payload, self.client_address[0], cookies.get(CSRF_COOKIE))
             return self.respond(200, {"ok": True}, cookies=[self.set_cookie(COOKIE, token, http_only=True), self.set_cookie(CSRF_COOKIE, csrf, max_age=SESSION_SECONDS)])
         self.require_session(session)
+        if path=="/api/modules":
+            if not getattr(self.server,"operations",None):
+                raise WebError(503,"Gemeinsamer Modulbetrieb ist deaktiviert.")
+            if set(payload)!={"module","action","payload","id"} or payload["action"]=="webhook":
+                raise WebError(400,"Ungültiger Auftrag.")
+            try:
+                job=self.server.operations.submit(payload["module"],payload["action"],payload["payload"],payload["id"])
+            except (TypeError,ValueError):
+                raise WebError(409,"Auftrag ungültig, geändert oder Warteschlange voll.")
+            return self.respond(202,{"id":job})
         if path in {"/api/podcast-delivery/alias/preview", "/api/podcast-delivery/alias/approve"}:
             from admin_delivery import alias_review
             try:
@@ -467,6 +504,9 @@ def main():
     auth = Auth(root)
     server = http.server.ThreadingHTTPServer((os.environ.get("ADMIN_HOST", "0.0.0.0"), port), AdminHandler)
     server.auth = auth
+    if os.environ.get("BA22_ROOT"):
+        from operations22 import Operations
+        server.operations=Operations()
     server.store = AdminStore(root, os.environ.get("ADMIN_KEY_FILE", "/config/secret.key"))
     server.static = Path(__file__).parent / "admin_static"
     server.cookie_secure = os.environ.get("ADMIN_COOKIE_SECURE", "0") == "1"

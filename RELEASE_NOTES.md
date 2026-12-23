@@ -1,3 +1,17 @@
+## 0.1.0-beta.22 – Hörspielreihen, Musikimporte, Wartung und KI
+
+**Vor dem Upgrade von Beta 21 die [Migrationsanleitung](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.22/MIGRATION22.md) lesen.** Die Dockge-Vorlage vereint Oberfläche, Synchronisation und neue Module in einem Container. Alle Prozesse teilen sich die eingebundenen Netze, Verzeichnisse und standardmäßig 1 GiB RAM. Vorher sichern und Wiederherstellung prüfen. Bestehende individuelle Compose-Dateien brauchen eine eigene Migration.
+
+- **Hörspiele** nach Reihen und optionalen Staffeln ordnen. Ausnahmen lassen sich als Regeln speichern. Änderungen am Altbestand brauchen eine bestätigte Vorschau. Restdateien werden zur Prüfung angezeigt.
+- **Musik** über Lidarr und zusätzliche Eingänge prüfen. Nach einem bestätigten Testimport kann die Automatik Lücken schließen und Qualitätsverbesserungen derselben Ausgabe übernehmen. Tags, Cover, optionale Audiobearbeitung, Playlists und kontrollierte Ersatzsuche nutzen eigene Prüfungen.
+- **Wartung** mit Zeitfenstern, Ressourcensperren, Abhängigkeiten und Berichten. Der Nachtlauf startet im Vergleichsmodus. Für die automatisierten Medienarbeiten sind aktuelle Belege der [Hostbrücke](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.22/HOST22.md) nötig.
+- **KI** je Aufgabe mit eigenem Modell, Kostenlimit und vorab zugelassenen Ersatzanbietern. MCP ist anfangs ausgeschaltet. Ungeklärte Vorgänge bleiben zur Prüfung stehen.
+- **Einschränkungen** betreffen den Zugriff auf Dienstschnittstellen und die Berechtigungen der jeweiligen Installation. Spotify- und YouTube-Kennungen können eigene, autorisierte Originaldateien zuordnen. Cleanuparr führt über diesen Adapter nur globale Testläufe aus. Zugangsdaten und private Serverkonfigurationen sind nicht enthalten.
+
+[Funktionszuordnung und Tests](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.22/BETA22.md) · [Dockge](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.22/DOCKGE.md) · [gPodder-Relay](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.22/TRACKING.md)
+
+Das Docker-Image `ghcr.io/christophzepp/books-and-audio:0.1.0-beta.22` ist für Linux auf AMD64 und ARM64 vorgesehen. Für fortlaufende Updates dienen die Tags `beta` und `tracking-beta`. Die Datei `compose.yaml` enthält den Hauptdienst. Die Datei `compose.tracking.yaml` ist für den separaten Trackingdienst bestimmt.
+
 ## 0.1.0-beta.21 – Weniger Speicherbedarf beim Podcast-Abgleich
 
 Der Worker prüft PinePods-Kataloge seitenweise und behält die ausführlichen Daten der zugeordneten Folgen. Auch doppelte und fehlende Audio-Adressen werden weiterhin im gesamten Feed erkannt. Nach jedem Buch- und Podcastdurchlauf gibt der Worker die dafür angelegten Zwischenspeicher frei. Der Docker-Healthcheck liest den letzten Status mit der Python-Standardbibliothek. Bestehende Installationen können ihre bisherigen Healthcheck-Befehle weiterverwenden.

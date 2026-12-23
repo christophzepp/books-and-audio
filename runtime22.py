@@ -1,0 +1,243 @@
+"""Independent module workers and supervisor for the consolidated image."""
+import argparse
+import contextlib
+import fcntl
+import importlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from operations22 import MODULES, Operations, READS
+from maintenance22 import DEFAULTS, media_allowed, host
+
+STOP = threading.Event()
+
+
+def pressure(root=Path('/sys/fs/cgroup')):
+    try:
+        limit=(root/"memory.max").read_text().strip()
+        current=int((root/"memory.current").read_text())
+        peak=int((root/"memory.peak").read_text()) if (root/"memory.peak").exists() else current
+        cache=0
+        with contextlib.suppress(OSError,ValueError):
+            fields=dict(line.split() for line in (root/"memory.stat").read_text().splitlines())
+            cache=max(0,min(current,int(fields.get("inactive_file","0"))))
+        return dict(current=current,peak=peak,working=current-cache,limit=None if limit=="max" else int(limit),
+                    busy=limit!="max" and current-cache>int(limit)*0.82)
+    except (OSError,ValueError):
+        return {"busy":False}
+
+
+def local_context(ops,task):
+    area=task.split(".")[0]
+    if area=="maintenance":
+        return {"title":"Wartungsplan","context":str(ops.get("timeline",{}).get("decisions",{}))[:1800]}
+    if area in ("music","series"):
+        return {"module":area,"context":str([r["action"]+" "+r["state"] for r in ops.journal(area+"22",limit=12)])}
+    try:
+        ctl=Path(os.environ.get("ADMIN_STATE_DIR","/admin-state"))/"control"/"status.json"
+        if ctl.stat().st_size>8*1024*1024:
+            return {}
+        status=json.loads(ctl.read_text())
+        return {"module":area,"status":"ok" if status["summary"].get("healthy") else "Prüfung",
+                "count":len(status.get("blocked",[]))}
+    except (KeyError,ValueError,OSError):
+        return {"module":area,"status":"unbekannt"}
+
+
+def context(ops):
+    ctx={"root":ops.root,"ops":ops,"notify":ops.notify,
+         "seal":lambda text:ops.encode(text).decode("ascii"),"unseal":lambda text:ops.decode(text.encode("ascii")),
+         "ai_context":lambda task:local_context(ops,task),"ai_busy":lambda:pressure()["busy"],
+         "mcp_tools":{"module_status":("Lokale Prozessübersicht",lambda:ops.get("processes",{})),
+                      "night_status":("Wartungsentscheidungen",lambda:ops.get("timeline",{}))}}
+    def invoke(task,payload):
+        from ai22 import invoke as run
+        return run(task,payload,ctx)
+    def allow(night=False):
+        if pressure()["busy"] or not media_allowed(ctx,night):
+            return False
+        return True
+    def replacement(album_id,release_id,event_id):
+        from operations22 import digest
+        job=digest(["replacement",album_id,release_id,event_id])
+        result=host({"op":"replacement","id":job,"album":album_id,"release":release_id,"event":event_id})
+        return {"id":job,"state":result.get("state","unknown")}
+    ctx.update(ai=invoke, media_allowed=allow,maintenance=lambda:allow(True),host=host,replacement=replacement,
+               import_lock=lambda:heavy(ctx,"music22"))
+    return ctx
+
+
+@contextlib.contextmanager
+def heavy(ctx, name):
+    """Do not overlap the two importers, even across a container replacement."""
+    if name not in ("music22","series22"):
+        yield True
+        return
+    with (ctx["root"]/"import.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def execute(ops,peer,mod,ctx):
+    item=ops.claim(peer)
+    if not item:
+        return False
+    job,action,payload=item
+    finished=threading.Event()
+    def keep():
+        while not finished.wait(30):
+            ops.extend(job)
+    thread=threading.Thread(target=keep,daemon=True)
+    thread.start()
+    try:
+        with heavy(ctx,peer if action not in READS else None) as acquired:
+            if not acquired:
+                # The command was not forwarded. Leave its original id and payload intact.
+                with ops.transaction() as con:
+                    con.execute("UPDATE jobs SET state='queued',lease=NULL WHERE id=? AND state='running'",(job,))
+                STOP.wait(1)
+                return False
+            response=mod.handle(action,payload,dict(ctx,job_id=job))
+        ops.finish(job,response)
+    except ValueError as exc:
+        # Only controlled validation errors cross the boundary.
+        message=str(exc)
+        if type(exc)!=ValueError or not message or len(message)>230 or any(k in message for k in
+                ("http:", "https:", "Bearer ", "key=", "token=", "password", "\n","invalid literal", "decode")):
+            message="Angaben oder Verbindungsprofil prüfen."
+        ops.finish(job,{"error":message},"error")
+    except Exception as exc:
+        print(peer,job,type(exc).__name__,file=sys.stderr)
+        ops.finish(job,{"error":"Auftrag unterbrochen. Ergebnis vor Wiederholung kontrollieren."},"unknown")
+    finally:
+        finished.set()
+        thread.join(timeout=1)
+    return True
+
+
+def worker(peer):
+    ops=Operations()
+    ctx=context(ops)
+    mod=importlib.import_module(peer)
+    deadline=gc=heartbeat=0
+    proven=False
+    while not STOP.is_set():
+        if time.monotonic()>=heartbeat:
+            ops.put("heartbeat."+peer,{"pid":os.getpid(),"at":time.time()})
+            heartbeat=time.monotonic()+30
+        busy=execute(ops,peer,mod,ctx)
+        if time.monotonic()>=deadline:
+            interval=30
+            try:
+                if peer=="ai22":
+                    import mcp22
+                    mcp22.tick(ctx)
+                    interval=4
+                elif peer=="maintenance22":
+                    interval=ops.get("schedule",DEFAULTS)["interval"]
+                    if time.monotonic()>=gc:
+                        ops.prune()
+                        gc=time.monotonic()+3600
+                    mod.tick(ctx)
+                else:
+                    with heavy(ctx,peer) as acquired:
+                        if not acquired or pressure()["busy"]:
+                            deadline=time.monotonic()+10
+                            continue
+                        mod.tick(ctx)
+                if not proven:
+                    ops.notify(peer+".exit",peer+" · Modulprüfung erfolgreich","recovered")
+                    proven=True
+                ops.notify(peer+".cycle",peer+" · Prüfung erfolgreich","recovered")
+            except Exception as exc:
+                print(peer,"tick",type(exc).__name__,file=sys.stderr)
+                ops.notify(peer+".cycle",peer+" · Durchlauf fehlgeschlagen","critical")
+            deadline=time.monotonic()+interval
+        if not busy:
+            STOP.wait(.4)
+
+
+def commands():
+    root=Path(os.environ.get("BA22_CONFIG","/installation/current"))
+    return {"sync":["sync.py","--state",os.getenv("BA22_STATE","/state"),"--config",str(root/"config.json"),"--credentials",str(root/"credentials.enc"),
+                    "--key",str(root/"secret.key"),"--apply","--loop"],
+            "web":["admin_web.py"], **{n:["runtime22.py","--worker",n] for n in MODULES}}
+
+
+def health():
+    for name in ("sync","admin_web"):
+        cmd=[sys.executable,name+".py","--health"]
+        if name=="sync":
+            cmd.extend(["--state",os.getenv("BA22_STATE","/state")])
+        if subprocess.run(cmd,timeout=7).returncode:
+            return 1
+    ops=Operations()
+    processes=ops.get("processes",{})
+    if time.time()-processes.get("at",0)>60 or set(commands())!=set(processes.get("live",[])):
+        return 1
+    for name in MODULES:
+        beat=ops.get("heartbeat."+name,{})
+        if beat.get("pid")!=processes.get("pids",{}).get(name) or not 0<=time.time()-beat.get("at",0)<900:
+            return 1
+    for name in ("sync","web"):
+        ops.notify(name+".exit",name+" · Funktionsprüfung erfolgreich","recovered")
+    return 0
+
+
+def supervise():
+    ops=Operations()
+    live={}
+    retry={}
+    failures={}
+    next_record=0
+    try:
+        while not STOP.is_set():
+            for name,args in commands().items():
+                if name in live and live[name].poll() is not None:
+                    code=live.pop(name).returncode
+                    failures[name]=failures.get(name,0)+1
+                    retry[name]=time.monotonic()+min(120,2**min(7,failures[name]))
+                    ops.notify(name+".exit",name+" beendet (Status "+str(code)+")","critical")
+                    next_record=0
+                if name not in live and time.monotonic()>=retry.get(name,0):
+                    live[name]=subprocess.Popen([sys.executable,*args],start_new_session=True)
+                    next_record=0
+            if time.monotonic()>=next_record:
+                ops.put("processes",{"at":time.time(),"live":sorted(live),"pids":{k:p.pid for k,p in live.items()},"restarts":failures,"memory":pressure()})
+                next_record=time.monotonic()+20
+            STOP.wait(1)
+    finally:
+        for proc in live.values():
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid,signal.SIGTERM)
+        end=time.monotonic()+40
+        for proc in live.values():
+            try:
+                proc.wait(timeout=max(0,end-time.monotonic()))
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid,signal.SIGKILL)
+                proc.wait()
+
+
+if __name__=="__main__":
+    os.umask(0o077)
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--worker",choices=MODULES)
+    parser.add_argument("--health",action="store_true")
+    args=parser.parse_args()
+    signal.signal(signal.SIGTERM,lambda *_:STOP.set())
+    signal.signal(signal.SIGINT,lambda *_:STOP.set())
+    if args.health:
+        sys.exit(health())
+    worker(args.worker) if args.worker else supervise()

@@ -6,3 +6,6 @@
 !admin_static/app.js
 !admin_static/style.css
 test_*.py
+!admin_static/*22.js
+!admin_static/music_discovery.js
+!VERSION

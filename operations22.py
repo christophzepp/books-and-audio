@@ -1,0 +1,199 @@
+"""NVMe-backed, bounded, authenticated module dispatch. No automatic replay of ambiguous writes."""
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import time
+import uuid
+from cryptography.fernet import Fernet
+
+MODULES = ("series22", "music22", "maintenance22", "ai22")
+READS = {"status", "overview", "list", "state", "history", "logs", "health"}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs(
+ id TEXT PRIMARY KEY, peer TEXT NOT NULL, action TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, payload BLOB, state TEXT NOT NULL,
+ created REAL NOT NULL, updated REAL NOT NULL, lease REAL, result BLOB);
+CREATE INDEX IF NOT EXISTS waiting ON jobs(peer,state,created);
+CREATE TABLE IF NOT EXISTS journal(
+ seq INTEGER PRIMARY KEY, created REAL NOT NULL, peer TEXT NOT NULL, job TEXT NOT NULL,
+ action TEXT NOT NULL, state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v BLOB);
+CREATE TABLE IF NOT EXISTS incidents(k TEXT PRIMARY KEY, active INTEGER, stamp REAL, message TEXT);
+CREATE TABLE IF NOT EXISTS notices(
+ seq INTEGER PRIMARY KEY, k TEXT, stamp REAL, level TEXT, message TEXT, sent INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS deliveries(
+ seq INTEGER, channel TEXT, state TEXT, stamp REAL, PRIMARY KEY(seq,channel));
+CREATE TABLE IF NOT EXISTS runs(
+ id TEXT PRIMARY KEY, night TEXT, task TEXT, state TEXT, stamp REAL, reason TEXT, token TEXT);
+CREATE TABLE IF NOT EXISTS comparisons(
+ night TEXT, task TEXT, plan TEXT, verdict TEXT, observed TEXT, stamp REAL,
+ PRIMARY KEY(night,task,plan));
+PRAGMA user_version=1;
+"""
+
+
+def dump(obj):
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+
+def digest(obj):
+    return hashlib.sha256(dump(obj)).hexdigest()
+
+
+class Operations:
+    def __init__(self, root=None, key=None, clock=time.time):
+        self.root = Path(root or os.environ.get("BA22_ROOT", "/admin-state/automation22"))
+        self.clock = clock
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.db = self.root / "operations.sqlite"
+        if self.root.is_symlink() or self.db.is_symlink():
+            raise ValueError("Ungültiges Zustandsverzeichnis")
+        self.cipher = Fernet(key or Path(os.environ.get("ADMIN_KEY_FILE", "/keys/secret.key")).read_bytes())
+        with self.transaction(False) as con:
+            if con.execute("PRAGMA user_version").fetchone()[0] > 1:
+                raise RuntimeError("Neuere Version der Aufträge erkannt")
+            con.execute("PRAGMA journal_mode=WAL")
+            con.executescript(SCHEMA)
+
+    @contextmanager
+    def transaction(self, write=True):
+        con = sqlite3.connect(self.db, timeout=8, isolation_level=None)
+        con.row_factory = sqlite3.Row
+        try:
+            if write:
+                con.execute("BEGIN IMMEDIATE")
+            yield con
+            con.commit()
+        except BaseException:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def encode(self, obj):
+        return self.cipher.encrypt(dump(obj))
+
+    def decode(self, value):
+        return json.loads(self.cipher.decrypt(value))
+
+    def get(self, key, default=None, con=None):
+        if con is None:
+            with self.transaction(False) as c:
+                return self.get(key, default, c)
+        row = con.execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
+        return self.decode(row[0]) if row else default
+
+    def put(self, key, value, con=None):
+        if con is None:
+            with self.transaction() as c:
+                return self.put(key, value, c)
+        con.execute("INSERT OR REPLACE INTO kv VALUES (?,?)", (key, self.encode(value)))
+
+    def log(self, con, peer, job, action, state):
+        if action not in READS or state in ("unknown", "error"):
+            con.execute("INSERT INTO journal(created,peer,job,action,state) VALUES (?,?,?,?,?)",
+                        (self.clock(), peer, job, action, state))
+
+    def submit(self, peer, action, payload, job=None):
+        job = job or uuid.uuid4().hex
+        if (peer not in MODULES or not isinstance(action, str) or not re.fullmatch(r"[a-z][a-zA-Z0-9._-]{0,62}", action)
+                or not isinstance(payload, dict) or not isinstance(job, str)
+                or not re.fullmatch("[a-f0-9]{32,64}", job) or len(dump(payload)) > 65536):
+            raise ValueError("Ungültiger Auftrag")
+        now = self.clock()
+        fp = digest([peer, action, payload])
+        with self.transaction() as con:
+            old = con.execute("SELECT fingerprint FROM jobs WHERE id=?", (job,)).fetchone()
+            if old:
+                if old[0] != fp:
+                    raise ValueError("Auftragskennung bereits verwendet")
+                return job
+            if con.execute("SELECT COUNT(*) FROM jobs WHERE state='queued'").fetchone()[0] >= 128:
+                raise ValueError("Warteschlange voll")
+            con.execute("INSERT INTO jobs VALUES (?,?,?,?,?,'queued',?,?,NULL,NULL)",
+                        (job, peer, action, fp, self.encode(payload), now, now))
+            self.log(con, peer, job, action, "queued")
+        return job
+
+    def claim(self, peer):
+        now = self.clock()
+        with self.transaction() as c:
+            for row in c.execute("SELECT * FROM jobs WHERE peer=? AND state='running' AND lease<?", (peer,now)).fetchall():
+                # No retry of an interrupted command until evidence is checked.
+                state = "queued" if row["action"] in READS else "unknown"
+                c.execute("UPDATE jobs SET state=?,updated=? WHERE id=?", (state,now,row["id"]))
+                self.log(c, peer, row["id"], row["action"], state)
+            row = c.execute("SELECT * FROM jobs WHERE peer=? AND state='queued' ORDER BY created,rowid LIMIT 1", (peer,)).fetchone()
+            if row:
+                c.execute("UPDATE jobs SET state='running',updated=?,lease=? WHERE id=?", (now, now+120, row["id"]))
+                self.log(c, peer, row["id"], row["action"], "running")
+                return row["id"], row["action"], self.decode(row["payload"])
+
+    def extend(self, job):
+        with self.transaction() as c:
+            c.execute("UPDATE jobs SET lease=? WHERE id=? AND state='running'", (self.clock()+120,job))
+
+    def finish(self, job, result, state="done"):
+        if not isinstance(result, dict) or len(dump(result)) > 4*1024*1024:
+            state, result = "error", {"error":"Antwort zu groß oder ungültig. Bitte den Auftrag prüfen."}
+        with self.transaction() as c:
+            row = c.execute("SELECT * FROM jobs WHERE id=? AND state='running'", (job,)).fetchone()
+            if row:
+                c.execute("UPDATE jobs SET state=?,updated=?,payload=NULL,result=? WHERE id=?",
+                          (state,self.clock(),self.encode(result),job))
+                self.log(c, row["peer"], job, row["action"], state)
+
+    def poll(self, job):
+        with self.transaction(False) as c:
+            row = c.execute("SELECT state,result,peer,action,updated FROM jobs WHERE id=?", (job,)).fetchone()
+        if not row:
+            return {"id":job, "state":"expired"}
+        if row["peer"]=="ai22" and row["action"]=="mcp.add" and row["state"]=="done":
+            # Only the winner of the atomic claim may decrypt the new bearer token.
+            # Keep the fingerprint so a duplicate submission cannot provision another account.
+            with self.transaction() as c:
+                claimed=c.execute("UPDATE jobs SET result=NULL WHERE id=? AND result=?",
+                                  (job,row["result"])).rowcount
+            if not claimed or self.clock()-row["updated"]>120:
+                return {"id":job,"state":"error","result":{
+                    "error":"Token bereits abgerufen oder abgelaufen. Bei Verlust den Zugang widerrufen und neu anlegen."}}
+        return {"id":job, "state":row["state"], "result":self.decode(row["result"]) if row["result"] else None}
+
+    def journal(self, peer=None, state=None, limit=80):
+        with self.transaction(False) as c:
+            return [dict(row) for row in c.execute("""SELECT * FROM journal
+                WHERE (? IS NULL OR peer=?) AND (? IS NULL OR state=?) ORDER BY seq DESC LIMIT ?""",
+                (peer,peer,state,state,min(200,limit)))]
+
+    def prune(self):
+        now = self.clock()
+        with self.transaction() as c:
+            # Keep fingerprints of mutating actions. Old webhook duplicates stay suppressed.
+            c.execute("DELETE FROM jobs WHERE action IN ('status','overview','list','state','health','history','logs') AND updated<? AND state IN ('error','done')", (now-3600,))
+            c.execute("UPDATE jobs SET result=NULL WHERE updated<? AND result IS NOT NULL AND state='done'", (now-86400,))
+            c.execute("DELETE FROM journal WHERE created<? AND state!='unknown'", (now-90*86400,))
+            c.execute("DELETE FROM notices WHERE stamp<? AND sent=1", (now-90*86400,))
+            c.execute("DELETE FROM deliveries WHERE seq NOT IN (SELECT seq FROM notices)")
+
+    def notify(self, key, message, level="info"):
+        now = self.clock()
+        key, message = str(key)[:180], str(message)[:1400]
+        with self.transaction() as c:
+            previous = c.execute("SELECT active,message,stamp FROM incidents WHERE k=?", (key,)).fetchone()
+            active = bool(previous and previous[0])
+            if level in ("critical", "error"):
+                if active:
+                    return
+                active, level = True, "critical"
+            elif level == "recovered":
+                if not active:
+                    return
+                active = False
+            elif active or (previous and previous[1] == message and previous[2] > now-86400):
+                return
+            c.execute("INSERT OR REPLACE INTO incidents VALUES (?,?,?,?)",(key,int(active),now,message))
+            c.execute("INSERT INTO notices(k,stamp,level,message) VALUES (?,?,?,?)",(key,now,level,message))

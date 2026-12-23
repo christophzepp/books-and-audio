@@ -1,6 +1,7 @@
 import copy
 import os
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -89,8 +90,19 @@ class DiscoveryTests(EbookTests):
         _, obs, _ = self.discover()
         original = self.path.stat()
         raw = self.path.read_bytes()
-        self.path.write_bytes(raw.replace(b'Hello', b'Hallo'))
-        os.utime(self.path, ns=(original.st_atime_ns, original.st_mtime_ns))
+        edited = raw.replace(b'Hello', b'Hallo')
+        self.assertNotEqual(raw, edited)
+        self.path.write_bytes(edited)
+        # Linux overlayfs may give two writes within one clock tick the same ctime.
+        # This test specifically requires a *different* ctime, with unchanged size and mtime.
+        for _ in range(50):
+            os.utime(self.path, ns=(original.st_atime_ns, original.st_mtime_ns))
+            if self.path.stat().st_ctime_ns != original.st_ctime_ns:
+                break
+            time.sleep(.01)
+        self.assertNotEqual(original.st_ctime_ns, self.path.stat().st_ctime_ns)
+        self.assertEqual(original.st_mtime_ns, self.path.stat().st_mtime_ns)
+        self.assertEqual(original.st_size, self.path.stat().st_size)
         with patch('ebook_discovery.inspect_epub', side_effect=AssertionError('content read')) as inspect:
             additions, updated, _ = self.discover(obs, 1100)
             self.assertFalse(additions)

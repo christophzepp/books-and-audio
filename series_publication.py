@@ -131,7 +131,7 @@ def release_anchor(queue, key, work, anchor, proof):
 
 def finish_committed(root, queue, key, proof):
     target = proof['target']
-    if not isinstance(target, list) or len(target) != 2 or components('/'.join(target)) != target:
+    if not isinstance(target, list) or len(target) not in (2, 3) or components('/'.join(target)) != target:
         raise Defer('Ungültiges Ziel im Auftragsjournal')
     with open_dir(root, ['.series-work']) as work:
         try:

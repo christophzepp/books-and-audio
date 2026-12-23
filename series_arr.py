@@ -9,11 +9,13 @@ from series_files import components
 from series_listenarr import Defer, display_component, episode_label
 
 
-def source_path(source, path):
+def source_path(source, path, sender_prefix=None):
     if not isinstance(path, str):
         raise ValueError('Ungültiger Arr-Dateipfad')
-    for root in ('/data/audio-dramas', '/audio-dramas'):
-        prefix = f'{root}/.series-import/{source}/'
+    prefixes = (sender_prefix,) if sender_prefix else (
+        f'/data/audio-dramas/.series-import/{source}', f'/audio-dramas/.series-import/{source}')
+    for root in prefixes:
+        prefix = root + '/'
         if path.startswith(prefix):
             rel = path[len(prefix):]
             components(rel)
@@ -43,7 +45,7 @@ def resolve(event, get):
         path = row.get('path')
         if not isinstance(path, str) or PurePosixPath(path).suffix.casefold() not in AUDIO:
             continue
-        rel = source_path(service, path)
+        rel = source_path(service, path, event.get('sender_prefix'))
         if (rel is None or row.get('bookId') != book_id or type(row.get('id')) is not int or row['id'] <= 0
                 or type(row.get('size')) is not int or row['size'] <= 0 or rel in files):
             raise Defer('Native Audiodateien haben keine eindeutige Zuordnung zum Importstamm')

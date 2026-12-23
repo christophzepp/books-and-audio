@@ -1,0 +1,537 @@
+/* No media probes on render. Preview and actual submission are separate operations. */
+window.BAmusic22 = async function(root, call) {
+  'use strict';
+  const names = {new:'Vorgemerkt',waiting:'Wartet',ready:'Vorschau bereit',approved:'Freigegeben',trial:'Test vorgemerkt',
+    review:'Prüfung nötig',preparing:'Audioprüfung',quarantine:'Isoliert',sending:'Übermittlung läuft',sent:'Übermittelt',
+    held:'Album gesperrt',closed:'Fehlschlag bestätigt',verified:'Bestätigt',uncertain:'Ergebnis offen',gone:'Nicht mehr in der Liste',stopped:'Gestoppt',retry:'Erneuter Versuch',finished:'Erledigt'};
+  const date = value=>value ? new Date(value*1000).toLocaleString('de-DE') : 'noch nie';
+  const node=(parent,tag,text='',cls='')=>{
+    const e=document.createElement(tag); if (cls) e.className=cls;
+    e.textContent=text; parent.append(e); return e;
+  };
+  const block=(parent,cls='')=>node(parent,'div','',cls);
+  const note=(parent,text)=>node(parent,'p',text,'help');
+  const fold=(parent,label,cls='podcast-settings')=>{
+    const e=node(parent,'details','',cls); node(e,'summary',label); return e;
+  };
+  function button(parent,title,fn,cls='secondary') {
+    const b=node(parent,'button',title,cls);
+    b.type='button';
+    b.onclick=async()=>{
+      b.disabled=true;
+      try{await fn();}catch(e){node(parent,'p',e.message||'Aktion fehlgeschlagen','notice error').setAttribute('role','alert');}
+      finally{b.disabled=false;}
+    };
+    return b;
+  }
+  function field(parent,label,value,type='text') {
+    const l=node(parent,'label',label), input=node(l,'input');
+    input.type=type;
+    if(type==='checkbox')input.checked=!!value;
+    else input.value=value??'';
+    return input;
+  }
+  function file(name,mime,content) {
+    const url=URL.createObjectURL(new Blob([content],{type:mime})), link=document.createElement('a');
+    link.download=name;link.href=url;link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }
+  function ai(parent,reply) {
+    note(parent,[reply.reason || reply.error || 'Kein Vorschlag',reply.candidate_id,
+      Number.isFinite(reply.confidence)?Math.round(reply.confidence*100)+' %':''].filter(Boolean).join(' · '));
+  }
+  function profiles(parent){
+    const box=fold(parent,'Weitere Downloadclients und Seedregeln','panel podcast-settings');
+    note(box,'Profilnamen in den Importregeln als Client und als alternatives Profil eintragen. Das Feld für alternative Profile bleibt beim Hauptzugang von SABnzbd leer.');
+    note(box,'Aktive Torrents bleiben unberührt. Für Soularr wird der tatsächliche Stand in slskd gelesen. Ohne bestätigte Lidarr-ID und Pfadzuordnung gibt es keine automatische Übergabe.');
+    const contents=block(box);
+    async function show(data){
+      contents.replaceChildren();
+      const f=block(contents,'schedule-fields');
+      const name=field(f,'Clientname in Lidarr',''),kind=node(node(f,'label','Typ'),'select');
+      for(const value of data.types)node(kind,'option',value).value=value;
+      const url=field(f,'Dienstadresse',''),user=field(f,'Benutzername',''),key=field(f,'API-Schlüssel oder Passwort','','password'),
+        category=field(f,'Kategorie','music'),prefix=field(f,'Downloadpfad im Client','/downloads'),
+        ratio=field(f,'Seedverhältnis',1,'number'),hours=field(f,'Seedstunden',24,'number');
+      key.autocomplete='new-password';
+      button(contents,'Clientprofil speichern',async()=>show(await call('profile',{name:name.value,kind:kind.value,url:url.value,
+        user:user.value,key:key.value,category:category.value,prefix:prefix.value,seed_ratio:Number(ratio.value),seed_hours:Number(hours.value)})));
+      for(const item of data.profiles){
+        const p=item.profile,row=fold(contents,item.name+' · '+p.kind);
+        note(row,[p.url,p.category,p.prefix,'Letzte Prüfung '+date(item.checked)].join(' · '));
+        const actions=block(row,'card-actions'), state=block(row);
+        button(actions,'Bearbeiten',()=>{
+          name.value=item.name;kind.value=p.kind;url.value=p.url;user.value=p.user;key.value='';
+          category.value=p.category;prefix.value=p.prefix;ratio.value=p.seed_ratio;hours.value=p.seed_hours;
+        });
+        button(actions,'Status prüfen',async()=>{
+          const report=await call('inspect',{name:item.name});
+          state.replaceChildren();note(state,report.count+' Aufträge');
+          for(const j of report.entries)note(state,[j.name,j.category,j.state,j.eligible?'Client bereit':'Keine automatische Übergabe'].join(' · '));
+        });
+        button(actions,'Profil entfernen',async()=>{
+          if(confirm('Gespeicherten Zugang für '+item.name+' entfernen?'))await show(await call('profile',{name:item.name,remove:true}));
+        });
+      }
+    }
+    button(box,'Profile öffnen',async()=>show(await call('profiles')));
+  }
+  function inputs(parent){
+    const box=fold(parent,'Weitere Eingänge, Takeout und Ersatzquellen','panel podcast-settings');
+    note(box,'Jeder Eingang braucht einen exklusiven Unterordner im Downloadpfad. Gemischte Sammlungen und entpackte Takeouts werden als einzelne MP3- und FLAC-Dateien geprüft. Eine Ersatzquelle liefert nur echte Lücken.');
+    note(box,'Clientprofile beachten die dort gespeicherte Kategorie und beide Seedziele. Die Automatik setzt zusätzlich die Freigabe nach einem Testimport sowie eindeutige MusicBrainz- und Lidarr-Zuordnungen voraus.');
+    const contents=block(box);
+    note(box,'Tidarr meldet abgeschlossene Musikaufträge an /api/music/webhook. Nur bestätigte Musikordner werden verwendet. Hörspiele bleiben getrennt.');
+    const labels={mixed:'Gemischte Sammlung',takeout:'Entpackter Takeout',fallback:'Ersatzquelle',client:'Downloadclient',tidarr:'Tidarr · nur Musikmeldungen'};
+    async function show(){
+      const [data,clients]=await Promise.all([call('batch_list'),call('profiles')]);
+      contents.replaceChildren();
+      const f=block(contents,'schedule-fields'),name=field(f,'Eingangsname',''),kind=node(node(f,'label','Typ'),'select'),
+        folder=field(f,'Ordner aus Sicht von Lidarr',''),client=node(node(f,'label','Profil für Downloadclient'),'select'),
+        interval=field(f,'Prüfintervall in Sekunden',3600,'number'),active=field(f,'Aktiv',false,'checkbox'),
+        automatic=field(f,'Eindeutige Lücken nach Testimport automatisch füllen',false,'checkbox'),
+        owner=field(f,'Dieser Ordner ist ausschließlich für diesen Eingang bestimmt',false,'checkbox');
+      for(const [k,v] of Object.entries(labels))node(kind,'option',v).value=k;
+      node(client,'option','Kein Client').value='';
+      for(const item of clients.profiles)node(client,'option',item.name+' · '+item.profile.category).value=item.name;
+      button(contents,'Eingang speichern',async()=>{
+        await call('batch_profile',{name:name.value,kind:kind.value,client:client.value,folder:folder.value,
+              interval:Number(interval.value),owner:owner.checked,enabled:active.checked,auto:automatic.checked});
+        await show();
+      });
+      for(const [id,p] of Object.entries(data.inputs)){
+        const row=fold(contents,id+' · '+labels[p.kind]+(p.enabled?' · aktiv':' · inaktiv'));
+        note(row,[p.folder,p.client,p.category,'Letzter Lauf '+date(p.at),p.error].filter(Boolean).join(' · '));
+        const actions=block(row,'card-actions');
+        button(actions,'Bearbeiten',()=>{
+          name.value=id;kind.value=p.kind;folder.value=p.folder;client.value=p.client||'';interval.value=p.interval;
+          active.checked=p.enabled;automatic.checked=p.auto;owner.checked=false;
+        });
+        if(p.enabled)button(actions,'Dateien vormerken',async()=>{
+          const stats=await call('batch_scan',{name:id});
+          note(row,stats.added+' neue von '+stats.total+' Dateien. Die Verarbeitung erfolgt im Medienfenster.');
+        });
+        button(actions,'Eingang entfernen',async()=>{
+          if(confirm('Nur den Eingang '+id+' entfernen? Die Dateien bleiben erhalten.')){
+            await call('batch_profile',{name:id,remove:true});await show();
+          }
+        });
+      }
+      for(const event of data.manifests||[]){
+        const el=fold(contents,'Tidarr · '+event.name+' · '+event.count+' Datei(en) · '+event.first);
+        button(el,'Meldung verwerfen',async()=>{
+          if(confirm('Die Tidarr-Meldung verwerfen? Dateien bleiben erhalten.')){
+            await call('batch_dismiss',{id:event.id,confirm:true});await show();
+          }
+        });
+      }
+      node(contents,'h4','Offene Eingangs- und Korrekturaufträge · '+data.batch.length);
+      note(contents,'Fertige Kopien findest du unter „Metadaten und Einzelimporte mit Beets“.');
+      for(const job of data.batch){
+        const row=fold(contents,job.name+' · '+(names[job.state]||'In Bearbeitung')+' · '+job.path);
+        if(job.reason)note(row,job.reason);
+        button(row,'Vormerkung entfernen',async()=>{await call('batch_cancel',{id:job.id});await show();});
+      }
+    }
+    button(box,'Eingänge und Aufträge anzeigen',show);
+  }
+  function metadata(parent){
+    const box=fold(parent,'Metadaten und Einzelimporte mit Beets','panel podcast-settings');
+    const rpc=(action,p={})=>call('metadata_'+action,p);
+    note(box,'MP3 und FLAC einzeln prüfen. Für größere Eingänge den eingebundenen Downloadpfad verwenden. Alle Bearbeitungen erfolgen auf unabhängigen NVMe-Kopien.');
+    const form=block(box,'schedule-fields'), source=field(form,'Datei für den Upload','','file'),
+      existing=field(form,'Einzeldatei im Download- oder Bibliothekspfad','');
+    source.accept='.mp3,.flac';
+    const isLibrary=field(form,'Datei aus der Bibliothek nur prüfen',false,'checkbox');
+    const buttons=block(box,'card-actions'), state=note(box,''), results=block(box);
+    async function upload(f,id,offset){
+      if(!f)throw new Error('Zuerst eine MP3- oder FLAC-Datei wählen.');
+      if(!id)id=(await rpc('start',{name:f.name,size:f.size})).id;
+      while(offset<f.size){
+        const bytes=new Uint8Array(await f.slice(offset,offset+45000).arrayBuffer());
+        let binary='';
+        for(let i=0;i<bytes.length;i+=4096)binary+=String.fromCharCode(...bytes.slice(i,i+4096));
+        const res=await rpc('chunk',{id,offset,chunk:btoa(binary)});
+        if(res.bytes<=offset)throw new Error('Kein Fortschritt beim Upload.');
+        offset=res.bytes;
+        state.textContent='Upload '+Math.floor(100*offset/f.size)+' %';
+      }
+      await list();
+    }
+    function edits(parent,selection,values={}){
+      const f=fold(parent,'Korrektur auf neuer Kopie'), controls=block(f,'schedule-fields');
+      const labels={album:'Album',albumartist:'Albumkünstler',artist:'Interpret',title:'Titel',discnumber:'CD',tracknumber:'Position'};
+      const fields={};
+      for(const [key,label] of Object.entries(labels)){
+        if(!values.title && ['title','tracknumber','discnumber'].includes(key) && !values.single)continue;
+        fields[key]=field(controls,label,values[key]||'');
+      }
+      note(f,'Leere Felder bleiben unverändert. Die ursprüngliche Arbeitskopie bleibt erhalten.');
+      const report=block(f);
+      button(f,'Änderungen vergleichen',async()=>{
+        const tags=Object.fromEntries(Object.entries(fields).filter(([,v])=>v.value.trim()).map(([k,v])=>[k,v.value.trim()]));
+        await compare(report,{ids:selection(),tags});
+      });
+      if(!values.single){
+        const ids=block(f,'schedule-fields'),artist=field(ids,'Künstler-ID','','number'), album=field(ids,'Album-ID','','number');
+        button(f,'Album anhand eindeutiger MusicBrainz-IDs vergleichen',()=>compare(report,{ids:selection(),artist:Number(artist.value),album:Number(album.value)}));
+      }
+    }
+    async function compare(report,body){
+      report.replaceChildren();
+      const plan=await call('batch_preview',body);
+      for(const item of plan.changes){
+        node(report,'h4',item.name);
+        for(const [key,v] of Object.entries(item.after))note(report,key+' · '+(item.before[key]||'–')+' → '+v);
+      }
+      button(report,'Korrekturen vormerken',async()=>{
+        if(confirm('Die angezeigten Metadaten auf '+plan.changes.length+' neuen Kopien ändern?')){
+          const stats=await call('batch_apply',{...body,revision:plan.revision});
+          state.textContent=stats.added+' Korrekturen im Medienfenster vorgemerkt. Fortschritt unter „Weitere Eingänge“.';
+          await list();
+        }
+      },'primary');
+    }
+    async function list(){
+      const data=await rpc('list');
+      results.replaceChildren();
+      if(!data.entries.length)note(results,'Keine Arbeitskopien vorhanden.');
+      const selected=new Map();
+      if(data.entries.length){
+        note(results,'Für eine gemeinsame Korrektur bis zu 20 geprüfte Originalkopien auswählen.');
+        edits(results,()=>[...selected].filter(([,input])=>input.checked).map(([id])=>id));
+      }
+      for(const row of data.entries){
+        const id=row.id;
+        if(row.status==='inspected'&&!row.derived&&!row.parent&&row.editable)selected.set(id,field(results,row.name,false,'checkbox'));
+        const item=fold(results,(row.parent?'Korrektur · ':row.derived?'Original · ':'')+row.name+' · '+({upload:'Upload unvollständig',sent:'Übermittelt',ready:'Bereit',inspected:'Geprüft'})[row.status]);
+        const buttons=block(item,'card-actions'), report=block(item);
+        note(item,'Arbeitsordner · '+row.id);
+        if(row.auto_reason)note(item,row.auto_reason);
+        if(row.status==='upload')note(item,'Unvollständige Uploads entfernen und mit der vollständigen Datei erneut starten.');
+        if(['ready','inspected'].includes(row.status))button(buttons,'Ton und Metadaten prüfen',async()=>{
+          const info=await rpc('inspect',{id});
+          report.replaceChildren();
+          note(report,info.beets.version+' · '+info.beets.description);
+          for(const [k,v] of Object.entries(info.proof.tags))if(v)note(report,k+' · '+v);
+          if(info.batch)note(report,info.batch.channel+' · '+info.batch.file.path);
+          if(row.derived){note(report,'Die korrigierte Ausgabe ist als eigene Kopie aufgeführt.');return;}
+          if(!row.editable && !row.parent){note(report,'Für Korrekturen in der Bibliothek zuerst „Ohne Zuordnung“ aufrufen.');return;}
+          if(!row.parent)edits(report,()=>[id],{...info.proof.tags,single:true});
+          const fields=block(report,'schedule-fields');
+          const a=field(fields,'Künstler-ID in Lidarr','','number'), b=field(fields,'Album-ID in Lidarr','','number');
+          const opts=block(report);
+          button(report,'Kandidaten vergleichen',async()=>{
+            const ref={id,artist:Number(a.value),album:Number(b.value)};
+            const c=await rpc('candidates',ref);
+            opts.replaceChildren();note(opts,c.title+' · '+c.release);
+            button(opts,'KI · Aufnahme mit Kandidaten vergleichen',async()=>{
+              const result=await rpc('suggest',ref);
+              ai(opts,result);
+              const choice=c.entries.find(t=>String(t.track)===result.candidate_id);
+              if(choice)note(opts,'Vorschlag · '+choice.disc+'.'+choice.position+' · '+choice.title);
+            });
+            for(const candidate of c.entries){
+              const slot=fold(opts,candidate.disc+'.'+candidate.position+' · '+candidate.title+' · '+candidate.score+' von 100 Punkten');
+              if(!row.parent){
+                const comparison=block(slot);
+                button(slot,'Metadaten vergleichen',()=>compare(comparison,{ids:[id],artist:ref.artist,album:ref.album,track:candidate.track}));
+              }
+              if(info.source==='library'&&!row.parent)continue;
+              if(candidate.exists){note(slot,'Bereits vorhanden');continue;}
+              button(slot,'Vorschau',async()=>{
+                const body={...ref,track:candidate.track};
+                const plan=await rpc('preview',body);
+                note(slot,'Ziel in Lidarr · '+plan.artist+' · '+plan.album+' · '+plan.actions[0].tags.title);
+                for(const [k,v] of Object.entries(plan.actions[0].tags))note(slot,k+' · '+(info.proof.tags[k]||'–')+' → '+v);
+                if(plan.artwork){
+                  const art=plan.artwork;
+                  note(slot,'Titelbild · '+art.source+' · '+(art.add?'wird ergänzt':'bleibt unverändert'));
+                  if(art.thumbnail){
+                    const bytes=Uint8Array.from(atob(art.thumbnail),c=>c.charCodeAt(0));
+                    const image=await createImageBitmap(new Blob([bytes],{type:'image/jpeg'}));
+                    const canvas=node(slot,'canvas');canvas.width=image.width;canvas.height=image.height;
+                    canvas.setAttribute('aria-label','Titelbild · '+art.source);
+                    canvas.getContext('2d').drawImage(image,0,0);image.close();
+                  }
+                }
+                if(plan.reimport)note(slot,'Neue Datei im Künstlerordner '+plan.reimport.directory+' anlegen. Das nicht zugeordnete Original '+plan.reimport.source+' bleibt separat erhalten.');
+                button(slot,plan.reimport?'Korrigierte Kopie separat importieren':'Einzelimport freigeben',async()=>{
+                  if(confirm(plan.reimport?'Eine zusätzliche Datei im getrennten Künstlerordner anlegen und das Original erhalten?':'Die geprüfte Arbeitskopie in diese Lücke importieren?')){
+                    await rpc('submit',{...body,revision:plan.revision,reimport:!!plan.reimport});
+                    state.textContent='Einzelimport vorgemerkt. Die Bestätigung erscheint im Importverlauf.';await list();
+                  }
+                },'primary');
+              });
+            }
+          });
+        });
+        if(row.parent&&row.status!=='sent')button(buttons,'Korrektur zurücknehmen',async()=>{
+          if(confirm('Die korrigierte Kopie entfernen und das unveränderte Original behalten?')){
+            await call('batch_revert',{id});await list();
+          }
+        });
+        else if(!row.derived)button(buttons,'Arbeitskopie entfernen',async()=>{
+          if(confirm('Nur die angezeigte NVMe-Kopie dauerhaft entfernen?')){await rpc('discard',{id});await list();}
+        });
+      }
+    }
+    button(buttons,'Datei hochladen',()=>upload(source.files[0],null,0));
+    button(buttons,'Pfad vormerken',async()=>{
+      const reply=await rpc('take',{source:isLibrary.checked?'library':'download',path:existing.value});
+      state.textContent=reply.added?'Datei zur Prüfung im Medienfenster vorgemerkt.':'Datei bereits vorgemerkt oder geprüft.';
+    });
+    button(buttons,'Arbeitskopien anzeigen',list);
+  }
+  function config(parent,d) {
+    const box=fold(parent,'Lidarr, SABnzbd und Importregeln','panel podcast-settings');
+    note(box,'Erst nach einem bestätigten Testimport arbeitet die Automatik auch bisherige Fehlimporte ab. Änderungen am Profil setzen die Testfreigabe zurück.');
+    const inputs={}, cfg=d.config;
+    const sections=[
+      ['Dienste und Pfade',{enabled:'Musikprüfung aktivieren',url:'Lidarr-URL',key:'Lidarr-Schlüssel',sab_url:'SABnzbd-URL',sab_key:'SABnzbd-Schlüssel',
+        client:'Clientname in Lidarr',source:'Alternatives Profil (optional)',category:'Kategorie in SABnzbd',inbox:'Downloadpfad in Lidarr',sab_path:'Downloadpfad in SABnzbd',
+        stage:'Arbeitskopien in Lidarr',library:'Musikbibliothek in Lidarr'}],
+      ['Grenzen und Filter',{interval:'Abfrageintervall in Sekunden',quiet:'Ruhezeit in Sekunden',stalled:'Stillstand in Sekunden',
+        retries:'Wartezeiten in Sekunden, mit Komma trennen',max_tracks:'Tracks pro Paket',max_mb:'Paketgröße in MiB',
+        retention_days:'Rücknahmefrist in Tagen',tolerance_ms:'Laufzeittoleranz in Millisekunden',formats:'Formate',protected_tags:'Geschützte Tag-IDs',exclude:'Ausgeschlossene Begriffe'}],
+      ['Arbeitskopien und Katalog',{tags:'Fehlende Tags ergänzen',cover:'Lokales Cover ergänzen',gain:'ReplayGain berechnen',
+        lyrics:'Liedtext aus gleichnamiger LRC übernehmen',convert:'FLAC verlustfrei neu komprimieren',upgrades:'Eindeutige Qualitätsverbesserungen erlauben',
+        recommendations:'Albumvorschläge aktivieren',playlist:'M3U8-Listen aktivieren'}],
+      ['Belegte Defekte',{block_defects:'Genau die defekte Veröffentlichung sperren, Original beim Client belassen',
+        searches:'Ersatzsuchen je Album in 24 Stunden',search_delay:'Wartezeit zwischen Suchen in Sekunden'}],
+      ['Vor dem ersten Import bestätigen',{gate_confirmed:'Die Audioprüfung läuft vor der Übergabe an Lidarr.',
+        sole_owner:'Für Fehlimporte dieses Clients und dieser Kategorie arbeitet kein weiterer Importhelfer parallel.'}]
+    ];
+    for(const [title,labels] of sections) {
+      node(box,'h3',title);
+      const fields=block(box,'schedule-fields');
+      for(const [k,label] of Object.entries(labels)){
+        const v=cfg[k], secret=k==='key'||k==='sab_key';
+        const type=secret?'password':typeof v==='boolean'?'checkbox':typeof v==='number'?'number':'text';
+        const input=inputs[k]=field(fields,label,Array.isArray(v)?v.join(', '):v,type);
+        if(secret){input.autocomplete='new-password';input.placeholder=(k==='key'?d.has_key:d.has_sab)?'Gespeichert, leer lassen zum Behalten':'Noch nicht gesetzt';}
+      }
+    }
+    note(box,'Der Eingangsordner muss unter /music-downloads lesbar sein. Der Ordner /music-stage muss auf dasselbe NVMe-Verzeichnis wie der Arbeitsordner in Lidarr zeigen.');
+    button(box,'Profil speichern',async()=>{
+      const values={};
+      for(const [k,input] of Object.entries(inputs)){
+        const v=cfg[k];
+        if(Array.isArray(v)){
+          const words=input.value.split(',').map(p=>p.trim()).filter(Boolean);
+          values[k]=['retries','protected_tags'].includes(k)?words.map(Number):words;
+        }else values[k]=input.type==='checkbox'?input.checked:input.type==='number'?Number(input.value):input.value.trim();
+      }
+      render(await call('save',values));
+    },'primary');
+  }
+  function catalog(parent,d) {
+    const box=fold(parent,'Musikbibliothek und Quellen','panel podcast-settings');
+    note(box,'Gezielte Katalogabfragen laufen nur im freigegebenen Medienfenster. Sie ändern keine Überwachung.');
+    const fields=block(box,'schedule-fields'), term=field(fields,'Künstler oder Album',''),genre=field(fields,'Genre','');
+    const actions=block(box,'card-actions'), output=block(box);
+    button(actions,'Künstler suchen',async()=>{
+      const result=await call('catalog',{term:term.value,genre:genre.value});
+      output.replaceChildren();
+      if(!result.artists.length) note(output,'Keine Künstler gefunden.');
+      for(const a of result.artists){
+        const row=fold(output,a.artist+' · ID '+a.id);
+        note(row,a.genres.join(' · '));
+        const artist=a.id, buttons=block(row,'card-actions');
+        button(buttons,'Ausgaben vergleichen',async()=>{
+          const disc=await call('discography',{artist});
+          for(const album of disc.albums){
+            const section=fold(row,[album.title,album.type,album.date,'ID '+album.id].filter(Boolean).join(' · '));
+            for(const r of album.editions) note(section,[r.active?'Gewählt':'Variante',r.format,r.tracks+' Titel',r.mbid].join(' · '));
+          }
+        });
+        if(d.config.playlist){
+          button(buttons,'M3U8 laden',async()=>file('Musik.m3u8','application/x-mpegURL',(await call('playlist',{artist})).playlist));
+          button(buttons,'KI zur Playlist fragen',async()=>ai(row,await call('aiPlaylist',{artist})));
+        }
+      }
+    });
+    if(d.config.recommendations)for(const use of [false,true])button(actions,use?'KI-Empfehlung':'Albumvorschläge',async()=>{
+      const reply=await call('discover',{term:term.value,ai:use});
+      output.replaceChildren();
+      for(const entry of reply.candidates)note(output,[entry.artist,entry.title,entry.year,entry.type,entry.id].filter(Boolean).join(' · '));
+      if(reply.ai)ai(output,reply.ai);
+    });
+    button(actions,'Ohne Zuordnung',async()=>{
+      const reply=await call('unmapped');
+      output.replaceChildren();note(output,reply.total+' Ordner mit nicht zugeordneten Dateien');
+      const selection=new Map();
+      if(reply.groups.length)button(output,'Auswahl als Arbeitskopien vormerken',async()=>{
+        const ids=[...selection].filter(([,control])=>control.checked).map(([id])=>id);
+        const stats=await call('batch_unmapped',{ids});
+        note(output,stats.added+' Dateien für unabhängige Kopien vorgemerkt. Prüfung und Bearbeitung im Bereich „Metadaten und Einzelimporte mit Beets“.');
+      });
+      for(const g of reply.groups){
+        selection.set(g.id,field(output,g.folder,false,'checkbox'));
+        const row=fold(output,g.folder+' · '+g.count+' Dateien');
+        button(row,'Nur diesen Ordner neu prüfen',async()=>{
+          if(confirm('Die Dateien im angezeigten Ordner in Lidarr neu einlesen?')){
+            const result=await call('rescan',{id:g.id,folder:g.folder});
+            note(row,'Lidarr-Auftrag '+result.command+' übermittelt.');
+          }
+        });
+      }
+    });
+    button(actions,'Lidarr-Diagnose',async()=>{
+      const result=await call('diagnostics');output.replaceChildren();note(output,'Lidarr '+result.version);
+      for(const kind of ['downloadclient','indexer','notification','importlist']){
+        node(output,'h4',({downloadclient:'Downloadclients',indexer:'Indexer',notification:'Benachrichtigungen',importlist:'Importlisten'})[kind]);
+        for(const entry of result[kind])note(output,[entry.name,entry.implementation,entry.enabled===false?'deaktiviert':''].filter(Boolean).join(' · '));
+      }
+    });
+  }
+  function render(d) {
+    root.replaceChildren();
+    const card=block(root,'panel');
+    node(card,'h2','Musikimporte');
+    note(card,[d.config.enabled?(d.auto?'Automatik aktiv':'Prüfmodus'):'Ausgeschaltet',d.version?'Lidarr '+d.version:'',
+      (d.total??'–')+' Aufträge',d.pending+' unbestätigt','Letzter Abruf '+date(d.last)].filter(Boolean).join(' · '));
+    if(d.warning)node(card,'p',d.warning,'notice error');
+    const controls=block(card,'card-actions');
+    button(controls,'Aktualisieren',async()=>render(await call('status',{page:d.page})));
+    if(d.config.enabled)button(controls,'Warteschlange abrufen',async()=>render(await call('poll')));
+    if(d.tested)button(controls,d.auto?'Automatik pausieren':'Automatik fortsetzen',async()=>render(await call('auto',{enabled:!d.auto})));
+    button(controls,'Verlauf als CSV',async()=>file('Musikverlauf.csv','text/csv;charset=utf-8','\ufeff'+(await call('csv')).csv));
+    config(root,d);
+    profiles(root);
+    if(window.BAcleanup22){
+      const cleanup=block(root);
+      Promise.resolve(window.BAcleanup22(cleanup,(action,payload={})=>call('cleanup_'+action,payload)))
+        .catch(e=>note(cleanup,e.message));
+    }
+    if(window.BAmusicDiscovery){
+      const discovery=block(root);
+      Promise.resolve(window.BAmusicDiscovery(discovery,(action,payload={})=>call('discovery_'+action,payload)))
+        .catch(e=>note(discovery,e.message));
+    }
+    if(!d.config.enabled)return;
+    const list=block(root,'panel');node(list,'h3','Eingänge und Fehlimporte');
+    note(list,'Die Vorschau benennt Lücken und vorhandene Titel. Eine Übermittlung zählt erst bei bestätigter Datei und passendem Verlauf als erfolgreich.');
+    if(!d.jobs.length)note(list,'Noch keine Aufträge auf dieser Seite.');
+    for(const item of d.jobs){
+      const section=fold(list,(names[item.status]||item.status)+' · '+item.title);
+      note(section,[item.client,item.download,date(item.updated),item.reason].join(' · '));
+      const buttons=block(section,'card-actions'),more=block(section);
+      const run=async(action)=>render(await call(action,{id:item.id,revision:item.revision}));
+      button(buttons,'Nachweise anzeigen',async()=>{
+        const job=await call('history',{id:item.id});
+        more.replaceChildren();
+        for(const warning of job.row.warnings||[])note(more,warning);
+        if(job.snapshot){
+          const snap=job.snapshot;
+          note(more,snap.album+' · '+snap.have.length+' von '+(snap.have.length+snap.missing.length)+' Titeln zugeordnet');
+          if(snap.missing.length)note(more,'Im Katalog fehlen '+snap.missing.join(', '));
+        }
+        if(job.plan){
+          const p=job.plan;
+          node(more,'h4',[p.artist,p.album,p.mbid].join(' · '));
+          for(const issue of p.issues)note(more,issue);
+          for(const t of p.tracks)note(more,[t.disc+'.'+t.number,t.title,t.status].join(' · '));
+          for(const file of p.incoming)note(more,file);
+          for(const a of p.actions)note(more,[a.file,a.old_quality?.quality?.name||'Lücke','→',a.quality?.quality?.name].join(' '));
+          for(const e of job.evidence||[])note(more,['Track '+e.track,JSON.stringify(e.old),'→',JSON.stringify(e.changes)].join(' '));
+          for(const b of job.backups||[])note(more,b.old+' → '+job.work+'/'+b.copy);
+          if(item.status==='ready')button(more,d.tested?'Diesen Import freigeben':'Testimport und Automatik freigeben',async()=>{
+            const tip=d.tested?'Den angezeigten Import einmal ausführen?':'Diesen Import testen und nach erfolgreichem Nachweis auch eindeutige Alt- und Neufälle automatisch übernehmen?';
+            if(confirm(tip))await run(d.tested?'approve':'trial');
+          },'primary');
+        }
+        if(['uncertain','held'].includes(job.status)){
+          const outcome=block(more);
+          button(more,'Auftrag und Ziel erneut vergleichen',async()=>{
+            const data=await call('resolution_preview',{id:item.id});
+            outcome.replaceChildren();
+            note(outcome,[data.title,'Auftrag '+(data.command||'unbekannt'),data.status,data.unavailable||'Importereignisse '+data.events].join(' · '));
+            for(const t of data.tracks)note(outcome,t.title+' · Datei-ID '+(t.before||'–')+' → '+(t.after||'–'));
+            if(data.outcome==='held'&&job.status==='held'){note(outcome,'Zuordnung bleibt offen. Andere Alben können verarbeitet werden.');return;}
+            const labels={verified:'Import mit vollständigen Belegen bestätigen',held:'Nur dieses Album gesperrt lassen',closed:'Fehlgeschlagenen Auftrag abschließen'};
+            note(outcome,data.outcome==='verified'?'Ein erfolgreicher Testimport schaltet die Automatik frei.':'Keine Wiederholung. Sicherheitshalber bleiben die Arbeitskopien erhalten.');
+            button(outcome,labels[data.outcome],async()=>{
+              if(confirm(labels[data.outcome]+'?')){
+                await call('resolution',{id:item.id,confirm:true,revision:data.revision});
+                render(await call('status',{page:d.page}));
+              }
+            });
+          });
+        }
+        if(job.prep&&!job.sent_at&&job.work&&!job.block_id){
+          note(more,'Ungesendeter Arbeitsordner · '+job.work);
+          button(more,'Ungesendete Kopien entfernen',async()=>{
+            if(confirm('Die nachweislich unveränderten Kopien ohne Übermittlung entfernen? Originaldateien bleiben erhalten.')){
+              render(await call('discard_preparation',{id:item.id,confirm:true,work:job.work}));
+            }
+          });
+        }
+        if(['verified','closed'].includes(job.status)&&job.expires&&!job.purged){
+          note(more,'Arbeitskopien geschützt bis '+date(job.expires));
+          if(job.status==='verified'&&job.backups?.length&&!job.rollback&&!job.undo_for&&job.expires*1000>Date.now()){
+            button(more,'Qualitätsänderung zurücknehmen',async()=>{
+              if(confirm('Die nachgewiesenen früheren Dateien erneut über Lidarr importieren?'))await run('rollback');
+            });
+          }
+          if(job.expires*1000<=Date.now())button(more,'Abgelaufene Arbeitskopien entfernen',async()=>{
+            if(confirm('Nur die geprüften, abgelaufenen NVMe-Kopien dieses Imports endgültig löschen?'))await run('purge');
+          });
+        }
+        if(job.status==='quarantine'&&job.block_id){
+          note(more,'Lidarr-Sperre '+job.block_id+' · Original beim Client erhalten.');
+          button(more,'Genau diese Sperre aufheben',async()=>{
+            if(confirm('Die markierte Veröffentlichung wieder entsperren und den Import angehalten lassen?'))
+              render(await call('restore',{id:item.id,block_id:job.block_id}));
+          });
+          if(!job.replacement)button(more,'Begrenzte Ersatzsuche prüfen',()=>run('replacement'));
+        }
+        const tools=block(more,'card-actions');
+        if(job.row.artistId&&job.row.albumId){
+          const history=fold(more,'Fehlende Titel und andere Ausgaben');
+          note(history,'Dieselbe Aufnahme auf einer Single oder EP ersetzt keinen fehlenden Albumtitel.');
+          const w=job.gapWatch||{}, interval=field(history,'Diskografie automatisch prüfen, Sekunden · 0 deaktiviert',w.interval||0,'number');
+          if(w.interval)note(history,'Letzter Lauf '+date(w.at)+(w.error?' · '+w.error:''));
+          button(history,'Intervall speichern',async()=>{
+            const result=await call('gap_watch',{id:item.id,interval:Number(interval.value)});
+            note(history,result.interval?'Alle '+result.interval+' Sekunden im Medienfenster. KI bleibt manuell.':'Automatische Prüfung aus.');
+          });
+          const print=entry=>{
+            note(history,date(entry.at)+' · '+entry.gaps.length+' tatsächliche Lücken in '+entry.album);
+            for(const gap of entry.gaps){
+              const slot=fold(history,gap.disc+'.'+gap.position+' · '+gap.title);
+              if(!gap.alternatives.length)note(slot,'Keine passenden Aufnahmen bei anderen Veröffentlichungen.');
+              for(const alt of gap.alternatives)note(slot,[alt.status,alt.album,alt.type,alt.title,'Track '+alt.id,
+                  alt.difference+' ms Abweichung',alt.score+' von 100 Punkten'].join(' · '));
+            }
+            if(entry.ai)ai(history,entry.ai);
+          };
+          for(const old of job.gapHistory||[])print(old);
+          for(const use of [false,true])button(history,use?'Mit KI vergleichen':'Diskografie prüfen',
+            async()=>print(await call('gaps',{id:item.id,ai:use})));
+        }
+        let source;
+        if(job.input_files?.length){
+          source=node(node(tools,'label','Quelltags für KI-Zuordnung und Metadaten'),'select');
+          if(job.input_files.length<=20)node(source,'option','Alle Aufnahmen').value='';
+          job.input_files.forEach((f,i)=>{node(source,'option',f).value=String(i);});
+          note(more,'Die KI erhält nur die für diese Aufgabe freigegebenen Felder. Für die Zuordnung werden Quelltags, Historie und Zielkandidaten geprüft.');
+        }
+        for(const [k,title] of Object.entries({match:'Zuordnung',metadata:'Metadaten',gaps:'Lücken',cleanup:'Bereinigung'}))
+          button(tools,'KI · '+title,async()=>ai(more,await call('ai',{id:item.id,task:'music.'+k,source_index:source?.value?Number(source.value):null})));
+      });
+      if(!['sending','sent','uncertain','held','closed','gone','verified'].includes(item.status)){
+        if(!item.locked)button(buttons,item.status==='quarantine'?'Isolierung aufheben und prüfen':'Erneut prüfen',()=>run('retry'));
+        if(!['stopped','finished','quarantine'].includes(item.status))button(buttons,'Anhalten',()=>run('stop'));
+      }
+    }
+    const nav=block(list,'card-actions');
+    if(d.page>1)button(nav,'Zurück',async()=>render(await call('list',{page:d.page-1})));
+    if(d.jobs.length===50)button(nav,'Weiter',async()=>render(await call('list',{page:d.page+1})));
+    catalog(root,d);
+    inputs(root);
+    metadata(root);
+    const log=fold(root,'Importverlauf','panel podcast-settings');
+    for(const entry of d.history)note(log,[date(entry.stamp),entry.id.slice(0,8),names[entry.state]||entry.state,entry.reason].join(' · '));
+  }
+  render(await call('status'));
+};

@@ -291,7 +291,10 @@ def check_activity(api, book_id):
 
 def check_free_target(api, target):
     # A file at the target (or at the new series directory) is also a conflict.
-    for parent, child in ((ROOT, target.parent), (target.parent, target)):
+    children = target.relative_to(ROOT).parts
+    for i in range(len(children)):
+        parent = ROOT.joinpath(*children[:i])
+        child = parent / children[i]
         items = browse(api, parent)
         if items is None:
             if parent == ROOT:
@@ -498,12 +501,12 @@ def load_pending():
         return json.load(source)
 
 
-def resume_pending(api, record):
+def resume_pending(api, record, *, cleanup=True, leftovers=None):
     book_id = record['id']
     source = exact_path(record['source'])
     target = exact_path(record['target'])
     if (type(book_id) is not int or book_id <= 0 or ROOT not in source.parents
-            or len(source.parts) not in (4, 5) or target.parent.parent != ROOT or not record['files']):
+            or len(source.parts) not in (4, 5) or ROOT not in target.parents or len(target.parts) not in (4, 5) or not record['files']):
         raise RuntimeError('Auftragsbeleg enthält unerwartetes Ziel')
     print(f'Prüfe vorherigen Verschiebeauftrag für #{book_id} ohne erneutes Senden.', flush=True)
     try:
@@ -517,7 +520,8 @@ def resume_pending(api, record):
         # in the same run that resolved an uncertain prior request.
         raise RuntimeError(f'Früherer Auftrag #{book_id} geklärt: {error}') from error
     facts = {name: tuple(values) for name, values in record['files'].items()}
-    removed = verify_move(api, book_id, source, target, facts, record['tree'], result)
+    removed = verify_move(api, book_id, source, target, facts, record['tree'], result,
+                          cleanup=cleanup, leftovers=leftovers)
     PENDING.unlink()
     return removed
 
@@ -576,7 +580,7 @@ def reconcile_one(api, row, apply):
     return removed
 
 
-def verify_move(api, book_id, source, target, facts, tree, result):
+def verify_move(api, book_id, source, target, facts, tree, result, *, cleanup=True, leftovers=None):
     route = f'library/{book_id}'
     after = api.call(route)
     if (after.get('basePath') != str(target) or file_facts(after, target) != facts
@@ -587,11 +591,12 @@ def verify_move(api, book_id, source, target, facts, tree, result):
 
     removed = []
     host_root = os.environ.get('SERIES_DRAMA_MOUNT', '/audio-dramas')
-    if host_root:
+    if host_root and cleanup:
         from series_cleanup import prune_empty_authors
         bases = [entry.get('basePath') for entry in api.call('library')]
         removed = prune_empty_authors(str(source), str(target), after, result,
-                    manifest_verified=True, catalog_base_paths=bases, host_root=host_root)
+                    manifest_verified=True, catalog_base_paths=bases, host_root=host_root,
+                    confirmed_target=leftovers is not None, leftovers=leftovers)
         if removed:
             print('Leere frühere Ordner entfernt: ' + ', '.join(removed), flush=True)
     return len(removed)
