@@ -1,3 +1,13 @@
+## Books & Audio 0.1.0-beta.27
+
+Unter **Podcasts** kannst du rPodder und MinusPod einrichten, die Verbindungen testen und das Abrufintervall festlegen.
+
+* **rPodder** vergleicht neue Höraktionen mit PinePods. Der optionale beidseitige Abgleich beginnt mit einem Ausgangsstand. Bisherige Höraktionen werden nicht erneut als gehört importiert. Bei widersprüchlichen Änderungen bleibt die Folge zur Prüfung offen.
+* **MinusPod** vergleicht die Proxy-Feeds von Audiobookshelf mit den Originalen in PinePods. Du entscheidest in einer Vorschau, welche Zuordnungen dazukommen. Bestehende Freigaben bleiben erhalten.
+* **PinePods 0.9.2** prüft die gespeicherte Höraktion unabhängig von der Abrufzeit. Bereits bestätigte Abschlüsse werden beim Wiederanlauf erkannt. Für das erneute Anhören folgen Zurücksetzen und Teilfortschritt als zwei getrennt geprüfte Schritte.
+
+Die Verbindungen sind optional. PinePods und Nextcloud können parallel weiterlaufen. [Einrichtung und Prüfungen](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.27/BETA27.md) · [Dockge](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.27/DOCKGE.md) · `ghcr.io/christophzepp/books-and-audio:0.1.0-beta.27`.
+
 ## Books & Audio 0.1.0-beta.26
 
 **Podcast-Proxy** · Wenn Audiobookshelf über Minuspod oder einen anderen Proxy lädt, kann Books & Audio den Podcast jetzt gezielt dem Originalfeed im persönlichen PinePods-Konto zuordnen. Die Feed-Adressen in den Apps und die Nextcloud-Verbindung bleiben unverändert.

@@ -1113,7 +1113,13 @@ class PodcastCoordinator:
                 if action.get('_native_action'):
                     # Native completion/reset cannot replace a concurrent
                     # incoming gpodder action that arrived during the POST.
-                    return snapshot.get('gpodder_revision')==before.get('gpodder_revision')
+                    if snapshot.get('gpodder_revision') == before.get('gpodder_revision'):
+                        return True
+                    return (index > 0 and getattr(self.pine, '_rust_sync', False) is True
+                            and self.pine.native_completion_echo(snapshot, action, before, plan[index-1]))
+                if getattr(self.pine, '_rust_sync', False) is True:
+                    # action_confirmed already verified the native side as well.
+                    return True
                 # The verified Go 0.9 wire endpoint changes position only on
                 # play; it never modifies the native completion flag.
                 if snapshot.get('native_completed')!=before.get('native_completed'): return False
@@ -1152,6 +1158,20 @@ class PodcastCoordinator:
         if not apply: return 'waiting',states
         while index<len(plan):
             action=plan[index]
+            # Pre-upgrade journals may still include a second, unsent native
+            # completion. Never post it if the preceding play already did both.
+            if (getattr(self.pine, '_rust_sync', False) is True and index > 0
+                    and action.get('_native_action') == 'completed'
+                    and record['goal']['status'] == 'finished'
+                    and all(same(v,record['goal']) for v in states.values())
+                    and plan[index-1].get('action') == 'play' and '_native_action' not in plan[index-1]
+                    and plan[index-1].get('position') == plan[index-1].get('total')
+                    and all(action.get(k) == plan[index-1].get(k) for k in ('podcast','episode','device'))
+                    and self.pine.action_confirmed(raw['pinepods'],plan[index-1],mapping['duration'])
+                    and self.pine.action_confirmed(raw['pinepods'],action,mapping['duration'])):
+                index += 1
+                checkpoint('verified_pinepods_'+str(index-1))
+                continue
             if b.clock()<action_epoch(action):
                 checkpoint('waiting_pinepods');return 'waiting',states
             guard(b);self.verify_mapping(mapping)

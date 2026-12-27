@@ -173,3 +173,14 @@ dialog.beets-mobile-player .beets-player button,.beets-player:fullscreen button 
 .service26-review {max-height:24rem; overflow:auto; list-style:none; padding:0;}
 .service26-review li {padding:10px 0; border-bottom:1px solid var(--line);}
 .service26-review li div {color:var(--muted); font-size:14px; margin-top:4px;}
+
+#podcast27 {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:18px;align-items:start;}
+#podcast27 .panel {min-width:0;}
+#podcast27 .panel-head {margin-bottom:10px;}
+#podcast27 .muted {font-size:14px;margin:6px 0;}
+#podcast27 .service26-values {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px 0 0;}
+#podcast27 form {margin-top:12px;}
+#podcast27 .service26-review label {margin:0;}
+#podcast27 .service26-approval .checkbox-label {align-items:flex-start;}
+#podcast27 .service26-approval input[type=checkbox] {width:16px;}
+#podcast27 .notice:empty {display:none;}

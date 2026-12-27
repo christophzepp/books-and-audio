@@ -25,7 +25,9 @@ Die neue Instanz beginnt mit leerer Bibliothek und pausierter Synchronisation. D
 
 In Dockge beim bestehenden Stack **Update/Aktualisieren** wählen. Docker lädt den aktuellen Tag `ghcr.io/christophzepp/books-and-audio:beta` und ersetzt die Container. Konto, Schlüssel, Verbindungen und Fortschrittsdaten liegen in den fünf persistenten Volumes des Stacks. Verwende bei Updates denselben Stacknamen. Bei einem Update bleiben der vorhandene Schlüssel und die gewählte Sync-Pause erhalten.
 
-Über die Kommandozeile entsprechen dem `docker compose pull` und anschließend `docker compose up -d`. Wenn du bei einer bestimmten Version bleiben möchtest, setze in Dockge `BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.26`. Jeder Container-Release enthält die dazugehörige Compose-Datei.
+Über die Kommandozeile entsprechen dem `docker compose pull` und anschließend `docker compose up -d`. Wenn du bei einer bestimmten Version bleiben möchtest, setze in Dockge `BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.27`. Jeder Container-Release enthält die dazugehörige Compose-Datei.
+
+**rPodder und MinusPod ab Beta 27** · Unter [Podcasts](BETA27.md) lassen sich beide Verbindungen unabhängig aktivieren. Vorhandene Zuordnungen bleiben erhalten.
 
 **Podcast-Proxy ab Beta 26** · Wenn Audiobookshelf über einen Proxy wie Minuspod lädt, kannst du in der bestehenden `config.json` auf dem Host eine [Zuordnung zum Originalfeed](TRACKING.md#podcast-proxy) ergänzen. Ohne Proxy ist keine Änderung erforderlich.
 

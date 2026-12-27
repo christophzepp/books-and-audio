@@ -428,12 +428,16 @@ class Administration:
         static = self.base_config.get('podcasts', {})
         if static or cfg.get('podcasts'):
             value = cfg.setdefault('podcasts', {})
-            # Only the host may define or revoke these source identities.
+            # Source identities come from host pins or separately reviewed
+            # MinusPod proposals. Generic connection profiles cannot supply them.
             value.pop('feed_routes', None)
             if 'feed_routes' in static:
                 value['feed_routes'] = copy.deepcopy(static['feed_routes'])
             for key in ('abs_root', 'jellyfin_root', 'worker_root', 'expected_abs_username', 'expected_abs_user_id', 'settle_seconds'):
                 if key in static and key not in value: value[key] = copy.deepcopy(static[key])
+            if getattr(self,'store',None) and os.getenv('BA22_ROOT'):
+                from podcast27 import merge_approved
+                merge_approved(self.store, cfg)
         return cfg
 
     def podcast_pending(self):
@@ -1116,7 +1120,10 @@ def _admin_loop(args, root, config, credentials, bridge_type, journal, activity)
                         try:
                             import podcast_sync
                             with bookorbit_scope.podcast_database(bridge):
-                                podcast_sync.run(bridge, args.apply, cfg.get('settle_seconds', args.settle))
+                                report = podcast_sync.run(bridge, args.apply, cfg.get('settle_seconds', args.settle))
+                                if args.apply and os.getenv('BA22_ROOT') and report.get('mapped'):
+                                    import podcast27
+                                    podcast27.tick(admin.store, bridge, report)
                                 if args.apply: bridge.deliver_notifications()
                         except Exception:
                             message = 'Podcast-Abgleich gesperrt. Verbindungen, Bibliotheken und Prüfprotokoll kontrollieren.'

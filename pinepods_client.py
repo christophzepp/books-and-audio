@@ -153,6 +153,7 @@ class PinepodsClient:
         # PinePods current source uses sixty seconds when the setting is off/zero.
         self.completion_margin_seconds = int(margin) or 60
         self.server_version = server_version
+        self._rust_sync = server_version == '0.9.2'
         self._api_key = _text(api_key, 4096) if api_key is not None else None
         self._native_user_id = None
         self._native_ids = {}
@@ -299,6 +300,9 @@ class PinepodsClient:
                 raise ValueError()
         except ValueError:
             raise RequestError(error) from None
+        # The verified sync-target API also identifies newer deployments
+        # using an existing 0.9.0 account pin. Keep the saved identity intact.
+        self._rust_sync = True
         return 'both'
 
     def _episode_actions(self, feed_url, enclosure_url):
@@ -330,7 +334,7 @@ class PinepodsClient:
         if not candidates:
             return {'position': 0, 'status': 'not_started', 'missing': True,
                     'revision': _digest(['missing', feed_url, enclosure_url]),
-                    'updated_at': None, 'action': None, 'device': None, 'raw_position': None}
+                    'updated_at': None, 'action': None, 'device': None, 'raw_position': None, 'raw_total': None}
         timestamp = max(action_epoch(row) for row in candidates)
         latest = [row for row in candidates if action_epoch(row) == timestamp]
         normalized = []
@@ -366,7 +370,8 @@ class PinepodsClient:
         row, state = normalized[-1]
         return {**state, 'missing': False, 'revision': _digest(sorted(_digest(r) for r, _ in normalized)),
                 'updated_at': timestamp, 'action': row['action'], 'device': row.get('device'),
-                'raw_position': 0 if row['action'] == 'new' else row['position']}
+                'raw_position': 0 if row['action'] == 'new' else row['position'],
+                'raw_total': row.get('total'), 'unique': len(latest) == 1}
 
     def _ensure_native(self):
         if self.server_version not in self.NATIVE_PROFILES or not self._api_key:
@@ -603,7 +608,9 @@ class PinepodsClient:
                 'native_position': native['position'], 'native_completed': native['completed'],
                 'gpodder_position': receipt['position'], 'gpodder_status': receipt['status'],
                 'gpodder_missing': receipt['missing'], 'gpodder_revision': receipt['revision'],
-                'gpodder_raw_position': receipt['raw_position']}
+                'gpodder_raw_position': receipt['raw_position'],
+                **({'gpodder_raw_total': receipt.get('raw_total'), 'native_duration': native['duration'],
+                    'gpodder_unique': receipt.get('unique', False)} if self._rust_sync else {})}
 
     def _read_variant_gpodder(self, feed_url, enclosure_url):
         """Status of this exact URL's own actions; never project their seconds.
@@ -708,18 +715,21 @@ class PinepodsClient:
                 completed = True
             elif kind == 'new':
                 out['action'] = 'new'; gstatus = 'not_started'
+                if self._rust_sync: position, completed = 0, False
             else:
                 out.update(action='play', started=0, position=value, total=total)
                 position = value
                 gstatus = 'finished' if value == total else 'in_progress'
+                if self._rust_sync: completed = value == total
             out.update(_expected_native_position=position, _expected_native_completed=completed)
             plan.append(out)
         if target_status == 'finished':
-            if gstatus != 'finished': add('play', total)
+            if gstatus != 'finished' or self._rust_sync and not completed: add('play', total)
             if not completed: add('completed_preserving_position')
         elif target_status == 'not_started':
-            if completed or (position or 0) != 0: add('uncompleted')
-            if gstatus != 'not_started': add('new')
+            reset = completed or (position or 0) != 0
+            if reset and not self._rust_sync: add('uncompleted')
+            if gstatus != 'not_started' or reset and self._rust_sync: add('new')
         else:
             if not completed and (position or 0) > 0 and gstatus == 'in_progress':
                 return []  # Status already agrees; keep both actual positions.
@@ -734,7 +744,8 @@ class PinepodsClient:
             if not 0 < wanted < total - self.completion_margin_seconds:
                 raise RequestError('PinePods: variant has no representable started marker')
             if completed:
-                add('uncompleted'); add('new')
+                if not self._rust_sync: add('uncompleted')
+                add('new')
             elif gstatus == 'finished': add('new')
             add('play', wanted)
         return plan
@@ -793,9 +804,16 @@ class PinepodsClient:
         native = payload.get('_native_action')
         if native == 'completed_preserving_position' and payload['_expected_native_position'] != fresh['native_position']:
             raise ValueError('Variant completion must preserve its preimage position')
-        if native is None and payload['_expected_native_completed'] != fresh['native_completed']:
+        if self._rust_sync and native is None:
+            reset = payload['action'] == 'new'
+            completes = not reset and payload['position'] == payload['total']
+            if (payload['_expected_native_completed'] != completes
+                    or reset and payload['_expected_native_position'] != 0
+                    or fresh['native_completed'] and not (reset or completes)):
+                raise ValueError('PinePods: verify variant reset before reopening')
+        elif native is None and payload['_expected_native_completed'] != fresh['native_completed']:
             raise ValueError('Gpodder cannot change the native completion flag')
-        if (native is None and payload['action'] == 'new'
+        if (not self._rust_sync and native is None and payload['action'] == 'new'
                 and (payload['_expected_native_position'] or 0) != (fresh['native_position'] or 0)):
             raise ValueError('Gpodder new does not reset native position in this version')
         self._verify_sync_mode()
@@ -835,15 +853,16 @@ class PinepodsClient:
                 # A missing/NULL history can become zero during the preceding
                 # authorized native reset. Go `new` itself must preserve the
                 # exact current preimage and cannot change any positive value.
-                if actual != previous.get('native_position') or (actual or 0) != (wanted or 0):return False
+                if self._rust_sync:
+                    if actual != 0 or wanted != 0:return False
+                elif actual != previous.get('native_position') or (actual or 0) != (wanted or 0):return False
             elif actual != wanted:return False
             if payload.get('_native_action'):
                 return snapshot.get('gpodder_revision') == previous.get('gpodder_revision')
             if (snapshot.get('action') != payload['action'] or snapshot.get('device') != self.device_id
                     or type(snapshot.get('updated_at')) is not int or snapshot['updated_at'] < action_epoch(payload)):
                 return False
-            if payload.get('_server_timestamp') is not None and snapshot['updated_at'] != payload['_server_timestamp']:
-                return False
+            if not self._receipt_time(snapshot, payload):return False
             if payload['action'] == 'new':
                 return snapshot.get('gpodder_status') == 'not_started' and snapshot.get('gpodder_raw_position') == 0
             return (snapshot.get('gpodder_raw_position') == payload['position']
@@ -897,9 +916,57 @@ class PinepodsClient:
             plan = [native_step('uncompleted'), reset, final]
         else:
             plan = [final]
+        if self._rust_sync:
+            # One wire action updates both native state and gPodder. Reopening
+            # still needs a separately journalled reset before the later play.
+            plan = [step for step in plan if '_native_action' not in step]
         for index, step in enumerate(plan):
             step['timestamp'] = _timestamp(epoch + index)
         return plan
+
+    def _receipt_time(self, snapshot, payload):
+        # Rust returns a cursor, including on old persisted POST receipts.
+        # Go assigns its own time and requires that specific acknowledgement.
+        if self._rust_sync:
+            return snapshot['updated_at'] == action_epoch(payload)
+        return payload.get('_server_timestamp') in (None, snapshot['updated_at'])
+
+    def native_completion_echo(self, snapshot, payload, previous, sent):
+        """Recover an older play + native completion journal on Rust only.
+
+        Both revisions must be single, ordered receipts from the expected
+        devices. A competing play, identical timestamp or reset blocks recovery.
+        """
+        if not self._rust_sync or not isinstance(sent, dict): return False
+        uid = snapshot.get('native_user_id')
+        device = 'pinepods-internal-' + str(uid)
+        end = snapshot.get('native_duration')
+        stamp = snapshot.get('updated_at')
+        if (payload.get('_native_action') != 'completed'
+                or payload.get('_user_id') != uid or uid != self._native_user_id
+                or payload.get('_episode_id') != snapshot.get('native_episode_id')
+                or any(payload.get(k) != sent.get(k) for k in ('podcast','episode','device'))
+                or sent.get('action') != 'play' or sent.get('device') != self.device_id
+                or sent.get('position') != sent.get('total') or not sent.get('total')
+                or previous.get('device') != self.device_id or previous.get('action') != 'play'
+                or previous.get('gpodder_raw_position') != sent['total']
+                or previous.get('updated_at') != action_epoch(sent)
+                or snapshot.get('device') != device or snapshot.get('action') != 'play'
+                or snapshot.get('gpodder_status') != 'finished' or not snapshot.get('gpodder_unique')
+                or not end or snapshot.get('native_completed') is not True
+                or not end == snapshot.get('native_position') == snapshot.get('gpodder_raw_position') == snapshot.get('gpodder_raw_total')
+                or type(stamp) is not int or stamp < action_epoch(payload) or stamp <= action_epoch(sent)):
+            return False
+        rows = [r for r in self.actions(sent['podcast'])['actions']
+                if r['podcast'] == sent['podcast'] and r['episode'] == sent['episode']
+                and r['action'] in ('new','play') and action_epoch(r) >= action_epoch(sent)]
+        return (len(rows) == 2 and action_epoch(rows[0]) == action_epoch(sent)
+                and action_epoch(rows[1]) == stamp and rows[0].get('device') == self.device_id
+                and rows[1].get('device') == device
+                and all(r['action'] == 'play' and r['position'] == r['total'] == expected
+                        for r, expected in zip(rows, (sent['total'], end)))
+                and all(_digest([_digest(row)]) == state.get('gpodder_revision')
+                        for row, state in zip(rows, (previous, snapshot))))
 
     def action_confirmed(self, snapshot, payload, duration):
         """Confirm actual PinePods state, not merely an echoed action-log entry."""
@@ -921,8 +988,20 @@ class PinepodsClient:
         if (snapshot.get('action') != payload.get('action') or snapshot.get('device') != self.device_id
                 or snapshot.get('updated_at') is None or snapshot['updated_at'] < action_epoch(payload)):
             return False
-        if payload.get('_server_timestamp') is not None and snapshot['updated_at'] != payload['_server_timestamp']:
-            return False
+        if not self._receipt_time(snapshot, payload):return False
+        if self._rust_sync:
+            if not snapshot.get('gpodder_unique'): return False
+            if payload['action'] == 'new':
+                return (snapshot.get('native_completed') is False and snapshot.get('native_position') == 0
+                        and snapshot.get('gpodder_status') == 'not_started' and snapshot.get('gpodder_raw_position') == 0)
+            if (payload['action'] != 'play' or snapshot.get('gpodder_raw_position') != payload['position']
+                    or snapshot.get('gpodder_raw_total') != payload['total']): return False
+            complete = payload['position'] == payload['total']
+            position = snapshot.get('native_position')
+            return (snapshot.get('native_completed') is complete
+                    and snapshot.get('gpodder_status') == ('finished' if complete else 'in_progress')
+                    and (position == payload['position'] or complete and position is not None
+                         and position == snapshot.get('native_duration') and abs(position - duration) <= 2))
         if payload['action'] == 'new':
             return snapshot.get('native_completed') is False and (snapshot.get('native_position') or 0) == 0
         if payload['action'] == 'play':
@@ -989,6 +1068,8 @@ class PinepodsClient:
             _number(data.get('timestamp'), maximum=253_402_300_799)
         except ValueError:
             raise RequestError('PinePods: action acknowledgement requires review') from None
+        if self._rust_sync:
+            return {'accepted': True, 'timestamp': action_epoch(payload), 'cursor': data['timestamp']}
         return {'accepted': True, 'timestamp': data['timestamp']}
 
 

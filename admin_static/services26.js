@@ -8,6 +8,7 @@
     for (const id of ['tracking26','cardcal26']) $(id)?.replaceChildren();
     window.BAdav26?.reset();
     window.BAlivetv26?.reset();
+    window.BApodcast27?.reset();
   }
   function add(parent, tag, value, cls) {
     const node=element(tag,cls,value);
@@ -214,6 +215,7 @@
     reset();
     if(!state.authenticated) return;
     if(page==='livetv26') return window.BAlivetv26?.open();
+    if(page==='podcasts') return window.BApodcast27?.open();
     if(page!=='cardcal26' && page!=='deliveries') return;
     const token=generation, isTask=page==='cardcal26';
     if(isTask) window.BAdav26?.open();
