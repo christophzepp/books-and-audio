@@ -92,7 +92,7 @@ def account_identity(value):
             and not any(c in value['username'] for c in '/:')
             and re.fullmatch('[A-Za-z0-9_-]{1,100}',value['device_id']) is not None,
             'Invalid alias account identity')
-    require(value['protocol']=='gpodder-v2' and value['server_version']=='0.9.0',
+    require(value['protocol']=='gpodder-v2' and value['server_version'] in ('0.9.0', '0.9.2'),
             'Alias protocol or server version changed')
     require(positive_id(value['native_user_id'])>1,'Alias requires a personal native account')
     require(type(value['completion_margin_seconds']) is int and 1<=value['completion_margin_seconds']<=3600,

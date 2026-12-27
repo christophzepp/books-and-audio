@@ -58,6 +58,15 @@ class AliasTests(unittest.TestCase):
         self.assertEqual(before,(self.record,self.mapping,self.account,self.native))
         result['feed_url']='changed';self.assertEqual(self.record,before[0])
 
+    def test_092_profile_needs_its_own_alias_evidence(self):
+        self.account['server_version'] = '0.9.2'
+        self.native['account'] = self.account.copy()
+        with self.assertRaises(alias.AliasError):
+            self.resolve()
+        self.record['account'] = self.account.copy()
+        rehash(self.record)
+        self.assertTrue(self.resolve()['native_verified'])
+
     def test_strict_record_schema_boolean_revision_and_evidence_are_required(self):
         for update in ({'schema':True},{'schema':2},{'enabled':1},{'enabled':False},{'revision':True},
                        {'revision':0},{'extra':'ignored?'},{'kind':'feed_alias'},

@@ -25,7 +25,9 @@ Die neue Instanz beginnt mit leerer Bibliothek und pausierter Synchronisation. D
 
 In Dockge beim bestehenden Stack **Update/Aktualisieren** wählen. Docker lädt den aktuellen Tag `ghcr.io/christophzepp/books-and-audio:beta` und ersetzt die Container. Konto, Schlüssel, Verbindungen und Fortschrittsdaten liegen in den fünf persistenten Volumes des Stacks. Verwende bei Updates denselben Stacknamen. Bei einem Update bleiben der vorhandene Schlüssel und die gewählte Sync-Pause erhalten.
 
-Über die Kommandozeile entsprechen dem `docker compose pull` und anschließend `docker compose up -d`. Wenn du bei einer bestimmten Version bleiben möchtest, setze in Dockge `BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.24`. Jeder Container-Release enthält die dazugehörige Compose-Datei.
+Über die Kommandozeile entsprechen dem `docker compose pull` und anschließend `docker compose up -d`. Wenn du bei einer bestimmten Version bleiben möchtest, setze in Dockge `BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.25`. Jeder Container-Release enthält die dazugehörige Compose-Datei.
+
+**PinePods und Nextcloud ab Beta 25** · Für den [Parallelbetrieb](TRACKING.md#parallelbetrieb-mit-nextcloud) bleiben die vorhandenen Verbindungen, das PinePods-Profil und die Floppy-Importposition bestehen. Ein bereits eingerichtetes Nextcloud-Ziel in PinePods weder trennen noch erneut speichern.
 
 **Floppy-Lesebelege ab Beta 24** · Wenn du den [Leseexport](TRACKING.md#floppy-lesebeleg) nutzt, führe nach dem Update den bestehenden Host-Helfer `floppy_snapshot_host.py` erneut aus oder warte auf seinen nächsten geplanten Lauf. Er liest den Exporter aus dem aktualisierten Container. Der bisherige Importstand bleibt erhalten.
 

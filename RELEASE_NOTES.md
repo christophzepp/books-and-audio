@@ -1,3 +1,11 @@
+## Books & Audio 0.1.0-beta.25
+
+**PinePods 0.9.2** kann parallel mit Books & Audio und Nextcloud synchronisieren. Books & Audio prüft den internen GPodder-Server und das aktive Nextcloud-Ziel desselben PinePods-Kontos. Floppy behält seinen bisherigen Importstand.
+
+PinePods gleicht Änderungen mit Nextcloud in beide Richtungen ab. Für ältere Stände brauchst du zusätzlich eine unabhängige Sicherung.
+
+Für das [Dockge-Update](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.25/DOCKGE.md) auf `ghcr.io/christophzepp/books-and-audio:0.1.0-beta.25` die vorhandenen Verbindungen und Profile beibehalten. Der [Parallelbetrieb](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.25/TRACKING.md#parallelbetrieb-mit-nextcloud) benötigt keinen neuen Vollimport.
+
 ## Books & Audio 0.1.0-beta.24
 
 Bei nachträglich geänderter Laufzeit prüft Books & Audio einen bereits bestätigten Abschluss anhand der damals gesendeten Sekunden. Dafür müssen Folge, Hörposition, Zeitpunkt und Empfangsbestätigung weiterhin übereinstimmen.

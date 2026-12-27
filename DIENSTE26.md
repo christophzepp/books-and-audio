@@ -14,10 +14,10 @@ Die drei Funktionen laufen als eigene Prozesse im gemeinsamen Books-&-Audio-Cont
 **Ab Beta 23 verfügbar.** Die Datei [compose.services26.yaml](compose.services26.yaml) ist eine optionale Ergänzung. Das bisherige Beta-22-Image enthält die neuen Funktionen noch nicht. Der Schalter im Stack startet jeweils die Steuerung. Eine neue Installation hat noch keine Freigaben. Bei einem Neustart einer bereits freigegebenen Installation gelten die gespeicherten Einstellungen.
 
 1. Zunächst den bestehenden Books-&-Audio-Stack, seine Compose-Datei, die vollständigen Zustandsverzeichnisse und die Schlüssel sichern. Die Wiederherstellung getrennt testen. Bei getrennten Prozessen für Oberfläche, Abgleich und Hörspielsortierung zuerst den [Umstieg auf den gemeinsamen Container](MIGRATION22.md) vorbereiten. Bestehende Bind-Mounts, benannte Volumes, Konten, Netzwerke, Freigaben, Port 8790 und Medienrechte im Entwurf vergleichen. Ein neues leeres Volume würde den alten Stand ausblenden.
-2. Für den Hauptstack das veröffentlichte Image der Beta 24 oder ein eigenes Image aus diesem Quellstand verwenden. Den Entwurf und die Ergänzung in einer geschützten Arbeitskopie prüfen. Die folgenden Befehle zeigen den Aufbau für das mitgelieferte Standardprofil. Sie ersetzen keine individuelle Migration und starten keine Container.
+2. Für den Hauptstack das veröffentlichte Image der Beta 25 oder ein eigenes Image aus diesem Quellstand verwenden. Den Entwurf und die Ergänzung in einer geschützten Arbeitskopie prüfen. Die folgenden Befehle zeigen den Aufbau für das mitgelieferte Standardprofil. Sie ersetzen keine individuelle Migration und starten keine Container.
 
    ```sh
-   BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.24 \
+   BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.25 \
      docker compose -f compose.dockge.yaml -f compose.services26.yaml config --quiet
    ```
 

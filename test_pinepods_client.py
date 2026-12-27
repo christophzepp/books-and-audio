@@ -12,6 +12,10 @@ FEED = 'https://feed.example/podcast.xml?private=not-for-logs'
 EPISODE = 'https://media.example/episode.mp3'
 STAMP = '2026-11-01T12:00:00'
 IMPORT_DISABLED = dict(sync_type='gpodder',gpodder_enabled=True,external_enabled=False,external_url=None)
+PARALLEL = dict(sync_type='both', gpodder_enabled=True, external_enabled=True,
+                external_url='https://cloud.example/nextcloud', api_url='https://pinepods.example')
+NEXTCLOUD = dict(kind='nextcloud', enabled=True, url=PARALLEL['external_url'], username='backup-account',
+                 needs_full_sync=False, last_success_at=1793534400, in_backoff=False, last_error=None)
 
 
 def response(value, code=200):
@@ -39,6 +43,7 @@ class PinepodsTests(unittest.TestCase):
         got = self.c.probe()
         self.assertEqual(got['username'], 'reader')
         self.assertFalse(got['device_exists'])
+        self.assertFalse(got['nextcloud_sync_enabled'])
         for call in self.c.session.request.call_args_list:
             self.assertEqual(call.args[0], 'GET')
             self.assertFalse(call.kwargs['allow_redirects'])
@@ -223,6 +228,8 @@ class PinepodsTests(unittest.TestCase):
             response({'status': 'success', 'retrieved_id': 2}), response({'UserID': 2, 'Username': 'reader'}),response(IMPORT_DISABLED)]
         got = c.probe()
         self.assertTrue(got['progress_sync_supported'])
+        self.assertTrue(got['native_import_disabled'])
+        self.assertFalse(got['nextcloud_sync_enabled'])
         self.assertEqual(c.identity['native_user_id'], 2)
         for call in c.session.request.call_args_list:
             self.assertEqual(call.args[0], 'GET')
@@ -559,17 +566,72 @@ class PinepodsTests(unittest.TestCase):
             c.write_action(step)
         self.assertEqual(c.session.request.call_count, 2)
 
-    def test_native_import_guard_rejects_active_missing_or_external_status(self):
+    def test_parallel_nextcloud_preserves_progress_and_identity_even_during_backoff(self):
+        c = self.native_client()
+        c._native_user_id = 2
+        original = c.identity_fingerprint
+        for target in (NEXTCLOUD, dict(NEXTCLOUD, in_backoff=True, last_error='private-error',
+                                       consecutive_failures=3, retry_at=1793540000)):
+            with self.subTest(backoff=target['in_backoff']):
+                c.session.request.reset_mock()
+                c.session.request.side_effect = [
+                    response([{'id': c.device_id}]), response({'timestamp': 1, 'actions': []}),
+                    response(PARALLEL), response({'target': target})]
+                result = c.probe()
+                self.assertTrue(result['progress_sync_supported'])
+                self.assertTrue(result['nextcloud_sync_enabled'])
+                self.assertFalse(result['native_import_disabled'])
+                self.assertEqual(c.identity_fingerprint, original)
+                for private in ('cloud.example', 'backup-account', 'private-error'):
+                    self.assertNotIn(private, json.dumps(result))
+                calls = c.session.request.call_args_list
+                self.assertTrue(all(call.args[0] == 'GET' for call in calls))
+                self.assertEqual(calls[-1].args[1], c.base_url + '/api/sync/target')
+                self.assertEqual(calls[-1].kwargs['headers']['Api-Key'], 'secret-key')
+                self.assertEqual(calls[-1].kwargs['auth'], ())
+
+    def test_explicit_092_profile_accepts_parallel_target_and_keeps_scope(self):
+        c = self.native_client()
+        c.server_version = '0.9.2'
+        c._native_user_id = 2
+        c.session.request.side_effect = [
+            response([{'id': c.device_id}]), response({'timestamp': 1, 'actions': []}),
+            response(PARALLEL), response({'target': dict(NEXTCLOUD, url=NEXTCLOUD['url'] + '/')})]
+        self.assertTrue(c.probe()['nextcloud_sync_enabled'])
+        self.assertEqual(c.identity['server_version'], '0.9.2')
+
+    def test_sync_guard_rejects_missing_or_inconsistent_status(self):
         for value in [None,{},dict(IMPORT_DISABLED,external_url='http://localhost:8042'),
                       dict(IMPORT_DISABLED,sync_type='both'),dict(IMPORT_DISABLED,gpodder_enabled=False),
                       dict(IMPORT_DISABLED,external_enabled=True),dict(IMPORT_DISABLED,external_url=''),
+                      dict(PARALLEL,sync_type='nextcloud'),dict(PARALLEL,gpodder_enabled=1),
+                      dict(PARALLEL,external_enabled=1),dict(PARALLEL,external_url=None),
+                      dict(PARALLEL,external_url='file:///not-a-server'),
+                      dict(PARALLEL,external_url='https://user:secret@cloud.example'),
                       {k:v for k,v in IMPORT_DISABLED.items() if k!='external_url'}]:
             with self.subTest(value=value):
-                c=self.native_client();c.session.request.return_value=response(value)
-                with self.assertRaisesRegex(RequestError,'native background import must be disabled'):
-                    c._verify_native_import_disabled()
+                c = self.native_client()
+                c._native_user_id = 2
+                c.session.request.side_effect = [response([]), response({'timestamp': 1, 'actions': []}),
+                    response(value), response({'target': dict(NEXTCLOUD, url=(value or {}).get('external_url'))})]
+                with self.assertRaisesRegex(RequestError, 'sync configuration') as error:
+                    c.probe()
+                self.assertNotIn('secret', str(error.exception))
 
-    def test_native_import_setting_is_never_cached_between_probes(self):
+    def test_parallel_sync_requires_consistent_nextcloud_target(self):
+        invalid_targets = (None, [], {}, dict(NEXTCLOUD, kind='gpodder'), dict(NEXTCLOUD, enabled=False),
+                           dict(NEXTCLOUD, enabled=1), dict(NEXTCLOUD, username=''), dict(NEXTCLOUD, username=None),
+                           dict(NEXTCLOUD, url='https://cloud.example/other'))
+        for data in (None, NEXTCLOUD, *({'target': target} for target in invalid_targets)):
+            with self.subTest(data=data):
+                c = self.native_client()
+                c._native_user_id = 2
+                c.session.request.side_effect = [response([]), response({'timestamp': 1, 'actions': []}),
+                    response(PARALLEL), response(data)]
+                with self.assertRaisesRegex(RequestError, 'sync configuration'):
+                    c.probe()
+
+    def test_sync_setting_is_never_cached_between_probes(self):
         c=self.native_client();c._native_user_id=2
         def rows(status):return [response([]),response({'timestamp':1,'actions':[]}),response(status)]
         c.session.request.side_effect=rows(IMPORT_DISABLED)+rows(dict(IMPORT_DISABLED,external_url='http://localhost:8042'))
@@ -577,7 +639,7 @@ class PinepodsTests(unittest.TestCase):
         with self.assertRaises(RequestError):c.probe()
         self.assertEqual(sum(call.args[1].endswith('/gpodder/status') for call in c.session.request.call_args_list),2)
 
-    def test_import_reactivation_blocks_both_write_types_without_post(self):
+    def test_inconsistent_status_blocks_both_write_types_without_post(self):
         for native in (False,True):
             with self.subTest(native=native):
                 c=self.native_client();c._native_user_id=2;c._native_ids[(FEED,EPISODE)]=7
@@ -588,6 +650,29 @@ class PinepodsTests(unittest.TestCase):
                 c.session.request.return_value=response(dict(IMPORT_DISABLED,external_url='http://localhost:8042'))
                 with self.assertRaises(RequestError):c.write_action(step)
                 self.assertTrue(all(call.args[0]=='GET' for call in c.session.request.call_args_list))
+
+    def test_parallel_mode_rechecks_target_before_each_write(self):
+        for native in (False, True):
+            with self.subTest(native=native):
+                c = self.native_client()
+                c._native_user_id = 2
+                c._native_ids[(FEED, EPISODE)] = 7
+                step = c.prepare_action(FEED, EPISODE, {'position': 120, 'status': 'in_progress'}, 600, STAMP)
+                success = [response([{'id': c.device_id}]), response({'timestamp': 100, 'update_urls': []})]
+                if native:
+                    step = dict(podcast=FEED, episode=EPISODE, device=c.device_id, timestamp=STAMP,
+                                action='new', _native_action='uncompleted', _episode_id=7, _user_id=2)
+                    success = [response({'detail': 'Episode marked as uncompleted.'})]
+                c.session.request.side_effect = [
+                    response(PARALLEL), response({'target': NEXTCLOUD}), *success,
+                    response(PARALLEL), response({'target': dict(NEXTCLOUD, kind='gpodder')})]
+                self.assertTrue(c.write_action(step)['accepted'])
+                with self.assertRaisesRegex(RequestError, 'sync configuration'):
+                    c.write_action(step)
+                calls = c.session.request.call_args_list
+                self.assertEqual(sum(call.args[0] == 'POST' for call in calls), 1)
+                self.assertEqual(sum(call.args[1].endswith('/api/sync/target') for call in calls), 2)
+                self.assertTrue(all(call.args[1].startswith(c.base_url + '/') for call in calls))
 
     def test_echo_alone_never_confirms_native_completion_or_reset(self):
         c = self.native_client()

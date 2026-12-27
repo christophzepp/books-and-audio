@@ -6,13 +6,21 @@ PinePods ist die bevorzugte Hörplattform. In Books & Audio lässt sich die prim
 
 Audiobookshelf lädt die Dateien und stellt sie Jellyfin bereit. Bei derselben Audiofassung werden Sekunden und Abschlussstatus übertragen. Bei bestätigten unterschiedlichen Fassungen überträgt Books & Audio nur angefangen/abgeschlossen. Es skaliert keine Hörpositionen zwischen Werbe- oder Premiumfassungen. Folgenkennungen, bestätigte Adresswechsel und Audiofassungen bleiben getrennte Prüfungen. BookOrbit bleibt bis zu einer geprüften originalen Podcast-Schnittstelle inaktiv.
 
+## Parallelbetrieb mit Nextcloud
+
+Ab Beta 25 kann der interne GPodder-Server von PinePods 0.9.2 zusammen mit dem externen Nextcloud-Abgleich laufen. Books & Audio liest beim Verbindungstest und vor jedem Schreibzugriff auf PinePods die Einstellungen des persönlichen PinePods-Kontos. Im Modus `both` müssen beide Dienste aktiv sein und die externe Adresse muss zum bestätigten Nextcloud-Ziel passen. Fehlt dieser Nachweis, bleibt der Schreibzugriff gesperrt. Der Betrieb mit dem internen GPodder-Server allein bleibt möglich.
+
+PinePods synchronisiert in beide Richtungen mit Nextcloud. Books & Audio benötigt dafür keine Nextcloud-Zugangsdaten und baut für Podcasts keine eigene Verbindung zu Nextcloud auf. Unter **Verbindungen → PinePods → Verbindung prüfen** zeigt Books & Audio den eingerichteten Parallelbetrieb an. Die letzte erfolgreiche Übertragung an Nextcloud prüfst du in PinePods. Eine vorübergehende Störung bei Nextcloud unterbricht den lokalen Abgleich nicht, solange PinePods die Konfiguration bestätigt.
+
+Behalte beim Update das vorhandene Kompatibilitätsprofil (`server_version`), die Gerätekennung und die Floppy-Importposition. Lass die eingerichtete Nextcloud-Verbindung in PinePods bestehen. Das erneute Speichern des Ziels kann einen vollständigen Abgleich auslösen.
+
 ## Originales Floppy mit inkrementellem Import
 
 Floppys ursprünglicher GPodder-Importer fordert in regelmäßigen Abständen erneut die gesamte Historie an. Der optionale Books-&-Audio-Trackingdienst hält dafür einen dauerhaften Importstand vor. PinePods bleibt die Quelle; der Dienst stellt die Ereignisse über die originale GPodder-Schnittstelle für Floppy bereit. PinePods, Audiobookshelf und Floppy werden nicht umgebaut. Floppy schreibt über diesen Dienst keine Wiedergabeaktionen zurück.
 
 Ab Beta7 gibt es zwei ausdrücklich gewählte Betriebsarten:
 
-- Mit `native_source` liest der Dienst den nativen Abschlussstatus und Hörfortschritt des persönlichen PinePods-Kontos. Diese Schnittstelle ist für PinePods **0.9.0** geprüft. Die native Oberfläche erzeugt nicht für jede Änderung einen GPodder-Aktionseintrag; der native Stand ist deshalb die Quelle für den empfohlenen Modus.
+- Mit `native_source` liest der Dienst den nativen Abschlussstatus und Hörfortschritt des persönlichen PinePods-Kontos. Sie unterstützt die API-Profile **0.9.0** und **0.9.2**. Die native Oberfläche erzeugt nicht für jede Änderung einen GPodder-Aktionseintrag; der native Stand ist deshalb die Quelle für den empfohlenen Modus.
 - Ohne `native_source` bleibt der bisherige GPodder-Aktionsmodus bestehen. Er berücksichtigt die vorhandene Baseline und `exclude_devices`. Ein Image-Update allein aktiviert keine native Migration und behebt diese Lücke des Aktionsprotokolls nicht.
 
 ## Native Quelle einrichten

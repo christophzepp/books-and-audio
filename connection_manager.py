@@ -47,7 +47,7 @@ SCHEMAS = {
     'pinepods': dict(label='PinePods · GPodder', fields=[
         field('url', 'PinePods-Adresse', required=True), field('username', 'Benutzername', required=True),
         field('device_id', 'Vorhandene GPodder-Geräte-ID', required=True),
-        field('server_version', 'Erwartete PinePods-Version (geprüft: 0.9.0)', required=True),
+        field('server_version', 'PinePods-API-Profil (0.9.0 oder 0.9.2)', required=True),
         field('completion_margin_seconds', 'Abschlussgrenze in Sekunden (wie in PinePods)', kind='number'),
         field('password', 'GPodder-App-Passwort (ältere Versionen: bestehendes Passwort)', required=True, secret=True),
         field('api_key', 'Persönlicher PinePods-API-Schlüssel für Abschlussstatus', secret=True)]),
@@ -498,7 +498,7 @@ class ConnectionManager:
         state, _ = self._read()
         return copy.deepcopy(state['effective_config']), copy.deepcopy(state['effective_credentials']), state['disabled_reason']
 
-    def _probe(self, profile, callback):
+    def _probe(self, profile, callback, *, for_test=False):
         _validated(profile['kind'], profile['settings'], profile['secrets'], complete=True)
         validate_url(profile['settings']['url'], resolve=True)
         if not callable(callback):
@@ -519,6 +519,10 @@ class ConnectionManager:
                         _fail('probe_failed')
                 else:
                     _text(value, 512)
+            # Report the current mode only in the connection test. It is
+            # transient and must not become part of the stored identity.
+            if for_test and profile['kind'] == 'pinepods':
+                safe['nextcloud_sync_enabled'] = result.get('nextcloud_sync_enabled') is True
             if len(_encode(safe)) > 16384:
                 _fail('probe_failed')
             return safe
@@ -586,7 +590,7 @@ class ConnectionManager:
                     # An unknown blank secret must not evade the field whitelist.
                     _validated(profile['kind'], {}, secrets)
                 if action in {'test', 'activate'} or action == 'update' and profile['active']:
-                    proof = self._probe(profile, probe_callback)
+                    proof = self._probe(profile, probe_callback, for_test=action == 'test')
                     if action == 'test':
                         result = dict(ok=True, code='tested', revision=revision, profile_id=profile['id'],
                                       disabled_reason=old['disabled_reason'])
@@ -597,6 +601,8 @@ class ConnectionManager:
                                 result['message'] = 'GPodder-Zugang geprüft. Bitte die angegebene Geräte-ID zuerst in PinePods anlegen.'
                             elif not result['progress_sync_supported']:
                                 result['message'] = 'GPodder-Zugang geprüft. Für den aktiven Abgleich fehlen der geprüfte Abschlussstatus, ein persönlicher API-Schlüssel oder eine unterstützte Version.'
+                            elif proof.get('nextcloud_sync_enabled'):
+                                result['message'] = 'GPodder geprüft. Der parallele Nextcloud-Abgleich ist in PinePods eingerichtet.'
                         return result
                     if profile['kind'] == 'pinepods':
                         if proof.get('device_exists') is not True: _fail('pinepods_device_missing')

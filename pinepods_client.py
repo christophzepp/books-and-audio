@@ -126,6 +126,9 @@ class PinepodsClient:
     # a possibly truncated response as absence; require a narrower feed query.
     MAX_ACTIONS = 24_999
     PROTOCOL = 'gpodder-v2'
+    # Existing 0.9.0 profiles also work against 0.9.2. Keep the configured
+    # value in identity fingerprints and never rewrite a tracking scope.
+    NATIVE_PROFILES = ('0.9.0', '0.9.2')
 
     def __init__(self, base_url, username, password, device_id='book-progress-sync', completion_margin_seconds=60,
                  api_key=None, server_version='unverified'):
@@ -257,31 +260,46 @@ class PinepodsClient:
         devices = self.devices()
         actions = (self.actions() if action_limit is None
                    else self.actions(since=max(0, int(time.time()) - 1), limit=action_limit))
-        supported = False
-        if self._api_key and self.server_version == '0.9.0':
+        mode = None
+        if self._api_key and self.server_version in self.NATIVE_PROFILES:
             self._ensure_native()
-            self._verify_native_import_disabled()
-            supported = True
+            mode = self._verify_sync_mode()
         return {'username': self.username, 'device_id': self.device_id,
                 'device_exists': self.device_id in devices, 'protocol': self.PROTOCOL,
                 ('actions' if action_limit is None else 'sampled_actions'): len(actions['actions']),
-                'server_version': self.server_version, 'progress_sync_supported': supported,
-                'native_import_disabled': supported,
+                'server_version': self.server_version, 'progress_sync_supported': mode is not None,
+                'native_import_disabled': mode == 'gpodder',
+                'nextcloud_sync_enabled': mode == 'both',
                 'completion_margin_seconds': self.completion_margin_seconds}
 
-    def _verify_native_import_disabled(self):
-        """Re-read the personal setting; never cache absence of another writer.
+    def _verify_sync_mode(self):
+        """Check the personal sync configuration again before each write.
 
-        Official 0.9's native importer ignores newer `new` reset events and can
-        reapply an earlier completion. The Go server stays enabled with the
-        personal native import URL unset; credentials/devices remain intact.
+        PinePods can serve gPodder clients while syncing with Nextcloud.
+        'both' alone also covers a second gPodder server. Only accept the
+        former, attested by PinePods, without contacting or changing the
+        external target. Backoff affects its scheduler, not local progress.
         """
         status = self._request('GET', '/api/data/gpodder/status', native=True)
-        if (not isinstance(status, dict) or status.get('sync_type') != 'gpodder'
-                or status.get('gpodder_enabled') is not True
-                or status.get('external_enabled') is not False
-                or 'external_url' not in status or status['external_url'] is not None):
-            raise RequestError('PinePods: native background import must be disabled while the internal gpodder server stays enabled')
+        error = 'PinePods: verify sync configuration (internal gPodder with optional Nextcloud)'
+        if not isinstance(status, dict) or status.get('gpodder_enabled') is not True:
+            raise RequestError(error)
+        if (status.get('sync_type') == 'gpodder' and status.get('external_enabled') is False
+                and 'external_url' in status and status['external_url'] is None):
+            return 'gpodder'
+        if status.get('sync_type') != 'both' or status.get('external_enabled') is not True:
+            raise RequestError(error)
+        try:
+            _url(status.get('external_url'))
+            reply = self._request('GET', '/api/sync/target', native=True)
+            target = reply.get('target') if isinstance(reply, dict) else None
+            if (not isinstance(target, dict) or target.get('kind') != 'nextcloud'
+                    or target.get('enabled') is not True or not _text(target.get('username')).strip()
+                    or _text(target.get('url')).rstrip('/') != status['external_url'].rstrip('/')):
+                raise ValueError()
+        except ValueError:
+            raise RequestError(error) from None
+        return 'both'
 
     def _episode_actions(self, feed_url, enclosure_url):
         """Exact-episode actions; ordinary reads always fetch the current feed."""
@@ -351,7 +369,7 @@ class PinepodsClient:
                 'raw_position': 0 if row['action'] == 'new' else row['position']}
 
     def _ensure_native(self):
-        if self.server_version != '0.9.0' or not self._api_key:
+        if self.server_version not in self.NATIVE_PROFILES or not self._api_key:
             raise RequestError('PinePods: native API verification is required for progress synchronization')
         if self._native_user_id is not None:
             return self._native_user_id
@@ -560,7 +578,7 @@ class PinepodsClient:
         if (current != expected or current['downloaded']
                 or not current['completed'] and (current['position'] or 0) > 0):
             raise RequestError('PinePods: duration repair evidence changed or episode is active')
-        self._verify_native_import_disabled()
+        self._verify_sync_mode()
         data = self._request('POST', '/api/data/update_episode_duration', native=True,
                              payload={'episode_id': current['episode_id'],
                                       'new_duration': new_duration, 'is_youtube': False})
@@ -780,7 +798,7 @@ class PinepodsClient:
         if (native is None and payload['action'] == 'new'
                 and (payload['_expected_native_position'] or 0) != (fresh['native_position'] or 0)):
             raise ValueError('Gpodder new does not reset native position in this version')
-        self._verify_native_import_disabled()
+        self._verify_sync_mode()
         if native == 'completed_preserving_position':
             data = self._request('POST','/api/data/bulk_mark_episodes_completed',native=True,
                 payload={'episode_ids':[payload['_episode_id']], 'user_id':payload['_user_id'], 'is_youtube':False})
@@ -931,14 +949,14 @@ class PinepodsClient:
             # replaying a persisted command after an identity has changed.
             if self._native_ids.get((payload['podcast'], payload['episode'])) != payload['_episode_id']:
                 raise RequestError('PinePods: native action identity requires a fresh read')
-            self._verify_native_import_disabled()
+            self._verify_sync_mode()
             data = self._request('POST', '/api/data/mark_episode_' + payload['_native_action'], native=True,
                                  payload={'episode_id': payload['_episode_id'], 'user_id': self._native_user_id,
                                           'is_youtube': False})
             if not isinstance(data, dict) or not isinstance(data.get('detail'), str):
                 raise RequestError('PinePods: native action acknowledgement requires review')
             return {'accepted': True, 'native': True}
-        self._verify_native_import_disabled()
+        self._verify_sync_mode()
         return self._write_gpodder(payload)
 
     def _write_gpodder(self, payload):

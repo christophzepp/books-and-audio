@@ -55,7 +55,8 @@ def probe(kind, settings, secrets):
             value = client.probe()
             return dict(ok=True, username=value['username'], device_id=value['device_id'],
                         device_exists=value.get('device_exists') is True, protocol=value['protocol'],
-                        progress_sync_supported=value.get('progress_sync_supported') is True)
+                        progress_sync_supported=value.get('progress_sync_supported') is True,
+                        nextcloud_sync_enabled=value.get('nextcloud_sync_enabled') is True)
         if kind == 'bookbridge':
             from bookbridge_client import BookBridgeClient
             client = BookBridgeClient(settings['url'], settings['username'], secrets['password'], expected_version=settings['version'])
@@ -858,7 +859,7 @@ def connection_error(code):
         'required_connection_disabled': 'Bitte zuerst Audiobookshelf und den gewählten Zuordnungsdienst verbinden und aktivieren.',
         'provider_not_ready': 'Der Modus ist noch nicht bereit. BookBridge benötigt dasselbe Audiobookshelf-Konto, aktivierten Hörbuch-Abgleich und passende Paare; seine BookOrbit-Anbindung muss ausgeschaltet sein. Laufende Übertragungen müssen beendet sein.',
         'pinepods_device_missing': 'Bitte die angegebene GPodder-Geräte-ID zuerst in PinePods anlegen.',
-        'pinepods_progress_not_supported': 'PinePods benötigt für zuverlässigen Abschlussstatus einen persönlichen API-Schlüssel und eine geprüfte Version. Der GPodder-Zugang allein reicht bei Version 0.9.0 nicht aus.',
+        'pinepods_progress_not_supported': 'PinePods benötigt für zuverlässigen Abschlussstatus einen persönlichen API-Schlüssel und eine geprüfte Version. Der GPodder-Zugang allein reicht dafür nicht aus.',
         'podcast_connections_missing': 'Für Podcasts werden aktive Verbindungen zu Audiobookshelf und Jellyfin benötigt.',
         'podcast_pinepods_missing': 'Bitte zuerst ein PinePods-Profil mit bestehendem GPodder-Gerät prüfen und aktivieren.',
         'bookorbit_podcasts_not_ready': 'BookOrbit-Podcasts sind vorbereitet und bleiben bis zur verifizierten Unterstützung inaktiv.',

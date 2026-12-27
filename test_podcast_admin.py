@@ -291,6 +291,25 @@ class PodcastAdminTests(Fixture):
         cfg,creds,_=self.admin.effective();self.assertTrue(cfg['pinepods']['enabled']);self.assertEqual(creds['pinepods_password'],'PRIVATE')
         self.assertFalse(cfg['podcasts']['enabled'])
 
+    def test_pinepods_connection_test_shows_parallel_mode_without_saving_it(self):
+        result = self.command('connection.create', dict(expected_revision=0, kind='pinepods', name='PinePods',
+            settings=dict(url='http://pinepods:8040', username='reader', device_id='sync', server_version='0.9.2'),
+            secrets=dict(password='PRIVATE', api_key='KEY')))
+        ident = result['result']['profile_id']
+        before = self.admin.manager.path.read_bytes()
+        client = CloseClient()
+        client.probe = lambda: dict(username='reader', device_id='sync', device_exists=True,
+            protocol='gpodder-v2', progress_sync_supported=True, nextcloud_sync_enabled=True,
+            external_url='https://cloud.example/PRIVATE')
+        fake = SimpleNamespace(PinepodsClient=Mock(return_value=client))
+        with patch.dict('sys.modules', {'pinepods_client': fake}), patch('connection_manager.validate_url'):
+            result = self.command('connection.test', dict(expected_revision=1, id=ident))
+        self.assertEqual(result['status'], 'success')
+        self.assertIn('Nextcloud', result['result']['message'])
+        self.assertNotIn('PRIVATE', json.dumps(result))
+        self.assertEqual(self.admin.manager.path.read_bytes(), before)
+        self.assertTrue(client.closed)
+
     def test_pinepods_probe_strips_actions_and_requires_readonly_client(self):
         client=CloseClient();client.probe=lambda:dict(username='reader',device_id='sync',device_exists=True,protocol='gpodder-v2',progress_sync_supported=True,actions=[{'episode':'https://private/SECRET'}])
         fake=SimpleNamespace(PinepodsClient=Mock(return_value=client))

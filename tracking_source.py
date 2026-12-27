@@ -1,4 +1,4 @@
-"""Read-only, account-scoped PinePods 0.9.0 state for podcast tracking.
+"""Read-only, account-scoped PinePods 0.9.0 and 0.9.2 state for podcast tracking.
 
 The native Completed flag is authoritative; the separate GPodder action log is
 not a complete record of native UI changes in this upstream release. Capture
@@ -31,7 +31,7 @@ class NativeTrackingSource:
         self.upstream = config['upstream'].rstrip('/')
         self.username = config['username']
         self.version = config.get('server_version', '0.9.0')
-        if self.version != '0.9.0':
+        if self.version not in PinepodsClient.NATIVE_PROFILES:
             raise TrackingSourceError('native_version_unverified')
         # Reuse the existing adapter's origin, private HTTP and account checks.
         try:

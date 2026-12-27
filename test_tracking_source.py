@@ -53,6 +53,12 @@ class NativeSourceTests(unittest.TestCase):
         self.cfg=dict(upstream='http://pinepods:8040',username='reader',api_key_file=str(self.key),server_version='0.9.0')
         self.up=Upstream();self.source=NativeTrackingSource(self.cfg,request=self.up)
     def capture(self):return self.source.capture(AUTH)
+    def test_092_profile_reads_same_personal_state_without_mutation(self):
+        before = self.capture()
+        self.source = NativeTrackingSource(dict(self.cfg, server_version='0.9.2'), request=self.up)
+        self.assertEqual(self.capture(), before)
+        self.assertTrue(all(method == 'GET' for method, _, _ in self.up.calls))
+
     def test_native_titles_are_optional_display_metadata(self):
         self.up.pods[0]['podcastname'] = 'Ärzte im Gespräch'
         self.up.rows[11][0]['Episodetitle'] = 'Zweite Folge'
