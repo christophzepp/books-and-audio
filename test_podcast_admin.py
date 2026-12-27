@@ -316,6 +316,15 @@ class PodcastAdminTests(Fixture):
         with patch.dict('sys.modules',{'pinepods_client':fake}):result=runtime.probe('pinepods',dict(url='http://pine',username='reader',device_id='sync'),dict(password='SECRET'))
         self.assertTrue(result['ok']);self.assertTrue(client.closed);self.assertNotIn('SECRET',json.dumps(result))
 
+    def test_proxy_feed_rules_are_host_only_and_revocable(self):
+        cfg = {'podcasts': {'feed_routes': ['untrusted']}}
+        self.assertNotIn('feed_routes', self.admin.podcast_effective(cfg)['podcasts'])
+        self.admin.base_config['podcasts']['feed_routes'] = [{'original_feed': 'PRIVATE'}]
+        out = self.admin.podcast_effective(cfg)
+        self.assertEqual(out['podcasts']['feed_routes'], [{'original_feed': 'PRIVATE'}])
+        self.assertNotIn('PRIVATE', json.dumps(self.admin.manager.public()))
+        self.assertNotIn('PRIVATE', json.dumps(runtime.public_podcasts(dict(episodes=[]), out['podcasts'], False)))
+
     def test_static_deployment_roots_fill_missing_keys_without_replacing_verified_scope(self):
         self.admin.base_config['podcasts']['worker_root']='/new-trusted-root'
         cfg,_,_=self.admin.effective();self.assertEqual(cfg['podcasts']['worker_root'],'/podcasts')

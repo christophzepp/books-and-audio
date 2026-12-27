@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path, PurePosixPath
 import uuid
 
@@ -228,7 +229,61 @@ class EpisodeABS:
             '/api/me/progress/{podcast}/{episode}', expect_json=False, payload=payload)
 
 
-def build_mapping(item, episode, cfg):
+class FeedRouteError(ValueError):
+    """A local proxy was changed or the operator-provided route is ambiguous."""
+
+
+def _feed_route_index(cfg):
+    """Validate a host-provided one-to-one feed map once per inventory."""
+    from pinepods_client import _url
+    if cfg.get('pinepods_enabled') is not True:
+        return {}
+    routes = cfg.get('feed_routes', [])
+    if not isinstance(routes, list) or len(routes) > 10000:
+        raise FeedRouteError('Invalid podcast feed routes')
+    fields = {'library_id', 'podcast_id', 'proxy_sha256', 'original_feed'}
+    index, proxies, targets = {}, set(), set()
+    for row in routes:
+        if not isinstance(row, dict) or set(row) != fields:
+            raise FeedRouteError('Invalid podcast feed route')
+        if row['library_id'] != cfg.get('abs_library_id'):
+            continue
+        item_id, digest, target = row['podcast_id'], row['proxy_sha256'], row['original_feed']
+        try:
+            identifier(item_id)
+            _url(target)
+            if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
+                raise ValueError()
+        except ValueError:
+            raise FeedRouteError('Invalid podcast feed route') from None
+        if item_id in index or digest in proxies or target in targets:
+            raise FeedRouteError('Ambiguous podcast feed routes')
+        index[item_id] = (digest, target)
+        proxies.add(digest)
+        targets.add(target)
+    return index
+
+
+def original_feed(feed_url, podcast_id, cfg, *, routes=None):
+    """Authenticate the exact ABS proxy URL on discovery and every fresh read.
+
+    The host supplies the original feed. Never derive it from a title, follow
+    a redirect or forward a configured proxy's access key to PinePods.
+    """
+    selected = (_feed_route_index(cfg) if routes is None else routes).get(podcast_id)
+    if selected is None:
+        return feed_url
+    from pinepods_client import _url
+    try:
+        _url(feed_url)
+        if hashlib.sha256(feed_url.encode('utf-8')).hexdigest() != selected[0]:
+            raise ValueError()
+    except ValueError:
+        raise FeedRouteError('Die Podcast-Proxy-Adresse hat sich geändert. Bitte die Feed-Zuordnung prüfen.') from None
+    return selected[1]
+
+
+def build_mapping(item, episode, cfg, *, routes=None):
     if item.get('mediaType') != 'podcast' or item.get('libraryId') != cfg['abs_library_id']:
         raise ValueError('Item is outside the selected ABS podcast library')
     podcast, ep = identifier(item.get('id')), identifier(episode.get('id'))
@@ -254,7 +309,7 @@ def build_mapping(item, episode, cfg):
     if episode.get('size') is not None and episode['size'] != size:
         raise ValueError('Podcast size metadata disagrees')
     mtime = number(metadata.get('mtimeMs'))
-    feed = item.get('media', {}).get('metadata', {}).get('feedUrl')
+    feed = original_feed(item.get('media', {}).get('metadata', {}).get('feedUrl'), podcast, cfg, routes=routes)
     enclosure = (episode.get('enclosure') or {}).get('url')
     identity = dict(podcast_id=podcast, episode_id=ep, abs_library=cfg['abs_library_id'],
                     path=str(original), size=size, duration=duration, mtime=mtime)
@@ -603,13 +658,24 @@ class PodcastCoordinator:
         inventory = self.jf.items(parent=self.cfg['jellyfin_library_id'], types='AudioBook')
         inventory_by_path = {}
         for row in inventory:inventory_by_path.setdefault(row.get('Path'), []).append(row)
+        routes = _feed_route_index(self.cfg)
         for entry in self.b.abs.inventory(self.cfg['abs_library_id']):
             item = self.b.abs.item(identifier(entry.get('id')))
             episodes = item.get('media', {}).get('episodes')
             if not isinstance(episodes, list): raise ValueError('Incomplete ABS podcast inventory')
             for episode in episodes:
                 if not isinstance(episode, dict): raise ValueError('Invalid ABS podcast episode')
-                mapping = build_mapping(item, episode, self.cfg)
+                try:
+                    mapping = build_mapping(item, episode, self.cfg, routes=routes)
+                except FeedRouteError as exc:
+                    # An edited proxy key only affects this show. Pending
+                    # journals are still checked by the orphan guard.
+                    key = NAMESPACE + identifier(item['id']) + ':' + identifier(episode['id'])
+                    issues.append(dict(id=key, title=title(episode.get('title')),
+                        show=title(item['media'].get('metadata', {}).get('title')),
+                        progress_status='blocked', pine_status='blocked', reason=str(exc),
+                        participants=['abs','jf']))
+                    continue
                 if mapping is None: continue
                 if mapping['id'] in seen or mapping['path'] in files:
                     raise ValueError('Duplicate ABS podcast episode identity')
@@ -1170,7 +1236,9 @@ class PodcastCoordinator:
         result = dict(at=dt.datetime.now(dt.timezone.utc).isoformat(), enabled=True, mode='apply' if apply else 'dry-run',
             scope_fingerprint=fingerprint(sorted((m['id'],m['fingerprint'],m['jf']['fingerprint'],m.get('abs_guid'),
                 m.get('feed_url'),m.get('enclosure_url')) for m in mappings)),
-            mapped=len(mappings), synced=0, unchanged=0, waiting=len(issues), blocked=[], proposed=0,
+            mapped=len(mappings), synced=0, unchanged=0, proposed=0,
+            waiting=sum(x['progress_status'] == 'waiting' for x in issues),
+            blocked=[{k:x[k] for k in ('id','title','reason')} for x in issues if x['progress_status']=='blocked'],
             episodes=list(issues), bookorbit_prepared=True, bookorbit_enabled=False,
             pine_optional_enrollment=self.cfg.get('pinepods_optional_enrollment') is True)
         result['pine_metadata_orphaned'] = [key.removeprefix('_pine_metadata:')

@@ -6,6 +6,39 @@ PinePods ist die bevorzugte Hörplattform. In Books & Audio lässt sich die prim
 
 Audiobookshelf lädt die Dateien und stellt sie Jellyfin bereit. Bei derselben Audiofassung werden Sekunden und Abschlussstatus übertragen. Bei bestätigten unterschiedlichen Fassungen überträgt Books & Audio nur angefangen/abgeschlossen. Es skaliert keine Hörpositionen zwischen Werbe- oder Premiumfassungen. Folgenkennungen, bestätigte Adresswechsel und Audiofassungen bleiben getrennte Prüfungen. BookOrbit bleibt bis zu einer geprüften originalen Podcast-Schnittstelle inaktiv.
 
+## Podcast-Proxy
+
+Ab Beta 26 kannst du für Audiobookshelf einen Proxy wie Minuspod und in PinePods weiterhin den Originalfeed verwenden. Ohne Proxy brauchst du nichts zu ändern. Books & Audio ermittelt das Ziel ausschließlich anhand der hinterlegten Zuordnung. Ähnliche Podcastnamen oder Folgentitel genügen dafür nicht.
+
+Ergänze auf dem Host in der bestehenden `config.json` unter `podcasts` die Liste `feed_routes`. Die Einstellung ist nur auf dem Host verfügbar. Behalte alle übrigen Einstellungen bei. Der folgende Ausschnitt zeigt ein Beispiel mit erfundenen Adressen und Kennungen.
+
+```json
+{
+  "podcasts": {
+    "feed_routes": [
+      {
+        "library_id": "abs-library-01",
+        "podcast_id": "abs-item-42",
+        "proxy_sha256": "e0ee54a47313657fbdc4891a6316f124587828c1602dabb3c20d31f9814ef5aa",
+        "original_feed": "https://publisher.example.org/show.rss"
+      }
+    ]
+  }
+}
+```
+
+- `library_id` und `podcast_id` sind die Bibliotheks-ID und die ID des Podcast-Eintrags in Audiobookshelf. Verwende die ID der gesamten Sendung, keine einzelne Folgen-ID.
+- `proxy_sha256` ist der SHA-256-Wert der exakten Feed-Adresse aus Audiobookshelf (`media.metadata.feedUrl`) als 64 kleine Hexadezimalzeichen. Berechne ihn über die UTF-8-Bytes einschließlich aller Abfrageparameter, ohne abschließenden Zeilenumbruch. Lasse die Reihenfolge der Parameter und die URL-Kodierung unverändert. Im Beispiel lautet die Adresse `https://proxy.example.org/feed/42?format=rss`.
+- `original_feed` ist die von dir geprüfte, exakte Originaladresse aus dem persönlichen PinePods-Konto. Die Adresse kann private Parameter enthalten. Schütze die Konfigurationsdatei entsprechend.
+
+Für eine private Proxy-Adresse kannst du den Wert lokal mit Python 3 berechnen. Die Eingabe bleibt unsichtbar und erscheint nicht in der Befehlshistorie.
+
+```sh
+python3 -c 'import getpass, hashlib; print(hashlib.sha256(getpass.getpass("Feed-URL ").encode("utf-8")).hexdigest())'
+```
+
+Lege je Podcast und Bibliothek genau eine Zuordnung an. Wenn sich die Proxy-Adresse ändert, prüfe sie erneut und aktualisiere den Hash. Die Zuordnung ersetzt keine Prüfung von persönlichem Konto, Folge, Hörstand oder Empfangsbestätigung. Audiobookshelf behält seine Download-Adresse. Die Verbindung von PinePods zu Nextcloud bleibt unverändert.
+
 ## Parallelbetrieb mit Nextcloud
 
 Ab Beta 25 kann der interne GPodder-Server von PinePods 0.9.2 zusammen mit dem externen Nextcloud-Abgleich laufen. Books & Audio liest beim Verbindungstest und vor jedem Schreibzugriff auf PinePods die Einstellungen des persönlichen PinePods-Kontos. Im Modus `both` müssen beide Dienste aktiv sein und die externe Adresse muss zum bestätigten Nextcloud-Ziel passen. Fehlt dieser Nachweis, bleibt der Schreibzugriff gesperrt. Der Betrieb mit dem internen GPodder-Server allein bleibt möglich.

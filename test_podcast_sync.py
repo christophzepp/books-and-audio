@@ -132,6 +132,23 @@ class Tests(unittest.TestCase):
     def cycle(self,**kw):return run(self.b,apply=True,settle=0,**kw)
     def okay(self,result):self.assertTrue(result['ok'],result)
     def add_pine(self):self.cfg['podcasts']['pinepods_enabled']=True;self.b.pinepods=Pine();return self.b.pinepods
+    def test_reviewed_feed_keeps_existing_progress_and_detects_proxy_rotation(self):
+        import hashlib
+        self.add_pine()
+        old = self.abs.data['media']['metadata']['feedUrl']
+        self.okay(self.cycle())
+        proxy = 'https://proxy.example/one?key=PRIVATE'
+        self.abs.data['media']['metadata']['feedUrl'] = proxy
+        self.cfg['podcasts']['feed_routes'] = [dict(podcast_id='show', library_id='podcasts',
+            original_feed=old, proxy_sha256=hashlib.sha256(proxy.encode()).hexdigest())]
+        self.assertEqual(self.cycle()['unchanged'], 1)
+        self.abs.data['media']['metadata']['feedUrl'] = proxy + '2'
+        r = preview(self.b)
+        self.assertFalse(r['ok'])
+        self.assertEqual(len(r['blocked']), 1)
+        self.assertIn('Proxy', r['blocked'][0]['reason'])
+        self.assertNotIn('PRIVATE', json.dumps(r))
+
     def test_preview_has_no_mutations_and_independent_of_bo(self):
         self.abs.set(35);r=preview(self.b)
         self.assertEqual(r['mapped'],1);self.assertEqual(r['proposed'],1)

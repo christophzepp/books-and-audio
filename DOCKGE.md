@@ -25,7 +25,9 @@ Die neue Instanz beginnt mit leerer Bibliothek und pausierter Synchronisation. D
 
 In Dockge beim bestehenden Stack **Update/Aktualisieren** wählen. Docker lädt den aktuellen Tag `ghcr.io/christophzepp/books-and-audio:beta` und ersetzt die Container. Konto, Schlüssel, Verbindungen und Fortschrittsdaten liegen in den fünf persistenten Volumes des Stacks. Verwende bei Updates denselben Stacknamen. Bei einem Update bleiben der vorhandene Schlüssel und die gewählte Sync-Pause erhalten.
 
-Über die Kommandozeile entsprechen dem `docker compose pull` und anschließend `docker compose up -d`. Wenn du bei einer bestimmten Version bleiben möchtest, setze in Dockge `BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.25`. Jeder Container-Release enthält die dazugehörige Compose-Datei.
+Über die Kommandozeile entsprechen dem `docker compose pull` und anschließend `docker compose up -d`. Wenn du bei einer bestimmten Version bleiben möchtest, setze in Dockge `BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.26`. Jeder Container-Release enthält die dazugehörige Compose-Datei.
+
+**Podcast-Proxy ab Beta 26** · Wenn Audiobookshelf über einen Proxy wie Minuspod lädt, kannst du in der bestehenden `config.json` auf dem Host eine [Zuordnung zum Originalfeed](TRACKING.md#podcast-proxy) ergänzen. Ohne Proxy ist keine Änderung erforderlich.
 
 **PinePods und Nextcloud ab Beta 25** · Für den [Parallelbetrieb](TRACKING.md#parallelbetrieb-mit-nextcloud) bleiben die vorhandenen Verbindungen, das PinePods-Profil und die Floppy-Importposition bestehen. Ein bereits eingerichtetes Nextcloud-Ziel in PinePods weder trennen noch erneut speichern.
 

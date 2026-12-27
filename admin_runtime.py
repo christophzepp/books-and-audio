@@ -428,6 +428,10 @@ class Administration:
         static = self.base_config.get('podcasts', {})
         if static or cfg.get('podcasts'):
             value = cfg.setdefault('podcasts', {})
+            # Only the host may define or revoke these source identities.
+            value.pop('feed_routes', None)
+            if 'feed_routes' in static:
+                value['feed_routes'] = copy.deepcopy(static['feed_routes'])
             for key in ('abs_root', 'jellyfin_root', 'worker_root', 'expected_abs_username', 'expected_abs_user_id', 'settle_seconds'):
                 if key in static and key not in value: value[key] = copy.deepcopy(static[key])
         return cfg

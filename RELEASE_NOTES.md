@@ -1,3 +1,11 @@
+## Books & Audio 0.1.0-beta.26
+
+**Podcast-Proxy** · Wenn Audiobookshelf über Minuspod oder einen anderen Proxy lädt, kann Books & Audio den Podcast jetzt gezielt dem Originalfeed im persönlichen PinePods-Konto zuordnen. Die Feed-Adressen in den Apps und die Nextcloud-Verbindung bleiben unverändert.
+
+Für jede Zuordnung prüft Books & Audio die Audiobookshelf-Bibliothek, die Podcast-ID und die genaue Proxy-Adresse. Die Prüfungen von Konto, Folge, Hörstand und Empfangsbestätigung bleiben bestehen.
+
+Beim [Dockge-Update](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.26/DOCKGE.md) auf `ghcr.io/christophzepp/books-and-audio:0.1.0-beta.26` ist die [Zuordnung auf dem Host](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.26/TRACKING.md#podcast-proxy) optional. Ohne Proxy bleibt die Konfiguration unverändert.
+
 ## Books & Audio 0.1.0-beta.25
 
 **PinePods 0.9.2** kann parallel mit Books & Audio und Nextcloud synchronisieren. Books & Audio prüft den internen GPodder-Server und das aktive Nextcloud-Ziel desselben PinePods-Kontos. Floppy behält seinen bisherigen Importstand.
