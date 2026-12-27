@@ -131,6 +131,8 @@ python3 floppy_snapshot_host.py --web-container WEB --floppy-container FLOPPY \
 
 Setze für laufende Nachweise einen Host-Zeitplan, beispielsweise alle 30 Minuten. Nach drei Stunden gelten Belege als veraltet. Die Ergebnisdatei enthält gehashte Episodenschlüssel, Zustände und Zeitpunkte. Der Export schreibt keinen Hörverlauf und löst keinen Import aus. Ohne aktuellen, eindeutigen Treffer zeigt die GUI die nachweisbaren Transportschritte. Eine früher quittierte Lieferung kann auch nach dem Update ohne genaue Abrufzeit erscheinen.
 
+Ab Beta 24 kann Floppy eine andere Audio-Adresse zur selben Folge gespeichert haben. Fehlt der direkte Treffer, prüft Books & Audio, ob die Folgenkennung im selben RSS-Feed auf beiden Seiten eindeutig ist. Eine ausgeschlossene Adresse oder ein unvollständiger Export verhindert diesen zweiten Abgleich. Der Vergleich von Konto, Importposition, Sekunden, Abschluss und Hörzeitpunkt bleibt bestehen. Der zusätzliche Nachweis ändert keine Hörstände oder Freigaben.
+
 ### Offene Floppy-Zustellungen und Benachrichtigungen
 
 Unter **Floppy-Zustellungen** zeigt Books & Audio ausstehende Episoden mit Ursache, letztem Zustellversuch und einem Link zum aktuellen Hörstand. Die Ansicht berücksichtigt die aktive PinePods-Verbindung. Der erste native Bestandsabgleich dient weiter als Ausgangsstand.

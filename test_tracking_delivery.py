@@ -94,8 +94,67 @@ class EpisodeDeliveryTests(unittest.TestCase):
         self.assertNotEqual(match['lookup_hash'], match['wire_hash'])
         self.assertTrue(match['unique'])
         self.assertFalse(match['wire_unique'])
+        self.assertTrue(match['wire_guid_unique'])
         self.assertEqual(match['wire_hash'], lookup_key(self.item['podcast'], alias))
         self.assertEqual(match['wire_position'], self.item['total'] - 6)
+
+    def test_wire_guid_is_scoped_to_feed_and_unique_across_episode_ids_not_receipts(self):
+        elsewhere = native('2:14:98', podcast='https://other.example.test/feed')
+        other = native('2:13:99')
+        self.source.rows.extend([elsewhere, other])
+        initial = self.poll()
+        self.assertFalse(self.detail()['delivery_match']['wire_guid_unique'])
+        self.relay.resolver.resolve = lambda action: dict(action, guid='publisher-id')
+        self.clock += 1
+        self.item['position'] = elsewhere['position'] = 35
+        issued = self.poll(initial)
+        match = self.detail()['delivery_match']
+        self.assertEqual(match['wire_guid_hash'], lookup_key(self.item['podcast'], 'publisher-id'))
+        self.assertTrue(match['wire_guid_unique'])
+        self.clock += 1
+        self.item['completed'] = True
+        finished = self.poll(issued)
+        self.assertTrue(self.detail()['delivery_match']['wire_guid_unique'])
+        self.clock += 1
+        other['position'] = 22
+        self.poll(finished)
+        match = self.detail()['delivery_match']
+        self.assertFalse(match['wire_guid_unique'])
+        self.assertTrue(match['wire_unique'])
+        self.assertFalse(read_episode_delivery(self.path, episode_id=other['id'])['delivery_match']['wire_guid_unique'])
+
+    def test_missing_and_invalid_receipt_guids_never_prove_identity(self):
+        initial = self.poll()
+        self.clock += 1
+        self.item['position'] = 30
+        self.relay.resolver.resolve = lambda action: dict(action, guid='  ')
+        self.poll(initial)
+        self.assertIsNone(self.detail()['delivery_match']['wire_guid_hash'])
+        for invalid in (None, '', 'not-a-guid', 'z' * 64, '0' * 63, b'0' * 64):
+            with self.subTest(invalid=invalid):
+                with self.relay.db() as db:
+                    db.execute('UPDATE native_delivery_receipts SET wire_guid_hash=?', (invalid,))
+                match = self.detail()['delivery_match']
+                self.assertFalse(match['wire_guid_unique'])
+                self.assertTrue(match['wire_unique'])
+
+    def test_legacy_receipt_upgrade_does_not_infer_old_guid_from_current_episode(self):
+        initial = self.poll()
+        self.clock += 1
+        self.item['completed'] = True
+        self.poll(self.poll(initial))
+        with self.relay.db() as db:
+            db.execute('DROP INDEX native_wire_guid_lookup')
+            db.execute('ALTER TABLE native_delivery_receipts DROP COLUMN wire_guid_hash')
+        self.restart()
+        self.assertEqual(self.detail()['event']['stage'], 'acknowledged')
+        match = self.detail()['delivery_match']
+        self.assertIsNone(match['wire_guid_hash'])
+        self.assertFalse(match['wire_guid_unique'])
+        self.assertTrue(match['wire_unique'])
+        with self.relay.db() as db:
+            columns = db.execute('PRAGMA index_info(native_wire_guid_lookup)').fetchall()
+            self.assertEqual([row[2] for row in columns], ['wire_guid_hash'])
 
     def test_failed_poll_keeps_source_event_ready_and_next_poll_can_offer_it(self):
         initial = self.poll()

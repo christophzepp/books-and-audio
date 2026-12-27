@@ -1,6 +1,6 @@
 # Books & Audio
 
-**v0.1.0-beta.23** · [Änderungen und Umstieg](BETA23.md)
+**v0.1.0-beta.24** · [Floppy-Lesebelege bei geänderten Audio-Adressen](BETA24.md) · [Umstieg auf Beta 23](BETA23.md)
 
 [Tracking, CardAndCalSyncer und LiveTV-HD übernehmen](DIENSTE26.md) · [Optionale Dockge-Ergänzung](compose.services26.yaml)
 

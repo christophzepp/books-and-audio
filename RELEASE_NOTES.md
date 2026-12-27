@@ -1,3 +1,9 @@
+## Books & Audio 0.1.0-beta.24
+
+**Floppy-Lesebelege** können eine bereits zugestellte Folge auch bei abweichender Audio-Adresse über ihre eindeutige Kennung (GUID) im selben Feed bestätigen. Konto, Importposition, Hörzeitpunkt und Hörstand in Sekunden werden unabhängig geprüft. Bei Mehrdeutigkeit bleibt die Zustellung offen. Die Prüfung verändert weder Freigaben noch den Hörverlauf.
+
+Nach dem [Dockge-Update](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.24/DOCKGE.md) auf `ghcr.io/christophzepp/books-and-audio:0.1.0-beta.24` den [Floppy-Lesebeleg](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.24/TRACKING.md#floppy-lesebeleg) über den bestehenden Host-Helfer aktualisieren oder den nächsten geplanten Export abwarten. Alte Exporte bleiben lesbar. Ein erneuter Import ist nicht erforderlich.
+
 ## Books & Audio 0.1.0-beta.23
 
 **Vor dem Umstieg** die bisherigen Volumes, Konfigurationen, Schlüssel und Datenbanken sichern und die Wiederherstellung prüfen. Bei getrennter Oberfläche und Synchronisation zuerst die [Migration in einen gemeinsamen Container](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.23/MIGRATION22.md) vorbereiten. Die [Dockge-Vorlage](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.23/compose.dockge.yaml) richtet eine neue Installation ein. Bereits eingerichtete Stacks behalten ihre eigenen Pfade, Netze und Konten.

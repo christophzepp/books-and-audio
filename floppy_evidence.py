@@ -50,6 +50,25 @@ def load_snapshot(path):
         return json.loads(raw)
 
 
+def matching_entry(snapshot, match):
+    """Floppy can keep its own enclosure even after matching our delivery by GUID."""
+    episodes = snapshot['episodes']
+    identity = match.get('wire_hash') or match['lookup_hash']
+    guid = match.get('wire_guid_hash')
+    if not guid or match.get('wire_guid_unique') is not True:
+        return episodes.get(identity)
+    alternative = snapshot.get('guid_index', {}).get(guid)
+    if identity in episodes:
+        # Two different target rows must never corroborate one another.
+        return episodes[identity] if not alternative or alternative == identity else None
+    excluded = snapshot.get('excluded')
+    if (not alternative or not match.get('wire_hash') or match.get('wire_unique') is not True
+            or snapshot.get('truncated') is not False or not isinstance(excluded, list)
+            or identity in excluded or alternative in excluded):
+        return None
+    return episodes.get(alternative)
+
+
 def attach_floppy_evidence(data, path, *, upstream, username, floppy_user, relay_url, now=None, max_age=MAX_AGE, snapshot=None):
     """Return public fields. Even disabled/invalid exports must strip the private match keys."""
     public = dict(data)
@@ -75,9 +94,7 @@ def attach_floppy_evidence(data, path, *, upstream, username, floppy_user, relay
                 or not now-age <= source['observed_at'] <= now
                 or event.get('cursor') is not None and snapshot['cursor'] < event['cursor']):
             return public
-        # Prefer the exact URL, seconds and timestamp actually emitted after RSS alias resolution.
-        identity = match.get('wire_hash') or match['lookup_hash']
-        entry = snapshot['episodes'].get(identity)
+        entry = matching_entry(snapshot, match)
         completed = source['completed']
         if type(completed) is not bool or not entry or entry['completed'] is not completed:
             return public
@@ -147,10 +164,12 @@ def export_snapshot(*, floppy_user, relay_url, pine_user, upstream):
         if type(account.episode_actions_since) is not int or account.episode_actions_since < 0:
             raise ValueError('invalid Floppy GPodder cursor')
         observed = time.time()
+        has_guid = any(f.name == 'episode_uuid' for f in PodcastEpisode._meta.fields)
+        guid_fields = ['episode__episode_uuid'] if has_guid else []
         rows = Podcast.objects.filter(user_id=account.user_id, episode_id__isnull=False).order_by('-created_at','-pk').values(
             'episode__show__rss_feed_url','episode__audio_url','episode__show_id','show_id','episode_id',
-            'item__source','status','played_up_to_seconds','position_updated_at','created_at','end_date')[:MAX_ROWS + 1]
-        entries, feeds = {}, set()
+            'item__source','status','played_up_to_seconds','position_updated_at','created_at','end_date', *guid_fields)[:MAX_ROWS + 1]
+        entries, feeds, guids = {}, set(), {}
         truncated = False
         for index, row in enumerate(rows.iterator(chunk_size=500)):
             if index == MAX_ROWS:
@@ -173,6 +192,10 @@ def export_snapshot(*, floppy_user, relay_url, pine_user, upstream):
                     or not completed and row['status'] != Status.IN_PROGRESS.value):
                 continue
             entries[identity] = dict(seconds=seconds, completed=completed, updated_at=when, end_at=stamp(row['end_date']))
+            guid = row.get('episode__episode_uuid')
+            if isinstance(guid, str) and guid.strip():
+                key = digest([feed, guid])
+                guids[key] = identity if key not in guids else None
         # A feed can exist under more than one show ID (e.g. an iTunes copy).
         # Never use progress from a duplicate identity as evidence for the selected entry.
         feed_list = sorted(feeds)
@@ -183,8 +206,16 @@ def export_snapshot(*, floppy_user, relay_url, pine_user, upstream):
                 identity = digest([row['show__rss_feed_url'], row['audio_url']])
                 if identity in entries:
                     entries[identity] = None
+            if guids and not truncated:
+                # Check the whole catalogue, including unplayed episodes and duplicate shows.
+                duplicates = PodcastEpisode.objects.filter(show__rss_feed_url__in=feed_list[start:start+300]).order_by().values(
+                    'show__rss_feed_url','episode_uuid').annotate(matches=Count('pk')).filter(matches__gt=1)
+                for row in duplicates.iterator(chunk_size=500):
+                    if isinstance(row['episode_uuid'], str):
+                        guids.pop(digest([row['show__rss_feed_url'], row['episode_uuid']]), None)
         return dict(version=1, truncated=truncated, observed_at=observed, synced_at=stamp(account.last_sync_at),
                     cursor=account.episode_actions_since, scope=scope(upstream, pine_user, floppy_user, relay_url),
+                    guid_index={} if truncated else {k:v for k,v in guids.items() if entries.get(v)},
                     excluded=[key for key,value in entries.items() if value is None],
                     episodes={key:value for key,value in entries.items() if value is not None})
 
@@ -200,7 +231,9 @@ def main():
         with redirect_stdout(sys.stderr):
             snapshot = export_snapshot(**vars(args))
             payload = json.dumps(snapshot, separators=(',', ':'))
-            if len(payload.encode('utf-8')) > MAX_BYTES:
+            if len(payload) + 1 > MAX_BYTES and snapshot.pop('guid_index', None):
+                payload = json.dumps(snapshot, separators=(',', ':'))
+            if len(payload.encode('utf-8')) + 1 > MAX_BYTES:
                 raise ValueError('evidence file too large')
         print(payload)
     except Exception:

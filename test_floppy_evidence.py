@@ -43,6 +43,47 @@ class FloppyEvidenceTests(unittest.TestCase):
         self.assertEqual(self.report(username='other'), 'unverified')
         self.assertEqual(self.report(relay_url='http://other-relay'), 'unverified')
 
+    def guid_fixture(self):
+        self.guid = lookup_key('feed', 'stable-guid')
+        self.floppy_url = lookup_key('feed', 'floppy-cached-enclosure')
+        self.evidence['delivery_match'].update(wire_guid_hash=self.guid, wire_guid_unique=True)
+        self.snapshot.update(truncated=False, excluded=[], guid_index={self.guid:self.floppy_url},
+                             episodes={self.floppy_url:self.entry})
+
+    def test_exact_feed_guid_proves_delivery_when_floppy_retains_a_different_url(self):
+        self.guid_fixture()
+        self.assertEqual(self.report(), 'verified')
+        self.assertEqual(self.report(username='another'), 'unverified')
+        for field, value in [('seconds', 99), ('completed', False), ('end_at', self.now-29),
+                             ('updated_at', self.now-99)]:
+            with self.subTest(field=field):
+                old=self.entry[field]
+                self.entry[field]=value
+                self.assertEqual(self.report(), 'unverified')
+                self.entry[field]=old
+        self.evidence['delivery_match']['wire_guid_hash']=lookup_key('other-feed', 'stable-guid')
+        self.assertEqual(self.report(), 'unverified')
+
+    def test_ambiguous_stale_or_incomplete_guid_proof_never_confirms(self):
+        self.guid_fixture()
+        match = self.evidence['delivery_match']
+        for obj, key, value in [
+                (match,'wire_guid_unique',False), (match,'wire_unique',False),
+                (match,'unique',False), (match,'wire_hash',None), (match,'wire_position',98),
+                (self.snapshot,'excluded',[self.wire_key]), (self.snapshot,'excluded',[self.floppy_url]),
+                (self.snapshot,'cursor',9875), (self.snapshot,'truncated',True),
+                (self.snapshot,'guid_index',{}), (self.snapshot,'guid_index',None),
+                (self.snapshot,'guid_index',{self.guid:'missing'})]:
+            with self.subTest(key=key):
+                old=obj[key]
+                obj[key]=value
+                self.assertEqual(self.report(), 'unverified')
+                obj[key]=old
+        self.snapshot['episodes'][self.wire_key]=copy.deepcopy(self.entry)
+        self.assertEqual(self.report(), 'unverified')
+        self.snapshot.pop('guid_index')
+        self.assertEqual(self.report(), 'verified')
+
     def test_no_older_generation_progress_identity_or_cursor_can_confirm(self):
         replacements = [
             ('source','present_in_last_scan',False), ('source','total',110), ('source','updated_at',self.now-3),

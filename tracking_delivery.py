@@ -30,7 +30,11 @@ def ensure_delivery_schema(db):
         wire_hash TEXT NOT NULL, wire_guid_hash TEXT, wire_timestamp TEXT NOT NULL,
         wire_position REAL NOT NULL, wire_total REAL NOT NULL
     )''')
+    if not any(row[1] == 'wire_guid_hash' for row in db.execute('PRAGMA table_info(native_delivery_receipts)')):
+        db.execute('ALTER TABLE native_delivery_receipts ADD COLUMN wire_guid_hash TEXT')
     db.execute('CREATE INDEX IF NOT EXISTS native_wire_lookup ON native_delivery_receipts(wire_hash)')
+    db.execute('''CREATE INDEX IF NOT EXISTS native_wire_guid_lookup
+        ON native_delivery_receipts(wire_guid_hash) WHERE wire_guid_hash IS NOT NULL''')
 
 
 def record_batch(db, pending, offered_at=None, acknowledged_at=None):
@@ -40,7 +44,7 @@ def record_batch(db, pending, offered_at=None, acknowledged_at=None):
         guid = action.get('guid')
         values = (fingerprint[7:], pending['timestamp'], offered_at, acknowledged_at,
                   lookup_key(action['podcast'], action['episode']),
-                  lookup_key(action['podcast'], guid) if guid else None,
+                  lookup_key(action['podcast'], guid) if isinstance(guid, str) and guid.strip() else None,
                   action['timestamp'], action['position'], action['total'])
         db.execute('''INSERT INTO native_delivery_receipts(event_id,cursor,offered_at,acknowledged_at,
                 wire_hash,wire_guid_hash,wire_timestamp,wire_position,wire_total)
@@ -137,7 +141,7 @@ def episode_record(db, *, episode_id=None, lookup_hash=None):
     multiplicity = db.execute('SELECT count(*) FROM native_tracking_episodes WHERE lookup_hash=?',
                               (identity,)).fetchone()[0]
     match = dict(lookup_hash=identity, unique=multiplicity == 1, wire_hash=None, wire_guid_hash=None,
-                 wire_unique=False, wire_timestamp=None, wire_position=None, wire_total=None)
+                 wire_unique=False, wire_guid_unique=False, wire_timestamp=None, wire_position=None, wire_total=None)
     if latest:
         event_id, ready_at, payload = latest
         event.update(stage='ready', ready_at=ready_at, action_timestamp=json.loads(payload)['timestamp'])
@@ -150,6 +154,13 @@ def episode_record(db, *, episode_id=None, lookup_hash=None):
             other = db.execute('''SELECT 1 FROM native_delivery_receipts r
                 JOIN native_tracking_events e ON e.event_id=r.event_id
                 WHERE r.wire_hash=? AND e.episode_id!=? LIMIT 1''', (receipt[3], ident)).fetchone()
+            # A later listen may reuse the same feed/GUID pair. A different
+            # episode or an untraceable receipt makes the pair unsafe as proof.
+            if isinstance(receipt[4], str) and re.fullmatch(r'[0-9a-f]{64}', receipt[4]):
+                match['wire_guid_unique'] = db.execute('''SELECT 1 FROM native_delivery_receipts r
+                    LEFT JOIN native_tracking_events e ON e.event_id=r.event_id
+                    WHERE r.wire_guid_hash=? AND e.episode_id IS NOT ? LIMIT 1''',
+                    (receipt[4], ident)).fetchone() is None
             match.update(wire_hash=receipt[3], wire_guid_hash=receipt[4], wire_unique=other is None,
                          wire_timestamp=receipt[5], wire_position=receipt[6], wire_total=receipt[7])
         if event['acknowledged_at'] is None and db.execute(
