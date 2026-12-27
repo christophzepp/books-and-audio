@@ -1,6 +1,8 @@
 """Isolated Beets library, bounded uploads and one-track approval for mixed packages."""
 
 import base64
+import re
+import stat
 import os
 from pathlib import Path, PurePosixPath
 import secrets
@@ -24,7 +26,7 @@ from music_audio import (
 from music_lidarr import command, compare_audio, positive, upgrade
 
 
-def beet(path):
+def beet(path, timeout=60):
     exe = shutil.which('beet')
     if not exe:
         raise Review('Beets nicht installiert. Image und Werkzeugprofil prüfen.')
@@ -45,7 +47,7 @@ def beet(path):
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                timeout=60,
+                timeout=timeout,
                 env=env,
                 cwd=home,
             )
@@ -67,24 +69,52 @@ def stage():
     return mounted(STAGE)
 
 
-def create(db, name, limit):
+def destination_parts(destination):
+    if not isinstance(destination,str) or len(destination)>240:
+        raise Review('Ungültiger Zielordner')
+    if not destination:return ()
+    parts=destination.split('/')
+    if len(parts)>5 or any(not re.fullmatch(r'[\w-][\w .-]{0,59}',part) or part.endswith((' ','.')) for part in parts):
+        raise Review('Bis zu fünf relative Ordnernamen ohne Punktsegmente angeben')
+    return ('deliveries',*parts)
+
+
+def destination_root(destination,create=False):
+    root=stage()
+    for part in destination_parts(destination):
+        root=root/part
+        if create: root.mkdir(mode=0o700,exist_ok=True)
+        s=root.lstat()
+        if not stat.S_ISDIR(s.st_mode) or s.st_mode & 0o077 or s.st_uid!=os.geteuid():
+            raise Review('Ziel muss ein privater Unterordner im Arbeitsbereich sein')
+    return root
+
+
+def relative_entry(row):
+    return Path(*destination_parts(row.get('destination','')),row['id'])
+
+
+def create(db, name, limit, *, destination=''):
+    from imports25_audio import allowed
     ext = Path(name).suffix.lower()
-    if ext not in AUDIO or not 1 <= limit <= min(db.config['max_mb'] * 1048576, 2**30):
+    if (ext not in AUDIO and ext not in allowed(db)) or not 1 <= limit <= min(db.config['max_mb'] * 1048576, 2**30):
         raise Review('MP3 oder FLAC bis zum konfigurierten Limit wählen')
     if shutil.disk_usage(stage()).free < 2 * limit + 128 * 1048576:
         raise Review('Nicht genügend freier Speicher für unabhängige Kopien')
-    pending = list(db.db.execute("SELECT k FROM meta WHERE k LIKE 'audio-entry:%'"))
+    pending = list(db.db.execute("SELECT k FROM meta WHERE k LIKE 'audio-entry:%' OR k LIKE 'trash23:%'"))
     if sum(db.get(k)['size'] for (k,) in pending) + limit > db.config['max_mb'] * 1048576:
         raise Review('Gesamtes Uploadlimit erreicht. Arbeitskopien zuerst entfernen.')
     if len(pending) >= 250:
         raise Review('Höchstens 250 offene Einzelprüfungen. Bestand zuerst bearbeiten.')
     key = secrets.token_hex(16)
-    (stage() / key).mkdir(mode=0o750)
-    return dict(id=key, ext=ext, size=limit, name=name, created=time.time(), bytes=0, status='upload')
+    (destination_root(destination,create=True) / key).mkdir(mode=0o750)
+    row=dict(id=key, ext=ext, size=limit, name=name, created=time.time(), bytes=0, status='upload')
+    if destination:row['destination']=destination
+    return row
 
 
 def path_of(row):
-    folder = stage() / row['id']
+    folder = destination_root(row.get('destination','')) / row['id']
     if folder.is_symlink() or not folder.is_dir():
         raise Review('Arbeitsverzeichnis geändert')
     return folder / ('source' + row['ext'])
@@ -132,10 +162,23 @@ def inspect(db, row):
     if row.get('hash') and before != row['hash']:
         raise Review('Kopie stimmt nicht mehr mit der Quelle überein')
     proof = verify_copy(path)
-    result = beet(path)
+    from imports24 import options
+    preferences = options(db)
+    if proof.get('unchanged'):
+        result=dict(version='FFmpeg',description=proof['codec']+' · unveränderte Arbeitskopie')
+    elif preferences['inspect_beets']:
+        result = beet(path, timeout=preferences['beet_timeout'])
+    else:
+        result = dict(version='Aus', description='Technische Audioprüfung ohne Beets')
+    from care23_media import identifiers
+    refs=identifiers(path)
+    if refs:
+        result['refs']=refs
     if sha256_file(path) != before:
         raise Review('Metadatenprüfung hat die Quelle verändert')
     row.update(status='inspected', proof=proof, beets=result, hash=before)
+    if row.get('auto24'):
+        row['inspected24']=int(time.time())
     return store(db, row)
 
 
@@ -273,7 +316,7 @@ def propose(db, api, row, p):
     track = next((t for t in tracks if t['id'] == positive(p['track'])), None)
     if not track or track.get('trackFileId') or track.get('hasFile'):
         raise Review('Nur tatsächliche Lücken in dieser Ausgabe belegen')
-    path = str(PurePosixPath(cfg['stage']) / row['id'] / source.name)
+    path = str(PurePosixPath(cfg['stage']) / relative_entry(row) / source.name)
     preview = api.get(
         'manualimport',
         folder=str(PurePosixPath(path).parent),
@@ -282,7 +325,23 @@ def propose(db, api, row, p):
         replaceExistingFiles='false',
     )
     matching = [t for t in preview if t['path'] == path and t.get('size') == row['size']]
-    if len(matching) != 1 or matching[0].get('rejections'):
+    from imports23 import filter_reason, partial_allowed
+
+    if (cfg.get('imports24',{}).get('recalculate') and len(matching)==1
+            and row.get('source') in ('download','recovery','manual','upload','reassign','tagroot')):
+        item = matching[0]
+        if (item.get('rejections') or (item.get('artist') or {}).get('id')!=artist['id']
+                or (item.get('album') or {}).get('id')!=album['id']
+                or item.get('albumReleaseId')!=release['id']
+                or [t['id'] for t in item.get('tracks') or []]!=[track['id']]):
+            from imports24_matching import remap
+
+            matching = [remap(api,item,artist['id'],album['id'],release['id'])]
+    from imports25_resolution import soft_match,prevent_duplicate,single_track
+    if len(matching) != 1 or (
+        matching[0].get('rejections') and not partial_allowed(db, row, matching[0], track, release)
+        and not soft_match(db,row,matching[0],track,release)
+    ):
         raise Review('Lidarr kann die gewählte Datei nicht ohne Einwände importieren')
     choice = matching[0]
     if (
@@ -294,10 +353,14 @@ def propose(db, api, row, p):
         raise Review('Lidarr meldet eine andere Albumfassung oder Trackposition')
     quality = api.get('qualityprofile/' + str(positive(artist['qualityProfileId'])))
     upgrade(quality, None, choice['quality'])
-    if row['ext'][1:] not in cfg['formats'] or any(
+    from imports25_audio import allowed
+    if (row['ext'][1:] not in cfg['formats'] and row['ext'] not in allowed(db)) or any(
         norm(term) in norm(row['name'] + ' ' + track['title']) for term in cfg['exclude']
     ):
         raise Review('Datei entspricht einem Ausschlussfilter')
+    problem = filter_reason(cfg, artist, album, [row['name'], track['title']], len(tracks))
+    if problem:
+        raise Review(problem)
     tags = {
         'title': track['title'],
         'artist': artist['artistName'],
@@ -311,6 +374,7 @@ def propose(db, api, row, p):
     }
     if not all(tags.values()):
         raise Review('In der gewählten Ausgabe fehlen Pflichtangaben')
+    prevent_duplicate(db,api,row,track,artist)
     action = dict(
         file=source.name,
         track=track['id'],
@@ -323,7 +387,9 @@ def propose(db, api, row, p):
     )
     # Missing tags may be filled after an explicit preview, contradicting tags never silently replaced.
     current = row['proof']['tags']
-    if not current['title'] or not current['artist']:
+    if (not current['title'] or not current['artist']) and not (
+        cfg.get('imports24',{}).get('expanded') and current.get('artist')
+        and single_track(row,album,release,tracks)):
         raise Review('Titel und Künstler der Aufnahme müssen belegt sein')
     verified = dict(row['proof'], tags={k: current.get(k) or v for k, v in tags.items()})
     compare_audio(action, verified, cfg)
@@ -382,7 +448,7 @@ def submit(db, api, ctx, row, p):
     dest.mkdir(mode=0o750)
     work = dest / source.name
     try:
-        if copy_checked(stage(), Path(row['id']) / source.name, work) != row['hash']:
+        if copy_checked(stage(), relative_entry(row) / source.name, work) != row['hash']:
             raise Review('Originaldatei verändert')
         import music_sources22
 
@@ -392,6 +458,8 @@ def submit(db, api, ctx, row, p):
 
         selected = external.setdefault(str(p['track']), {})
         confirm_artwork(db, ctx, row, plan, selected)
+        import discovery25_beets
+
         changes = edit_copy(
             work,
             plan['actions'][0],
@@ -401,6 +469,7 @@ def submit(db, api, ctx, row, p):
             Path(),
             {},
             external=external.get(str(p['track'])),
+            writer=discovery25_beets.select(db, plan['mbid'], row['hash']),
         )
         api.check_idle()
         require_window(ctx)
@@ -449,6 +518,12 @@ def submit(db, api, ctx, row, p):
             if not any(dest.iterdir()):
                 dest.rmdir()
         raise
+    task = row.get('batch') or {}
+    profile = db.get('inputs', {}).get(task.get('channel'), {})
+    if task.get('source') == 'download' and profile.get('kind') == 'takeout':
+        job['takeout23'] = dict(channel=task['channel'], revision=task['revision'])
+    if plan.get('reimport') and p.get('rescan') is True:
+        job['rescan23'] = True
     db.save(job, 'sending', 'Bestätigter Einzelimport aus Beets')
     row.update(status='sent', job=job['id'])
     store(db, row)
@@ -463,10 +538,15 @@ def handle(db, api, ctx, action, p):
 
     if not db.config['enabled']:
         raise Review('Musikprofil aktivieren')
+    import music_trash23
+    if action in ('trash','recover','purge_trash'):
+        return music_trash23.handle(db,action,p)
     if action == 'list':
         items = []
         for (k,) in db.db.execute("SELECT k FROM meta WHERE k LIKE 'audio-entry:%' LIMIT 250"):
             item = db.get(k)
+            if item.get('status')=='inspected' and not any(item.get(k) for k in ('derived','batch','parent')):
+                item['trash_id']=digest(item)
             item['editable'] = bool(item.get('batch')) or item.get('source') != 'library'
             items.append(
                 {
@@ -483,10 +563,11 @@ def handle(db, api, ctx, action, p):
                         'derived',
                         'editable',
                         'auto_reason',
+                        'trash_id',
                     )
                 }
             )
-        return {'entries': sorted(items, key=lambda i: -i['created'])}
+        return {'entries': sorted(items, key=lambda i: -i['created']), 'trash':music_trash23.listing(db)}
     if action == 'start':
         name = p['name']
         if (

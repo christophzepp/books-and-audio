@@ -21,6 +21,21 @@ class Review(ValueError):
     """Incomplete or ambiguous evidence. Never interpreted as a defective file."""
 
 
+def tool(name):
+    """Preserve PATH resolution for standalone workers without the codec module."""
+    if name not in ("ffmpeg", "ffprobe"):
+        raise Review("Ungültiges Audioprogramm")
+    if not (os.getenv("BA_FFMPEG_DIR") or os.getenv("BA_FFMPEG_AUTO_DOWNLOAD")):
+        return name
+    try:
+        from codec25 import program
+    except ModuleNotFoundError as exc:
+        if exc.name != "codec25":
+            raise
+        return name
+    return program(name)
+
+
 class Retry(Review):
     """The package has not reached a stable state."""
 
@@ -166,6 +181,9 @@ def sha256_file(path):
 
 
 def audio_proof(path):
+    import imports25_audio
+    if path.suffix.lower() in imports25_audio.DEMUX:
+        return imports25_audio.proof(path)
     import mutagen
 
     item = mutagen.File(path, easy=True)
@@ -180,7 +198,7 @@ def audio_proof(path):
     # Decode the entire stream. Restrict the demuxer and protocol to the local file.
     pcm = f's{bits}le'
     cmd = [
-        'ffmpeg',
+        tool('ffmpeg'),
         '-hide_banner',
         '-nostdin',
         '-loglevel',
@@ -238,6 +256,7 @@ def audio_proof(path):
                 'album',
                 'artist',
                 'albumartist',
+                'genre',
                 'discnumber',
                 'tracknumber',
                 'musicbrainz_albumid',
@@ -273,7 +292,11 @@ def sidecar(root, folder, entries, name, limit):
         return os.read(fd, limit)
 
 
-def edit_copy(path, track, cfg, proof, root, folder, entries, *, external=None, overwrite=False):
+def edit_copy(path, track, cfg, proof, root, folder, entries, *, external=None, overwrite=False, writer=None):
+    if proof.get('unchanged'):
+        if overwrite or track.get('old_id') or sha256_file(path)!=proof['unchanged']:
+            raise Review('Weitere Audioformate können nur unverändert übernommen werden.')
+        return {}
     import mutagen
 
     src = Path(track['file'])
@@ -285,11 +308,14 @@ def edit_copy(path, track, cfg, proof, root, folder, entries, *, external=None, 
     if cfg['tags']:
         for k, v in track['tags'].items():
             if v and (overwrite or not item.get(k)):
-                item[k] = [str(v)]
+                if writer is None:
+                    item[k] = [str(v)]
                 edits[k] = str(v)
+    album_changes = edits.copy() if writer is not None else {}
+    version = writer(path, proof, album_changes) if album_changes else None
     if cfg['gain']:
         cmd = [
-            'ffmpeg',
+            tool('ffmpeg'),
             '-nostdin',
             '-hide_banner',
             '-nostats',
@@ -317,7 +343,7 @@ def edit_copy(path, track, cfg, proof, root, folder, entries, *, external=None, 
             if not val:
                 raise Review('ReplayGain konnte nicht bestimmt werden')
             edits['replaygain_' + field] = val.group(1)
-    if edits:
+    if edits and writer is None:
         item.save()
     item = mutagen.File(path)
     if item.tags is None:
@@ -371,14 +397,14 @@ def edit_copy(path, track, cfg, proof, root, folder, entries, *, external=None, 
                 item.tags.add(APIC(encoding=3, mime=mime, type=3, data=cover))
             edits['cover'] = name
             break
-    if edits:
+    if edits and (writer is None or cfg['gain'] or 'lyrics' in edits or 'cover' in edits):
         item.save()
     if cfg['convert'] and flac:
         # Only lossless recompression. No MP3 → FLAC upconversion.
         out = path.with_suffix('.new.flac')
         subprocess.run(
             [
-                'ffmpeg',
+                tool('ffmpeg'),
                 '-nostdin',
                 '-v',
                 'error',
@@ -410,4 +436,8 @@ def edit_copy(path, track, cfg, proof, root, folder, entries, *, external=None, 
         after = audio_proof(path)
         if any(after[k] != proof[k] for k in ('samples', 'channels', 'rate', 'bits', 'pcm')):
             raise Review('Toninhalt der Arbeitskopie verändert')
+        if version:
+            if any(after['tags'].get(k) != v for k, v in (proof['tags'] | album_changes).items()):
+                raise Review('Beets-Tags nach der Nachbearbeitung nicht bestätigt.')
+            edits['writer'] = version
     return edits

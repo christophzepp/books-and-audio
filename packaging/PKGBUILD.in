@@ -1,0 +1,21 @@
+# Local Arch package. Build from the generated archive and checksum.
+pkgname=books-audio-local
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc='Books and Audio, lokaler Docker-Compose-Starter'
+arch=('any')
+url='https://github.com/christophzepp/books-and-audio'
+license=('custom')
+depends=('docker' 'docker-compose' 'sh')
+source=("books-audio-local-$pkgver.tar.gz")
+sha256sums=('@DIGEST@')
+
+package() {
+    install -d "$pkgdir/usr/share/books-audio" "$pkgdir/usr/bin" "$pkgdir/usr/share/licenses/$pkgname"
+    cp -R "$srcdir/books-audio/." "$pkgdir/usr/share/books-audio/"
+    printf '%s\n' '#!/bin/sh' 'exec /bin/sh /usr/share/books-audio/packaging/portable.sh "$@"' > "$pkgdir/usr/bin/books-audio"
+    chmod 0755 "$pkgdir/usr/bin/books-audio"
+    ln -s /usr/share/books-audio/third_party "$pkgdir/usr/share/licenses/$pkgname/third_party"
+    install -Dm0644 "$srcdir/books-audio/packaging/books-audio.service" "$pkgdir/usr/lib/systemd/user/books-audio.service"
+    sed -i 's|%h/.local/share/books-audio|/usr/share/books-audio|g' "$pkgdir/usr/lib/systemd/user/books-audio.service"
+}

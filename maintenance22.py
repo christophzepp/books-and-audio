@@ -328,8 +328,10 @@ def handle(action,payload,ctx):
     ops=ctx["ops"]
     cfg,now,snap,runs,checks,decisions=inspect(ctx)
     if action=="status":
-        report=dict(cfg["reports"],channels=[{k:v for k,v in ch.items() if k not in ("endpoint","secret")}
-                                             for ch in cfg["reports"]["channels"]])
+        import notify24
+
+        report=dict(cfg["reports"],channels=[notify24.public(ch) for ch in cfg["reports"]["channels"]],
+                    schema=notify24.schema())
         view=dict(cfg,reports=report)
         return {"config":view,"revision":digest(cfg),"plan":signature(cfg),"templates":TEMPLATES,
                 "fingerprints":{t["id"]:digest(template(t)) for t in cfg["tasks"]},
@@ -349,6 +351,9 @@ def handle(action,payload,ctx):
     elif action=="reports":
         from reports22 import configure
         new["reports"]=configure(payload["settings"],cfg["reports"])
+    elif action=="reports.test":
+        from reports22 import test_channel
+        return test_channel(cfg["reports"],payload)
     elif action=="upsert":
         t=task_definition(payload["task"])
         new["tasks"]=[r for r in cfg["tasks"] if r["id"]!=t["id"]]+[t]
@@ -422,5 +427,8 @@ def handle(action,payload,ctx):
             ops.put("owner",plan,con)
         if action in ("configure","upsert","remove","reports"):
             ops.put("previous",cfg,con)
+        if action in ("reports","restore"):
+            import direct25
+            ops.put(direct25.STORE,{},con)
         ops.put("schedule",new,con)
     return {"ok":True}

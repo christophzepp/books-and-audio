@@ -1,0 +1,20 @@
+# Port of Cleanuparr docs/installation/detailed.mdx to a Compose user service.
+[Unit]
+Description=Books and Audio (lokales Compose-Projekt)
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=%h/.local/share/books-audio
+ExecStart=/bin/sh packaging/portable.sh resume
+ExecStop=/bin/sh packaging/portable.sh stop
+TimeoutStartSec=180
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,78 @@
+# Optionale Ergänzung zu compose.dockge.yaml für den gemeinsamen Container.
+# Erst nach Sicherung und Stopp der bisherigen Dienste zusammenführen.
+# Der Schlüssel books-audio muss dem gemeinsamen Dienst in der Basisdatei
+# entsprechen. Ältere Migrationsentwürfe verwenden book-progress-sync.
+# Alle erforderlichen Hostverzeichnisse müssen vorhanden sein. Siehe DIENSTE26.md.
+services:
+  books-audio:
+    environment:
+      BA_TRACKING: "1"
+      BA_TRACKING_BIND: books-audio-tracking
+      TRACKING_DELIVERY_DB: /tracking/state/relay.sqlite
+      BA_LIVETV: "1"
+      BA_LIVETV_CHANNELS: /livetv/channels.json
+      BA_LIVETV_BIND: livetv-hd
+      BA_LIVETV_PORT: "8080"
+      BA_CARDCAL26: "1"
+      SYNC_CONFIG: /cardcal26/sync.json
+      SYNC_STATE_DIR: /data/private-task-sync
+      TASK_SYNC_INTERVAL: "300"
+      VIKUNJA_SERVICE_TIMEZONE: GMT
+      BA_DAV26: "1"
+      BA_DAV26_HOSTS: "${BA_DAV26_HOSTS:-}"
+    volumes:
+      - type: bind
+        source: ${TRACKING_ROOT:-/opt/stacks/books-audio-tracking/tracking}/config.json
+        target: /tracking/config.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${TRACKING_ROOT:-/opt/stacks/books-audio-tracking/tracking}/pinepods-api.key
+        target: /tracking/pinepods-api.key
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${TRACKING_ROOT:-/opt/stacks/books-audio-tracking/tracking}/state
+        target: /tracking/state
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${TRACKING_PROOF:-/opt/stacks/book-progress-sync/floppy-proof}
+        target: /tracking-proof
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${TRACKING_ALIASES:-/opt/stacks/book-progress-sync/state/control/tracking-alias}
+        target: /tracking-alias
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${BA_TASK_FILES:-./private-tasks}/sync.json
+        target: /cardcal26/sync.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${BA_TASK_FILES:-./private-tasks}/secrets
+        target: /secrets
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${BA_TASK_FILES:-./private-tasks}/state
+        target: /data/private-task-sync
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${BA_TV_LIST:-/opt/stacks/livetv-hd/channels.json}
+        target: /livetv/channels.json
+        read_only: true
+        bind: {create_host_path: false}
+    networks:
+      default: {}
+      floppy:
+        aliases: [books-audio-tracking]
+      media:
+        aliases: [livetv-hd]
+networks:
+  floppy:
+    external: true
+    name: ${FLOPPY_NETWORK:-floppy-network}
+  media:
+    external: true
+    name: ${BA_MEDIA_NETWORK:-media-stack_default}

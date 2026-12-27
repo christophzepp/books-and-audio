@@ -1,0 +1,32 @@
+# Adapted from Cleanuparr docs/docs/installation/detailed.mdx (GPLv3).
+# This is a per-user service, so systemd uses the installing account.
+[Unit]
+Description=Books and Audio (lokaler Benutzerdienst)
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=@CODE@
+ExecStart="@PYTHON@" -I -B "@CODE@/packaging/native.py" run
+ExecStartPost="@PYTHON@" -I -B "@CODE@/packaging/native.py" wait-ready
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=100
+TimeoutStopSec=55
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths="@DATA@"
+ReadOnlyPaths="@DATA@/installation" "@DATA@/keys"
+RestrictSUIDSGID=yes
+LockPersonality=yes
+TasksMax=192
+MemoryMax=1G
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

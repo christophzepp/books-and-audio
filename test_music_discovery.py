@@ -79,11 +79,16 @@ class Discovery(unittest.TestCase):
             'sonarr':[row],'radarr':[row],
             'slskd':[dict(directories=[dict(files=[dict(filename='User/Album/Song.mp3')])])],
             'web':{'items':[row,row]},
+            'triple':dict(data=dict(searchAlbums=dict(edges=[dict(node=dict(row,artistNames='Artist'))]))),
+            'dabmusic':dict(albums=[row]),
+            'invidious':[dict(row,type='playlist',playlistId='a',author='Artist')],
+            'streamrip':dict(data=[row]),
+            'lucida':dict(results=dict(success=True,results=dict(albums=[dict(row,artists=[dict(name='Artist')])]))),
         }
         self.assertEqual(set(fixtures),set(discovery.SOURCES))
         for name,value in fixtures.items():
             with self.subTest(name=name), patch.object(discovery,'request',return_value=value):
-                self.invoke('save',source=name,key='test-token',url='http://local',scope='5')
+                self.invoke('save',source=name,key='test-token',url='http://local',scope='DE' if name in ('triple','lucida') else '5')
                 query={'listenbrainz':ARTIST,'qdrant':'[1,2.4]'}.get(name,'Song')
                 out=self.invoke('fetch',source=name,query=query)
                 self.assertEqual(len(out['rows']),1)
@@ -142,9 +147,48 @@ class Discovery(unittest.TestCase):
                       'playlist':('/playlist/7/tracks',dict(data=[dict(title='Song',artist=dict(name='Artist'),album=dict(title='Album'),id=4)]))},
             'slskd':{'responses':('/responses',[dict(username='private',files=[dict(filename='private/Album/Song.mp3')])])},
         }
+        for kind in ('album','artist','track'):
+            group='top'+kind+'s'
+            data={group:{kind:[dict(name='A',artist=dict(name='Artist'))]}}
+            fixtures['lastfm']['top_'+kind+'s']=('user.get'+group,data)
+        fixtures['youtube']['all']=('/youtube/v3/search',dict(items=[dict(id={'videoId':'a'},snippet=dict(title='Title',channelTitle='Artist'))]))
+        for field in ('album','artist'):
+            fixtures['subsonic'][field]=('/rest/search3.view',{'subsonic-response':{'status':'ok','searchResult3':{field:[dict(name='Name',artist='Artist',id=7)]}}})
+        fixtures['spotify']['lists']=('/v1/users/7/playlists',dict(items=[dict(id='L',name='List')]))
+        playlists=dict(playlists=[dict(playlist=dict(identifier='https://listenbrainz.org/playlist/'+ALBUM,title='Test'))])
+        fixtures['listenbrainz']={
+            'lists':('/playlists',playlists), 'created':('/createdfor',playlists),
+            'suggested':('/recommendations',playlists),
+            'recommendations':('/cf/recommendation/',dict(payload=dict(mbids=[dict(recording_mbid=ARTIST)]))),
+            'artists':('/artists',dict(payload=dict(artists=[dict(artist_name='Artist')]))),
+            'releases':('/releases',dict(payload=dict(releases=[dict(artist_name='Artist',release_name='Album')]))),
+            'release-groups':('/release-groups',dict(payload=dict(release_groups=[dict(artist_name='Artist',release_group_name='Album')]))),
+        }
+        for mode in ('daily-jams','weekly-jams','weekly-exploration','weekly-new','monthly-exploration'):
+            extension={'https://musicbrainz.org/doc/jspf#playlist':
+                       dict(additional_metadata=dict(algorithm_metadata=dict(source_patch=mode)))}
+            fixtures['listenbrainz'][mode]=('/playlist/'+ALBUM,dict(
+                playlists=[dict(playlist=dict(identifier='https://listenbrainz.org/playlist/'+ALBUM,extension=extension))],
+                playlist=dict(track=[dict(title='Song',creator='Artist')])))
+        fixtures['triple']={'track':('amazon-music/search',dict(data=dict(searchTracks=dict(edges=[dict(node=dict(
+                   song,album=dict(title='Album'),artistNames='Artist'))]))))}
+        fixtures['dabmusic']={'all':('/api/search',dict(tracks=[song]))}
+        fixtures['invidious']={'list':('/playlists/7',dict(title='Album',videos=[dict(song,videoId='id')])),
+                              'video':('/api/v1/search',[dict(song,type='video',videoId='id')])}
+        fixtures['lucida']={k:('/search',dict(results=dict(success=True,results=dict(
+            albums=[dict(song,artists=[dict(name='Artist')])] )))) for k in ('deezer','amazon','soundcloud','qobuz','tidal','yandex')}
+        fixtures['streamrip']={}
+        for kind in ('album','track'):
+            row=dict(song,is_album=True,artist={'name':'Artist'})
+            for provider,route,content in [
+                ('deezer','api.deezer.com',dict(data=[row])),
+                ('tidal','openapi.tidal.com',dict(data=[{'id':1}],included=[dict(type=kind+'s',id=1,attributes=row)])),
+                ('qobuz','www.qobuz.com',{kind+'s':{'items':[row]}}),
+                ('soundcloud','api.soundcloud.com',dict(collection=[row]))]:
+                fixtures['streamrip'][provider+'_'+kind]=(route,content)
         for key,modes in discovery.MODES.items():
             self.assertEqual(set(modes),set(fixtures[key]))
-            self.invoke('save',source=key,key='my-token',url='http://local')
+            self.invoke('save',source=key,key='my-token',url='http://local',app_id='a',qobuz_access='A',tidal_access='B',soundcloud_access='C',scope='DE' if key in ('triple','lucida') else '')
             for mode,(endpoint,data) in fixtures[key].items():
                 with self.subTest(key=key,mode=mode),patch.object(discovery,'request',return_value=data) as remote:
                     reply=self.invoke('fetch',source=key,mode=mode,query=ARTIST if key=='slskd' else '7')

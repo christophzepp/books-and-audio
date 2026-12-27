@@ -12,6 +12,11 @@ import mcp22
 
 
 class MCP(unittest.TestCase):
+    def test_only_named_instances_may_have_slash_in_result_key(self):
+        names = ('etc/passwd', 'private/names', 'lidarr/../file', 'radarr/4k', 'lidarr/music',
+                 'whisparr/test', 'lidarr/secret')
+        self.assertEqual(mcp22._safe(dict.fromkeys(names, 1)), {'radarr/4k': 1, 'lidarr/music': 1})
+
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

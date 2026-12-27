@@ -1,0 +1,22 @@
+{
+  "name": "books-audio-media-tools",
+  "version": "2.11.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Local tools adapted from arr-mcp. Invoked by Books & Audio over a private pipe.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bardesss/arr-mcp.git"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "better-sqlite3": "^13.2.0",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7",
+    "jose": "6.2.18"
+  }
+}

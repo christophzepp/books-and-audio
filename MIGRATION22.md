@@ -20,7 +20,7 @@ Der Entwurf heißt `compose.beta22.yaml`. `rollback.json` enthält Prüfsummen, 
 - Der gemeinsame Container verwendet ein temporäres Dateisystem unter `/tmp` mit `rw,noexec,nosuid,nodev,size=64m,mode=1777`. Sind Worker und Oberfläche bisher jeweils auf 0,5 CPUs begrenzt, erhält der Verbund eine CPU. Zugelassene alte Python-Startbefehle der drei Prozesse werden durch `python runtime22.py` ersetzt. Abweichende Entrypoints verhindern die Zusammenführung.
 - `--include-series` nur ergänzen, falls das optionale bisherige Profil „hoerspiele“ tatsächlich aktiv genutzt wurde. Ein Organizer ohne Profil wird automatisch übernommen. Seine bisherige Schreibquelle wird unter `/series-write` eingebunden. Der Sync-Pfad `/audio-dramas` bleibt schreibgeschützt. Beide Mounts befinden sich im selben Container und bilden keine Prozessisolation.
 - `--host-bridge /run/books-audio-host` nur bei eingerichteter, separat bestätigter Hostbrücke wählen. Der Entwurf erteilt keine Docker-Rechte. Zusätzliche Musikpfade werden nicht eigenmächtig eingebunden.
-- `--memory 1024m` legt das gemeinsame Speicherlimit fest. `--image` erlaubt den offiziellen Beta-22-Tag oder einen geprüften GHCR-Digest. Der mitgelieferte Standard verweist auf `ghcr.io/christophzepp/books-and-audio:0.1.0-beta.22`. Vor dem Wechsel die Verfügbarkeit des konkreten Images prüfen.
+- `--memory 1024m` legt das gemeinsame Speicherlimit fest. `--image` erlaubt den offiziellen Tag von Beta 22 oder 23 oder einen geprüften GHCR-Digest. Der mitgelieferte Standard verweist auf `ghcr.io/christophzepp/books-and-audio:0.1.0-beta.23`. Vor dem Wechsel die Verfügbarkeit des konkreten Images prüfen.
 
 ## 2. Sicherung und Zustandsprüfung
 

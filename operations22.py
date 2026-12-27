@@ -11,6 +11,21 @@ import uuid
 from cryptography.fernet import Fernet
 
 MODULES = ("series22", "music22", "maintenance22", "ai22")
+
+# These processes have individual admission checks and state machines. They
+# must never be addressable by the generic command queue.
+def service_processes():
+    return {
+        module: label
+        for flag, module, label in (
+            ("BA_TRACKING", "tracking26", "Tracking"),
+            ("BA_CARDCAL26", "cardcal26", "Aufgaben"),
+            ("BA_DAV26", "dav26", "Kalender und Kontakte"),
+            ("BA_LIVETV", "livetv26", "LiveTV-HD"),
+        )
+        if os.getenv(flag) == "1"
+    }
+
 READS = {"status", "overview", "list", "state", "history", "logs", "health"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
@@ -22,6 +37,8 @@ CREATE TABLE IF NOT EXISTS journal(
  seq INTEGER PRIMARY KEY, created REAL NOT NULL, peer TEXT NOT NULL, job TEXT NOT NULL,
  action TEXT NOT NULL, state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v BLOB);
+CREATE TABLE IF NOT EXISTS media_log24(seq INTEGER PRIMARY KEY AUTOINCREMENT, payload BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS media_audit24(seq INTEGER PRIMARY KEY, payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS incidents(k TEXT PRIMARY KEY, active INTEGER, stamp REAL, message TEXT);
 CREATE TABLE IF NOT EXISTS notices(
  seq INTEGER PRIMARY KEY, k TEXT, stamp REAL, level TEXT, message TEXT, sent INTEGER DEFAULT 0);
@@ -53,6 +70,16 @@ class Operations:
         if self.root.is_symlink() or self.db.is_symlink():
             raise ValueError("Ungültiges Zustandsverzeichnis")
         self.cipher = Fernet(key or Path(os.environ.get("ADMIN_KEY_FILE", "/keys/secret.key")).read_bytes())
+        import postgres25
+        marker=self.root/postgres25.MARKER
+        self.pg_id=None
+        if marker.is_symlink() or marker.exists() != bool(os.environ.get(postgres25.ENV)):
+            raise ValueError('PostgreSQL-Zuordnung prüfen. Ein automatischer Datenbankwechsel ist gesperrt.')
+        if marker.exists():
+            self.pg_id=marker.read_text().strip()
+            if not re.fullmatch('[a-f0-9]{64}',self.pg_id):raise ValueError('Datenbankkennung prüfen.')
+            with self.transaction(False):pass
+            return
         with self.transaction(False) as con:
             if con.execute("PRAGMA user_version").fetchone()[0] > 1:
                 raise RuntimeError("Neuere Version der Aufträge erkannt")
@@ -61,6 +88,11 @@ class Operations:
 
     @contextmanager
     def transaction(self, write=True):
+        if self.pg_id:
+            import postgres25
+            with postgres25.transaction(self,write) as session:
+                yield session
+            return
         con = sqlite3.connect(self.db, timeout=8, isolation_level=None)
         con.row_factory = sqlite3.Row
         try:
@@ -107,6 +139,12 @@ class Operations:
         now = self.clock()
         fp = digest([peer, action, payload])
         with self.transaction() as con:
+            if (peer=='music22' and action=='webhook' and
+                    str(payload.get('eventType','')).lower() in ('importfailure','importfailed')):
+                recent=con.execute("SELECT id FROM jobs WHERE fingerprint=? AND peer=? AND action=? AND created>? ORDER BY created DESC LIMIT 1",
+                                   (fp,peer,action,now-3600)).fetchone()
+                if recent:
+                    return recent['id']
             old = con.execute("SELECT fingerprint FROM jobs WHERE id=?", (job,)).fetchone()
             if old:
                 if old[0] != fp:
@@ -125,7 +163,7 @@ class Operations:
             for row in c.execute("SELECT * FROM jobs WHERE peer=? AND state='running' AND lease<?", (peer,now)).fetchall():
                 # No retry of an interrupted command until evidence is checked.
                 state = "queued" if row["action"] in READS else "unknown"
-                c.execute("UPDATE jobs SET state=?,updated=? WHERE id=?", (state,now,row["id"]))
+                c.execute("UPDATE jobs SET state=?,updated=?,result=NULL WHERE id=?", (state,now,row["id"]))
                 self.log(c, peer, row["id"], row["action"], state)
             row = c.execute("SELECT * FROM jobs WHERE peer=? AND state='queued' ORDER BY created,rowid LIMIT 1", (peer,)).fetchone()
             if row:
@@ -152,13 +190,18 @@ class Operations:
             row = c.execute("SELECT state,result,peer,action,updated FROM jobs WHERE id=?", (job,)).fetchone()
         if not row:
             return {"id":job, "state":"expired"}
-        if row["peer"]=="ai22" and row["action"]=="mcp.add" and row["state"]=="done":
+        if row["state"]=="running" and row["result"] and row["peer"]=="music22":
+            return {"id":job, "state":"running", "result":None, "draft":self.decode(row["result"]).get("draft")}
+        replay = row["peer"]=="music22" and row["action"]=="discovery_plus_pow_policy_replay"
+        if (replay or row["peer"]=="ai22" and row["action"]=="mcp.add") and row["state"]=="done":
             # Only the winner of the atomic claim may decrypt the new bearer token.
             # Keep the fingerprint so a duplicate submission cannot provision another account.
             with self.transaction() as c:
                 claimed=c.execute("UPDATE jobs SET result=NULL WHERE id=? AND result=?",
                                   (job,row["result"])).rowcount
             if not claimed or self.clock()-row["updated"]>120:
+                if replay:
+                    return {"id":job,"state":"error","result":{"error":"Export abgelaufen. Bitte erneut anfordern."}}
                 return {"id":job,"state":"error","result":{
                     "error":"Token bereits abgerufen oder abgelaufen. Bei Verlust den Zugang widerrufen und neu anlegen."}}
         return {"id":job, "state":row["state"], "result":self.decode(row["result"]) if row["result"] else None}
@@ -179,7 +222,7 @@ class Operations:
             c.execute("DELETE FROM notices WHERE stamp<? AND sent=1", (now-90*86400,))
             c.execute("DELETE FROM deliveries WHERE seq NOT IN (SELECT seq FROM notices)")
 
-    def notify(self, key, message, level="info"):
+    def notify(self, key, message, level="info", *, event_image=None):
         now = self.clock()
         key, message = str(key)[:180], str(message)[:1400]
         with self.transaction() as c:
@@ -197,3 +240,9 @@ class Operations:
                 return
             c.execute("INSERT OR REPLACE INTO incidents VALUES (?,?,?,?)",(key,int(active),now,message))
             c.execute("INSERT INTO notices(k,stamp,level,message) VALUES (?,?,?,?)",(key,now,level,message))
+            if event_image:
+                from care26_events import clean
+                image=clean(event_image)
+                if image:
+                    seq=c.execute("SELECT seq FROM notices WHERE k=? AND stamp=? ORDER BY seq DESC LIMIT 1",(key,now)).fetchone()[0]
+                    self.put("poster26."+str(seq),image,c)

@@ -1,0 +1,866 @@
+import { instanceId } from '../config/instances.ts';
+import { instantOf } from '../core/instant.ts';
+import type { ConfigByService, ServiceId } from '../config/schema.ts';
+import { queryParamKey } from '../core/auth.ts';
+import { SHORT_READ_TTL_MS, cached } from '../core/cache.ts';
+import { ServiceError } from '../core/errors.ts';
+import { ServiceHttp } from '../core/http.ts';
+import { fenceText } from '../core/fence.ts';
+import {
+    diagnoseConnection,
+    RESUME_HELD_QUEUE,
+    sabWaits,
+    withHold,
+    type ConnectionDiagnosis,
+    type DiskSpace,
+    type DiskSpaceCapable,
+    type HealthCheck,
+    type HealthCheckCapable,
+    type HistoryCapable,
+    type HistoryEntry,
+    type PauseCapable,
+    type PauseState,
+    type QueueCapable,
+    type QueueHold,
+    type QueueItem,
+    type QueueRemoveCapable,
+    type RemoveQueueOptions,
+    type RetryCapable,
+    type RetryMethod,
+    type RetryOutcome,
+    type RetryTarget,
+    type ServiceAdapter,
+    type SpeedLimit,
+    type SpeedLimitCapable
+} from './types.ts';
+
+/**
+ * Hand-written: SABnzbd's API is query-parameter driven and publishes no
+ * OpenAPI document. The key travels in the URL, which is why ServiceHttp never
+ * puts a full URL into an error message.
+ */
+type RawVersion = { version?: string };
+type RawQueue = {
+    queue?: {
+        diskspace1?: string;
+        diskspacetotal1?: string;
+        diskspace2?: string;
+        diskspacetotal2?: string;
+        status?: string;
+        /** Queue-wide. Also set while SABnzbd waits for post-processing to end,
+         *  with its "Pause Downloading During Post-Processing" switch on, and a
+         *  resume does not end that wait (`Downloader.resume`). */
+        paused?: boolean;
+        /** The cap in bytes/s, as a string. `speedlimit` beside it is a
+         *  percentage: see `setSpeedLimit`. */
+        speedlimit_abs?: string;
+        slots?: RawSlot[];
+    };
+};
+type RawHistory = { history?: { slots?: RawHistorySlot[] } };
+/**
+ * `get_config` for one keyword: `{ config: { misc: { pause_on_post_processing: 0 } } }`. `OptionBool`
+ * stores 0 or 1 before SABnzbd 4.4.0, and a bool from it on (`bool_conv`), so the switch reads 1 or true.
+ */
+type RawWaitSwitch = { config?: { misc?: { pause_on_post_processing?: unknown } } };
+/** SABnzbd 4.x and 5.x send objects; `time` is unix seconds. */
+type RawWarning = { type?: unknown; text?: unknown; time?: unknown; origin?: unknown };
+type RawWarnings = { warnings?: unknown };
+type RawHistorySlot = {
+    nzo_id?: string;
+    name?: string;
+    status?: string;
+    fail_message?: string;
+    /** Unix seconds. */
+    completed?: number;
+    /** The job SABnzbd's post-processor is working on now (`pp_active`), which sets the wait as it starts. */
+    loaded?: boolean;
+};
+
+type RawSlot = {
+    nzo_id?: string;
+    filename?: string;
+    status?: string;
+    mb?: string;
+    mbleft?: string;
+    timeleft?: string;
+    /** `Force` downloads through a manual pause of the queue (`NzbQueue`),
+     *  though not through the wait for post-processing, and the *arrs read it
+     *  as paused only when it is paused itself (`Sabnzbd`). */
+    priority?: string;
+    /** 3.0.0 and later list flags such as `ENCRYPTED` here, beside a plain
+     *  `filename`; 2.x prefixed the filename instead (`ENCRYPTED / name`). */
+    labels?: string[];
+};
+
+/** A slot reads Queued: under the queue's `paused` flag, a pause by hand (`sabWaiting`). */
+const anyQueued = (queue: RawQueue['queue']): boolean => (queue?.slots ?? []).some(s => (s.status ?? '').toLowerCase() === 'queued');
+
+/**
+ * Whether the queue's `paused` flag is the wait for post-processing, which a
+ * resume does not end (`Downloader`), rather than a manual pause, which it
+ * does. Under a manual pause a slot shows its job's own status (`build_queue`):
+ * Queued for one waiting its turn, and Downloading for a Force job, which
+ * downloads through the pause (`NzbQueue`), and for one forced during a pause,
+ * which keeps that status after its priority drops (`set_priority`). During the
+ * wait alone no slot reads Queued, every one not paused, fetching, grabbing or
+ * checking reads Downloading or Propagating, and nothing downloads, Force
+ * included (`Downloader.run`). So the wait is read from such a slot not at
+ * Force priority, with none reading Queued, and then holds every slot; the
+ * remedies built on it still say to resume the queue if it stays paused.
+ * Where no slot shows it, `#waitOn` reads the switch and the history instead.
+ */
+const sabWaiting = (queue: RawQueue['queue']): boolean => {
+    if (queue?.paused !== true) return false;
+    const status = (slot: RawSlot): string => (slot.status ?? '').toLowerCase();
+    return !anyQueued(queue) && (queue.slots ?? []).some(s => s.priority !== 'Force' && ['downloading', 'propagating'].includes(status(s)));
+};
+
+/**
+ * Whether the queue reads paused and its slots leave the wait unknown where it
+ * would change the answer for `slots`: no slot shows the wait, and either none
+ * reads Queued or one of `slots` is at Force, which the wait holds and a pause
+ * by hand does not.
+ */
+const waitUnknown = (queue: RawQueue['queue'], slots: readonly RawSlot[]): boolean =>
+    queue?.paused === true && !sabWaiting(queue) && (!anyQueued(queue) || slots.some(s => s.priority === 'Force'));
+
+/** Whether the history shows SABnzbd's post-processor working on a download (`loaded`), as `#waitOn` reads it. */
+const inPostProcessing = (history: RawHistory): boolean => (history.history?.slots ?? []).some(s => s.loaded === true);
+
+/** What else holds a SABnzbd job: its paused queue, or its wait for post-processing. */
+type SabHold = Extract<QueueHold, 'queue' | 'postProcessing'>;
+
+/**
+ * What holds each slot while the queue's `paused` flag is set (`sabWaiting`).
+ * `waitOn` is the wait as `#waitOn` read it where the slots cannot tell: then
+ * it holds a Force slot, and every slot when none reads Queued; with one that
+ * does, a pause by hand holds the rest too.
+ */
+const sabHolds = (queue: RawQueue['queue'], waitOn = false): ((slot: RawSlot) => SabHold | undefined) => {
+    if (queue?.paused !== true) return () => undefined;
+    if (sabWaiting(queue)) return () => 'postProcessing';
+    const byHand = anyQueued(queue);
+    return slot => {
+        if (waitOn && (slot.priority === 'Force' || !byHand)) return 'postProcessing';
+        return slot.priority === 'Force' ? undefined : 'queue';
+    };
+};
+
+/** For an encrypted job that is not paused itself: there is nothing to unlock, and this is what, if anything, holds it. */
+function notPausedRemedy(heldBy: SabHold | undefined): string {
+    const nothing = 'It is not paused itself, so there is nothing to unlock';
+    if (heldBy === 'postProcessing') return `${nothing}; ${sabWaits('SABnzbd')}, so the job starts once that ends; ${RESUME_HELD_QUEUE}`;
+    if (heldBy === 'queue') return `${nothing}, but SABnzbd's whole queue is paused, so it waits there: ${RESUME_HELD_QUEUE}`;
+    return 'It is already running in SABnzbd, so there is nothing to unlock. Check its progress with get_queue.';
+}
+
+const BYTES_PER_MB = 1024 ** 2;
+
+const megabytesToBytes = (value: string | undefined): number | undefined => {
+    if (value === undefined) return undefined;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? Math.round(parsed * BYTES_PER_MB) : undefined;
+};
+
+const SAB_TIMELEFT = /^(?:(\d+):)?(\d+):(\d+):(\d+)$/;
+
+/**
+ * SABnzbd's timeleft is "H:MM:SS", or "D:HH:MM:SS" once more than 24h remain.
+ * "0:00:00" is its placeholder for paused, stalled or zero-speed slots, so it
+ * means no estimate rather than done.
+ */
+export function parseSabTimeleft(value: string | undefined): number | undefined {
+    const parts = value === undefined ? null : SAB_TIMELEFT.exec(value.trim());
+    if (parts === null) return undefined;
+    const seconds = Number(parts[1] ?? 0) * 86_400 + Number(parts[2]) * 3600 + Number(parts[3]) * 60 + Number(parts[4]);
+    return seconds > 0 ? seconds : undefined;
+}
+
+const BYTES_PER_GB = 1024 ** 3;
+
+/**
+ * SABnzbd reports disk space as gigabytes in a string: confirmed against a
+ * live 5.0.4, which returned `"4711.95"`. A silent NaN here would surface as
+ * "0 bytes free" in get_stack_health, which reads as a crisis rather than a bug.
+ */
+const gigabytesToBytes = (value: string | undefined): number | undefined => {
+    if (value === undefined) return undefined;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? Math.round(parsed * BYTES_PER_GB) : undefined;
+};
+
+/** How long a retry or unlock is watched for proof SABnzbd acted: 20 × 250 ms. */
+const RETRY_POLL_MS = 250;
+const RETRY_POLLS = 20;
+
+const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
+/** The 2.x display form, where the label was baked into the queue name. */
+const ENCRYPTED_PREFIX = 'ENCRYPTED / ';
+
+/**
+ * Whether SABnzbd flagged the slot as encrypted. Since 3.0.0 `build_queue`
+ * sets `filename` to the plain `final_name` and the flag lives in `labels`;
+ * the prefix check covers 2.x.
+ *
+ * The label is `T("ENCRYPTED")`, translated into SABnzbd's UI language, so
+ * on a non-English SABnzbd it is not recognised here. `findRetryTarget`
+ * refuses such a paused slot rather than guessing.
+ */
+const isEncrypted = (slot: RawSlot): boolean =>
+    (slot.labels ?? []).some(l => l.toUpperCase() === 'ENCRYPTED') || (slot.filename ?? '').startsWith(ENCRYPTED_PREFIX);
+
+/** The job's real name, which is what a rename has to send back unchanged. */
+const plainName = (filename: string | undefined): string =>
+    (filename ?? '').startsWith(ENCRYPTED_PREFIX) ? (filename ?? '').slice(ENCRYPTED_PREFIX.length) : (filename ?? '');
+
+/** Queue statuses SABnzbd shows while post-processing rather than downloading. */
+const PROCESSING_STATUSES = new Set(['verifying', 'repairing', 'extracting', 'moving', 'running']);
+
+
+/**
+ * How far back a warning still counts as failing. `mode=warnings` is a log
+ * kept until restart or until someone clears it, not a current state: a live
+ * capture held week-old "connection refused" rows for a provider that had long
+ * since recovered. A day keeps what is plausibly still true.
+ */
+const WARNING_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const MISSING_REMEDY =
+    'Take a current id from get_history or get_queue. If Radarr or Sonarr grabbed it, its "Remove Failed" setting (Settings → Download Clients) deletes failed downloads from SABnzbd; turn it off to keep them retryable.';
+
+export class SabnzbdAdapter
+    implements
+        ServiceAdapter,
+        DiskSpaceCapable,
+        HealthCheckCapable,
+        QueueCapable,
+        QueueRemoveCapable,
+        PauseCapable,
+        SpeedLimitCapable,
+        HistoryCapable,
+        RetryCapable
+{
+    readonly type: ServiceId = 'sabnzbd';
+    readonly instance: string | undefined;
+    readonly id: string;
+    readonly #http: ServiceHttp;
+    /** SABnzbd's "Pause Downloading During Post-Processing" switch, the one setting `#waitOn` reads. */
+    readonly #waitSwitch = cached(SHORT_READ_TTL_MS, () =>
+        this.#read<RawWaitSwitch>('/api?mode=get_config&section=misc&keyword=pause_on_post_processing&output=json')
+    );
+    /** The history's first ten rows, where `#waitOn` looks for the download in post-processing; kept only when they show one. */
+    readonly #waitHistory = cached(
+        SHORT_READ_TTL_MS,
+        () => this.#read<RawHistory>('/api?mode=history&limit=10&output=json'),
+        inPostProcessing
+    );
+
+    constructor(config: ConfigByService['sabnzbd'], fetchImpl: typeof fetch = fetch) {
+        this.instance = config.name;
+        this.id = instanceId('sabnzbd', config.name);
+        this.#http = new ServiceHttp(this.id, config, queryParamKey('apikey', config.api_key), fetchImpl);
+    }
+
+    async getVersion(): Promise<string> {
+        const body = await this.#http.get<RawVersion>('/api?mode=version&output=json');
+        if (!body.version) {
+            throw new ServiceError('UpstreamError', this.id, 'mode=version returned no version field');
+        }
+        return body.version;
+    }
+
+    /**
+     * SABnzbd reports up to two download volumes. Both are surfaced, because a
+     * stack with an incomplete and a complete directory on different disks can
+     * run out of space on either.
+     */
+    async getDiskSpace(): Promise<DiskSpace[]> {
+        const body = await this.#read<RawQueue>('/api?mode=queue&output=json');
+        // `string | undefined` rather than optional: exactOptionalPropertyTypes
+        // treats "absent" and "present but undefined" as different types, and
+        // these fields are always present here, sometimes holding undefined.
+        const volumes: { label: string; free: string | undefined; total: string | undefined }[] = [
+            { label: 'SABnzbd download', free: body.queue?.diskspace1, total: body.queue?.diskspacetotal1 },
+            { label: 'SABnzbd secondary', free: body.queue?.diskspace2, total: body.queue?.diskspacetotal2 }
+        ];
+
+        return volumes.flatMap(({ label, free, total }) => {
+            const freeBytes = gigabytesToBytes(free);
+            if (freeBytes === undefined) return [];
+            const totalBytes = gigabytesToBytes(total);
+            return [
+                {
+                    service: this.id,
+                    path: label,
+                    label,
+                    freeSpace: freeBytes,
+                    ...(totalBytes === undefined ? {} : { totalSpace: totalBytes })
+                }
+            ];
+        });
+    }
+
+    /**
+     * SABnzbd's warnings from the last day, one row per source and severity.
+     * `origin` is the code line that logged it (`newswrapper.py705`), so one
+     * flaky provider fills the log with near-identical rows that differ only
+     * in a connection number; the newest text stands for the rest, with a
+     * count. Info rows are not failures, and the text is in SABnzbd's UI
+     * language, so nothing here matches on it.
+     */
+    async getFailedHealthChecks(): Promise<HealthCheck[]> {
+        const body = await this.#read<RawWarnings>('/api?mode=warnings&output=json');
+        if (!Array.isArray(body.warnings)) {
+            throw new ServiceError('UpstreamError', this.id, 'mode=warnings returned no warnings list');
+        }
+
+        const since = Date.now() - WARNING_WINDOW_MS;
+        const groups = new Map<string, { type: string; origin: string; text: string; time: number; count: number }>();
+        for (const raw of body.warnings as unknown[]) {
+            if (typeof raw !== 'object' || raw === null) continue;
+            const w = raw as RawWarning;
+            const type = typeof w.type === 'string' ? w.type.toLowerCase() : '';
+            if (type !== 'warning' && type !== 'error') continue;
+            if (typeof w.time !== 'number' || w.time * 1000 < since) continue;
+            const origin = typeof w.origin === 'string' && w.origin.length > 0 ? w.origin : 'unknown';
+            const text = typeof w.text === 'string' ? w.text : '';
+            const key = `${type} ${origin}`;
+            const seen = groups.get(key);
+            if (seen === undefined) groups.set(key, { type, origin, text, time: w.time, count: 1 });
+            else {
+                seen.count += 1;
+                if (w.time >= seen.time) Object.assign(seen, { text, time: w.time });
+            }
+        }
+
+        return [...groups.values()]
+            .sort((a, b) => b.time - a.time)
+            .map(g => ({
+                service: this.id,
+                source: this.#fence(g.origin, 'origin'),
+                type: g.type,
+                message:
+                    this.#fence(g.text, 'text') +
+                    (g.count > 1 ? ` (and ${g.count - 1} more like it in the last day)` : '')
+            }));
+    }
+
+    async getQueue(): Promise<QueueItem[]> {
+        const body = await this.#read<RawQueue>('/api?mode=queue&output=json');
+        const slots = body.queue?.slots ?? [];
+        const holdOf = slots.length === 0 ? () => undefined : await this.#holdsOf(body.queue, slots);
+        return slots
+            .filter((s): s is RawSlot & { nzo_id: string } => typeof s.nzo_id === 'string')
+            .map(s => {
+                const size = megabytesToBytes(s.mb);
+                const remaining = megabytesToBytes(s.mbleft);
+                const eta = parseSabTimeleft(s.timeleft);
+                return {
+                    service: this.id,
+                    id: s.nzo_id,
+                    // A queue entry's filename is the release name it came from.
+                    title: fenceText(s.filename ?? '', { service: this.id, field: 'filename' }),
+                    status: (s.status ?? 'unknown').toLowerCase(),
+                    protocol: 'usenet',
+                    ...(size === undefined ? {} : { sizeBytes: size }),
+                    ...(remaining === undefined ? {} : { remainingBytes: remaining }),
+                    ...(eta === undefined ? {} : { etaSeconds: eta }),
+                    // Radarr, Sonarr and Lidarr take the nzo_id as their download
+                    // id unchanged (`Sabnzbd`), so this ties the row to theirs.
+                    downloadId: s.nzo_id,
+                    ...withHold(holdOf(s))
+                };
+            });
+    }
+
+    /** SABnzbd has no blocklist: that lives in the *arr that queued the grab. */
+    readonly supportsBlocklist = false;
+
+    /**
+     * A write over GET, because that is SABnzbd's entire API: every mode,
+     * read or write, is a query parameter on `/api`. It answers
+     * `{"status": true}` on success and, notably, **also 200 with
+     * `{"status": false}`** for an nzo_id it does not have, so the body has to
+     * be checked. Trusting the status line would report a deletion that never
+     * happened.
+     */
+    async removeQueueItem(id: string, opts: RemoveQueueOptions): Promise<void> {
+        const body = await this.#http.getAsWrite<{ status?: boolean; error?: string }>(
+            `/api?mode=queue&name=delete&value=${encodeURIComponent(id)}&del_files=${opts.removeFromClient ? 1 : 0}&output=json`
+        );
+
+        if (body.status !== true) {
+            throw new ServiceError('UpstreamError', this.id, `queue delete of ${id} was refused`, {
+                remedy: this.#refusal(
+                    body.error,
+                    'SABnzbd reported no failure reason. Check the item is still in the queue. Take a current id from get_queue.'
+                )
+            });
+        }
+    }
+
+    /**
+     * The queue-wide paused flag is read directly, unless the rows show the
+     * wait for post-processing (`sabWaiting`), or the switch and the history
+     * do (`#waitOn`): the queue is then held by that wait, and paused by hand
+     * too only where a Queued row shows that.
+     *
+     * With an id, the answer comes from that slot's own status, and a slot
+     * that is no longer in the queue is refused, not reported as paused. The
+     * same response says what else holds it.
+     */
+    async readPauseState(id?: string): Promise<PauseState> {
+        const body = await this.#read<RawQueue>('/api?mode=queue&output=json');
+
+        if (id === undefined) {
+            const scope = 'the SABnzbd queue';
+            if (sabWaiting(body.queue)) return { paused: false, scope, heldBy: 'postProcessing' };
+            const paused = body.queue?.paused === true;
+            // Where the rows cannot tell, and beside the pause by hand a Queued row proves, which the wait can lie behind too.
+            return paused && (await this.#waitOn()) ? { paused: anyQueued(body.queue), scope, heldBy: 'postProcessing' } : { paused, scope };
+        }
+
+        const slot = (body.queue?.slots ?? []).find(s => s.nzo_id === id);
+        if (slot === undefined) {
+            throw new ServiceError('NotFound', this.id, `nothing in the queue has id "${id}"`, {
+                remedy: 'Take a current nzo id from get_queue: ids do not survive an item leaving the queue.'
+            });
+        }
+        return {
+            paused: (slot.status ?? '').toLowerCase() === 'paused',
+            scope: `queue item ${id}`,
+            ...withHold((await this.#holdsOf(body.queue, [slot]))(slot))
+        };
+    }
+
+    /**
+     * Like every SABnzbd write, a GET, and like every SABnzbd write, a
+     * failure arrives as HTTP 200 with `status: false`, so the body is what
+     * says whether anything happened.
+     */
+    async setPaused(paused: boolean, id?: string): Promise<void> {
+        const path =
+            id === undefined
+                ? `/api?mode=${paused ? 'pause' : 'resume'}&output=json`
+                : `/api?mode=queue&name=${paused ? 'pause' : 'resume'}&value=${encodeURIComponent(id)}&output=json`;
+
+        const body = await this.#http.getAsWrite<{ status?: boolean; error?: string }>(path);
+        if (body.status !== true) {
+            throw new ServiceError(
+                'UpstreamError',
+                this.id,
+                `${paused ? 'pause' : 'resume'} was refused`,
+                {
+                    remedy: this.#refusal(
+                        body.error,
+                        'SABnzbd reported no failure reason. Check the queue is reachable. Call get_queue.'
+                    )
+                }
+            );
+        }
+    }
+
+    /**
+     * `speedlimit_abs` is the cap in **bytes per second**, as a string;
+     * `speedlimit` beside it is a percentage of the configured maximum, which
+     * is the trap this whole capability exists around. An empty or zero
+     * absolute value means no cap.
+     */
+    async readSpeedLimit(): Promise<SpeedLimit> {
+        const body = await this.#read<RawQueue>('/api?mode=queue&output=json');
+        const bytes = Number(body.queue?.speedlimit_abs ?? '');
+        if (!Number.isFinite(bytes) || bytes <= 0) return { service: this.id };
+        return { service: this.id, kbps: Math.round(bytes / 1024) };
+    }
+
+    /**
+     * The `K` suffix is load-bearing: `value=100` sets **100 percent** of the
+     * configured line speed, `value=100K` sets 100 KiB/s. `value=0` clears it.
+     */
+    async setSpeedLimit(kbps: number | undefined): Promise<void> {
+        const value = kbps === undefined || kbps <= 0 ? '0' : `${Math.round(kbps)}K`;
+        const body = await this.#http.getAsWrite<{ status?: boolean; error?: string }>(
+            `/api?mode=config&name=speedlimit&value=${encodeURIComponent(value)}&output=json`
+        );
+
+        if (body.status !== true) {
+            throw new ServiceError('UpstreamError', this.id, 'the speed limit was refused', {
+                remedy: this.#refusal(body.error, 'SABnzbd reported no failure reason. Check it is reachable. Call get_queue.')
+            });
+        }
+    }
+
+    /**
+     * SABnzbd's own history: what happened to a download after it left the
+     * queue, one layer below the *arr history `get_history` already merges.
+     * When Radarr says "grabbed" and nothing arrived, this is where the reason
+     * is.
+     *
+     * `id` is refused rather than answered empty: SABnzbd has no idea what a
+     * movie or series id is, and an empty list would read as "nothing ever
+     * happened to that film".
+     */
+    async readHistory(opts: { id?: string; since?: string }): Promise<HistoryEntry[]> {
+        if (opts.id !== undefined) {
+            throw new ServiceError('NotFound', this.id, 'SABnzbd has no per-movie or per-series history', {
+                remedy: 'Scope `id` to radarr or sonarr, which know what the id means. SABnzbd answers for the whole client.'
+            });
+        }
+
+        const body = await this.#read<RawHistory>('/api?mode=history&limit=100&output=json');
+
+        return (body.history?.slots ?? [])
+            .filter((s): s is RawHistorySlot & { nzo_id: string } => typeof s.nzo_id === 'string')
+            .flatMap(s => {
+                // `completed` is unix seconds. A row that cannot be dated is
+                // dropped rather than stamped with the epoch: `get_history`
+                // sorts and filters by instant, so a 1970 date would quietly
+                // sink to the bottom of every answer.
+                if (typeof s.completed !== 'number' || !Number.isFinite(s.completed)) return [];
+                const at = new Date(s.completed * 1000).toISOString();
+                if (opts.since !== undefined && instantOf(at) < instantOf(opts.since)) return [];
+
+                const status = (s.status ?? '').toLowerCase();
+                return [
+                    {
+                        service: this.id,
+                        id: s.nzo_id,
+                        at,
+                        event: status === 'completed' ? 'imported' : status === 'failed' ? 'failed' : 'unknown',
+                        rawEvent: s.status ?? 'unknown',
+                        title: fenceText(s.name ?? '', { service: this.id, field: 'name' }),
+                        ...(s.fail_message
+                            ? { reason: fenceText(s.fail_message, { service: this.id, field: 'fail_message' }) }
+                            : {})
+                    }
+                ];
+            });
+    }
+
+    /**
+     * One queue slot by id, and the queue it was read from. `nzo_ids` filters
+     * server-side from 4.x on, but 3.0.0's `_api_queue_default` ignores it and
+     * answers the whole queue, so the match is always made here.
+     */
+    async #queueSlot(id: string): Promise<{ slot: RawSlot | undefined; queue: RawQueue['queue'] }> {
+        const body = await this.#read<RawQueue>(`/api?mode=queue&nzo_ids=${encodeURIComponent(id)}&output=json`);
+        return { slot: (body.queue?.slots ?? []).find(s => s.nzo_id === id), queue: body.queue };
+    }
+
+    /**
+     * What holds a queue slot while the queue's `paused` flag is set
+     * (`sabHolds`). Telling the wait for post-processing from a pause takes
+     * every slot (`sabWaiting`), and a 4.x read by id has the one, so a queue
+     * that reads paused is read once more, whole, unless the read by id
+     * already decides: it answered other slots too (3.x ignores `nzo_ids`),
+     * or the slot reads Queued, which no slot does during the wait. A failed
+     * or empty read leaves the switch and history to tell, and reads as a
+     * pause by hand where they do not either (a Force job downloads through
+     * one, and the remedy for any other also covers the wait, "if it stays
+     * paused"), so a retry that has already landed is not reported as failed.
+     */
+    async #holding(slot: RawSlot, queue: RawQueue['queue']): Promise<SabHold | undefined> {
+        if (queue?.paused !== true) return undefined;
+        const decided = (queue.slots ?? []).length > 1 || (slot.status ?? '').toLowerCase() === 'queued';
+        const whole = decided
+            ? queue
+            : await this.#read<RawQueue>('/api?mode=queue&output=json').then(
+                  body => body.queue,
+                  () => undefined
+              );
+        // A failed or empty read has no slots to show the wait, so `#holdsOf` reads the switch and history.
+        return (await this.#holdsOf(whole ?? { paused: true, slots: [] }, [slot]))(slot);
+    }
+
+    /** What holds each of `slots` (`sabHolds`), with the wait read from the switch and history where the slots cannot tell. */
+    async #holdsOf(queue: RawQueue['queue'], slots: readonly RawSlot[]): Promise<(slot: RawSlot) => SabHold | undefined> {
+        return sabHolds(queue, waitUnknown(queue, slots) && (await this.#waitOn()));
+    }
+
+    /**
+     * Whether SABnzbd waits for post-processing, read where its slots cannot
+     * tell (`waitUnknown`), and for the whole queue beside a Queued row, which
+     * the wait can hold as well: its "Pause Downloading During Post-Processing"
+     * switch is on and its post-processor is working on a download, which
+     * sets the wait as it starts it (`PostProcessor.run`: `pp_active`, then
+     * `wait_for_postproc`, both cleared as it ends), and which the history
+     * marks `loaded`. A job only queued for post-processing, as one is while
+     * post-processing is paused, does not. Only that one setting is asked
+     * for: `get_config` with no keyword answers every setting, the API and NZB
+     * keys among them. It changes rarely, so it is shared for ten seconds, as
+     * a stack health pass shares its reads. The history lists the downloads in
+     * post-processing first. A read that shows one is shared the same way, so
+     * for up to ten seconds after the wait ends the queue can still read as
+     * held by it. A read that shows none is not kept: post-processing can
+     * start at any moment, and a stale no would have pause_downloads answer
+     * "already paused" for a queue the wait has just started holding, and send
+     * nothing. A failed read answers no, which leaves the slots' own reading,
+     * and the next call reads again.
+     */
+    async #waitOn(): Promise<boolean> {
+        try {
+            const on = (await this.#waitSwitch()).config?.misc?.pause_on_post_processing;
+            if (on !== 1 && on !== true) return false;
+            return inPostProcessing(await this.#waitHistory());
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * One history slot by id. No `limit`: 3.0.0's `build_history` ignores
+     * `nzo_ids`, and a limit would hide an older failure from it.
+     */
+    async #historySlot(id: string): Promise<RawHistorySlot | undefined> {
+        const body = await this.#read<RawHistory>(`/api?mode=history&nzo_ids=${encodeURIComponent(id)}&output=json`);
+        return (body.history?.slots ?? []).find(s => s.nzo_id === id);
+    }
+
+    #fence(value: string, field: string): string {
+        return fenceText(value, { service: this.id, field });
+    }
+
+    /**
+     * A read whose body may be a refusal: SABnzbd can answer 200 with
+     * `{"status": false, "error": ...}`, which otherwise reads as an empty
+     * queue, no disks or no history.
+     */
+    async #read<T>(path: string): Promise<T> {
+        const body = await this.#http.get<T & { status?: unknown; error?: unknown }>(path);
+        if (body.status === false) {
+            const mode = /mode=(\w+)/.exec(path)?.[1] ?? 'read';
+            throw new ServiceError('UpstreamError', this.id, `mode=${mode} was refused`, {
+                remedy:
+                    typeof body.error === 'string' && body.error !== ''
+                        ? this.#fence(body.error, 'error')
+                        : 'SABnzbd reported no failure reason. Check the API key and that SABnzbd is running.'
+            });
+        }
+        return body;
+    }
+
+    /** A write's refusal text, fenced, or `fallback` when SABnzbd gave none. */
+    #refusal(error: string | undefined, fallback: string): string {
+        return error ? this.#fence(error, 'error') : fallback;
+    }
+
+    /**
+     * The two things SABnzbd can do for a stuck job: re-queue a failed one
+     * from history (`retry`), or give a job it paused as encrypted its
+     * password (`unlock`). Anything else is refused before a write is offered.
+     */
+    async findRetryTarget(id: string, opts: { hasPassword: boolean }): Promise<RetryTarget> {
+        const { slot: queued, queue } = await this.#queueSlot(id);
+        if (queued !== undefined) {
+            const base = {
+                id,
+                title: this.#fence(plainName(queued.filename), 'filename'),
+                where: 'queue' as const,
+                status: this.#fence(queued.status ?? 'unknown', 'status'),
+                downloadId: id
+            };
+            const paused = (queued.status ?? '').toLowerCase() === 'paused';
+
+            if (isEncrypted(queued)) {
+                // The label outlives the pause: `resume()` sets `encrypted = 2`
+                // and the label stays. A running job has nothing to unlock,
+                // and a watch on it would "succeed" without any write landing.
+                if (!paused) {
+                    const remedy = notPausedRemedy(await this.#holding(queued, queue));
+                    throw new ServiceError('NotFound', this.id, `download ${id} is encrypted but not paused`, { remedy });
+                }
+                if (!opts.hasPassword) {
+                    throw new ServiceError('NotFound', this.id, `download ${id} is paused because it is encrypted`, {
+                        remedy: 'Pass `password` with the archive password from the site the NZB came from; SABnzbd cannot unpack it without one.'
+                    });
+                }
+                return { ...base, method: 'unlock' };
+            }
+            if (paused && opts.hasPassword) {
+                // The ENCRYPTED label is translated, so a non-English SABnzbd
+                // can hide it. Without it, a password would be a guess.
+                throw new ServiceError('NotFound', this.id, `download ${id} is paused, but not flagged as encrypted`, {
+                    remedy: "Encryption could not be confirmed: the label may be in another language on a non-English SABnzbd. If it is encrypted, set its password and resume it from SABnzbd's own UI."
+                });
+            }
+            throw new ServiceError('NotFound', this.id, `download ${id} has not failed; it is still in the queue`, {
+                remedy: 'Check its progress with get_queue. Only a failed download, or one paused as encrypted, can be retried.'
+            });
+        }
+
+        const filed = await this.#historySlot(id);
+        if (filed === undefined) {
+            throw new ServiceError('NotFound', this.id, `nothing in the queue or history has id "${id}"`, {
+                remedy: MISSING_REMEDY
+            });
+        }
+        if (filed.status !== 'Failed') {
+            throw new ServiceError('NotFound', this.id, `download ${id} did not fail; only a failed download can be retried`, {
+                remedy: `SABnzbd shows it as ${this.#fence(filed.status ?? 'unknown', 'status')}. Take a failed id from get_history.`
+            });
+        }
+        return {
+            id,
+            title: this.#fence(filed.name ?? '', 'name'),
+            where: 'history',
+            status: this.#fence(filed.status, 'status'),
+            ...(filed.fail_message ? { reason: this.#fence(filed.fail_message, 'fail_message') } : {}),
+            downloadId: id,
+            method: 'retry'
+        };
+    }
+
+    /**
+     * Re-resolves the target first, so a job that changed since the preview
+     * is refused rather than sent the wrong write. The password only ever
+     * travels in a POST form body: SABnzbd's API reads POST fields like query
+     * ones, and a URL ends up in proxy and access logs.
+     */
+    async runRetry(id: string, opts: { method: RetryMethod; password?: string }): Promise<RetryOutcome> {
+        const target = await this.findRetryTarget(id, { hasPassword: opts.password !== undefined && opts.password !== '' });
+        if (target.method !== opts.method) {
+            throw new ServiceError('NotFound', this.id, `download ${id} now needs "${target.method}", not "${opts.method}"`, {
+                remedy: 'It changed since the preview. Preview retry_download again.'
+            });
+        }
+        return opts.method === 'unlock'
+            ? this.#unlock(target, opts.password as string)
+            : this.#retry(target, opts.password);
+    }
+
+    /**
+     * `mode=retry` (3.0.0 `_api_retry` → `retry_job`) removes the history row
+     * and queues the job again under a **new** nzo_id, which is what is
+     * watched. The password reaches the new job only on the repair path; a
+     * job that was fetched from a URL is re-fetched and gets none.
+     *
+     * Success is a bare `{"nzo_id": ...}`: `_api_retry` answers through
+     * `report(keyword="nzo_id", data=...)`, which adds `status` only when it
+     * has no data. A failure is `{"status": false, "error": ...}`. Either way
+     * the watch below is the proof, not the answer.
+     *
+     * A refusal's `error` is dropped when a password was sent, in case
+     * SABnzbd ever quotes it back.
+     */
+    async #retry(target: RetryTarget, password: string | undefined): Promise<RetryOutcome> {
+        const body = await this.#http.postForm<{ status?: boolean; nzo_id?: string; error?: string }>('/api', {
+            mode: 'retry',
+            value: target.id,
+            output: 'json',
+            ...(password ? { password } : {})
+        });
+
+        if (body.status === false || typeof body.nzo_id !== 'string' || body.nzo_id === '') {
+            const fixed = 'SABnzbd gave no new job. Check it is still in history as Failed. Take a current id from get_history.';
+            throw new ServiceError('UpstreamError', this.id, `SABnzbd refused to retry ${target.id}`, {
+                remedy: password || !body.error ? fixed : this.#fence(body.error, 'error')
+            });
+        }
+
+        const newId = body.nzo_id;
+        for (let poll = 0; poll < RETRY_POLLS; poll++) {
+            if (poll > 0) await delay(RETRY_POLL_MS);
+            const seen = await this.#whereNow(target, newId);
+            if (seen !== undefined) return seen;
+        }
+        throw new ServiceError('UpstreamError', this.id, `SABnzbd accepted the retry, but the new job ${newId} never appeared`, {
+            remedy: 'Check get_queue and get_history; SABnzbd may still be fetching the NZB again.'
+        });
+    }
+
+    /**
+     * Renames the job to its own name with the password as `value3`, which
+     * 3.0.0's `change_name` hands to `set_final_name_and_scan_password`. With
+     * an explicit password that skips `scan_password`, so the name is stored
+     * as sent and the `{{password}}` form never enters it.
+     *
+     * Then a resume: `NzbObject.resume()` sets `encrypted = 2`, and the
+     * assembler only checks for encryption while `encrypted == 0`, so the
+     * job is not paused again, even if the password is wrong, which surfaces
+     * later as an unpack failure in history.
+     */
+    async #unlock(target: RetryTarget, password: string): Promise<RetryOutcome> {
+        // Read again for the raw name: the target only carries it fenced.
+        const { slot } = await this.#queueSlot(target.id);
+        if (slot === undefined) {
+            throw new ServiceError('NotFound', this.id, `download ${target.id} left the queue`, { remedy: MISSING_REMEDY });
+        }
+        const renamed = await this.#http.postForm<{ status?: boolean }>('/api', {
+            mode: 'queue',
+            name: 'rename',
+            value: target.id,
+            value2: plainName(slot.filename),
+            value3: password,
+            output: 'json'
+        });
+        if (renamed.status !== true) {
+            throw new ServiceError('UpstreamError', this.id, `SABnzbd refused to set the password on ${target.id}`, {
+                remedy: 'Nothing was resumed. Check the job is still in the queue. Take a current id from get_queue.'
+            });
+        }
+
+        const resumed = await this.#http.getAsWrite<{ status?: boolean; error?: string }>(
+            `/api?mode=queue&name=resume&value=${encodeURIComponent(target.id)}&output=json`
+        );
+        if (resumed.status !== true) {
+            throw new ServiceError('UpstreamError', this.id, `SABnzbd set the password but refused to resume ${target.id}`, {
+                remedy: resumed.error
+                    ? this.#fence(resumed.error, 'error')
+                    : 'Resume it with pause_downloads, or from SABnzbd\'s own UI.'
+            });
+        }
+
+        for (let poll = 0; poll < RETRY_POLLS; poll++) {
+            if (poll > 0) await delay(RETRY_POLL_MS);
+            const seen = await this.#whereNow(target, target.id, true);
+            if (seen !== undefined) return seen;
+        }
+        throw new ServiceError('UpstreamError', this.id, `download ${target.id} is still paused after the resume`, {
+            remedy: 'Check get_queue; if it stays paused, resume it from SABnzbd\'s own UI.'
+        });
+    }
+
+    /**
+     * Where `id` stands now, or `undefined` while there is no proof yet. For
+     * an unlock, a slot still `Paused` is not proof.
+     */
+    async #whereNow(target: RetryTarget, id: string, pausedIsPending = false): Promise<RetryOutcome | undefined> {
+        const { slot: queued, queue } = await this.#queueSlot(id);
+        if (queued !== undefined) {
+            const raw = queued.status ?? 'unknown';
+            if (pausedIsPending && raw.toLowerCase() === 'paused') return undefined;
+            if (PROCESSING_STATUSES.has(raw.toLowerCase())) return { target, id, state: 'processing', status: this.#fence(raw, 'status') };
+            const heldBy = await this.#holding(queued, queue);
+            return {
+                target,
+                id,
+                state: 'downloading',
+                status: this.#fence(raw, 'status'),
+                ...withHold(heldBy),
+                ...(raw.toLowerCase() === 'paused' ? { pausedItself: true as const } : {})
+            };
+        }
+
+        const filed = await this.#historySlot(id);
+        if (filed === undefined) return undefined;
+        const raw = filed.status ?? 'unknown';
+        const status = this.#fence(raw, 'status');
+        // History also holds jobs still in post-processing (Extracting,
+        // Repairing, Moving…). Only Completed and Failed are an end; calling
+        // an unpack in progress "imported" would be wrong if it then fails.
+        if (raw === 'Completed') return { target, id, state: 'finished', status, event: 'imported' };
+        if (raw === 'Failed') return { target, id, state: 'finished', status, event: 'failed' };
+        return { target, id, state: 'processing', status };
+    }
+
+    async testConnection(): Promise<ConnectionDiagnosis> {
+        return diagnoseConnection(this.id, this.type, async () => {
+            const version = await this.getVersion();
+            // `mode=version` answers without a key, so a wrong one passes it.
+            await this.#read<RawQueue>('/api?mode=queue&limit=1&output=json');
+            return version;
+        });
+    }
+}

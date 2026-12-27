@@ -42,6 +42,7 @@ window.BAmusic22 = async function(root, call) {
   function profiles(parent){
     const box=fold(parent,'Weitere Downloadclients und Seedregeln','panel podcast-settings');
     note(box,'Profilnamen in den Importregeln als Client und als alternatives Profil eintragen. Das Feld für alternative Profile bleibt beim Hauptzugang von SABnzbd leer.');
+    note(box,'Für rTorrent die vollständige XML-RPC-Adresse mit HTTP-Basic-Zugang angeben. Für aMule die amuleapi-Basisadresse und das Passwort verwenden. Beide Profile dienen nur dem Lesen.');
     note(box,'Aktive Torrents bleiben unberührt. Für Soularr wird der tatsächliche Stand in slskd gelesen. Ohne bestätigte Lidarr-ID und Pfadzuordnung gibt es keine automatische Übergabe.');
     const contents=block(box);
     async function show(data){
@@ -88,6 +89,7 @@ window.BAmusic22 = async function(root, call) {
       const f=block(contents,'schedule-fields'),name=field(f,'Eingangsname',''),kind=node(node(f,'label','Typ'),'select'),
         folder=field(f,'Ordner aus Sicht von Lidarr',''),client=node(node(f,'label','Profil für Downloadclient'),'select'),
         interval=field(f,'Prüfintervall in Sekunden',3600,'number'),active=field(f,'Aktiv',false,'checkbox'),
+        age=field(f,'Mindestalter in Sekunden (0 für globale Ruhezeit)',0,'number'),
         automatic=field(f,'Eindeutige Lücken nach Testimport automatisch füllen',false,'checkbox'),
         owner=field(f,'Dieser Ordner ist ausschließlich für diesen Eingang bestimmt',false,'checkbox');
       for(const [k,v] of Object.entries(labels))node(kind,'option',v).value=k;
@@ -95,7 +97,7 @@ window.BAmusic22 = async function(root, call) {
       for(const item of clients.profiles)node(client,'option',item.name+' · '+item.profile.category).value=item.name;
       button(contents,'Eingang speichern',async()=>{
         await call('batch_profile',{name:name.value,kind:kind.value,client:client.value,folder:folder.value,
-              interval:Number(interval.value),owner:owner.checked,enabled:active.checked,auto:automatic.checked});
+              interval:Number(interval.value),minimum_age:Number(age.value),owner:owner.checked,enabled:active.checked,auto:automatic.checked});
         await show();
       });
       for(const [id,p] of Object.entries(data.inputs)){
@@ -104,7 +106,18 @@ window.BAmusic22 = async function(root, call) {
         const actions=block(row,'card-actions');
         button(actions,'Bearbeiten',()=>{
           name.value=id;kind.value=p.kind;folder.value=p.folder;client.value=p.client||'';interval.value=p.interval;
-          active.checked=p.enabled;automatic.checked=p.auto;owner.checked=false;
+          active.checked=p.enabled;automatic.checked=p.auto;owner.checked=false;age.value=p.minimum_age||0;
+        });
+        const report=block(row);
+        button(actions,'Eingangsbericht',async()=>{
+          const data=await call('batch_report',{name:id});
+          report.replaceChildren();
+          note(report,data.rows.length+' aktuelle Dateien · '+data.bytes+' Byte');
+          for(const item of data.rows)note(report,item.name+' · '+(names[item.state]||item.state)+(item.reason?' · '+item.reason:''));
+        });
+        if(p.enabled&&p.kind!=='tidarr')button(actions,'Nur Vorschau',async()=>{
+          const stats=await call('batch_scan',{name:id,preview:true});
+          note(report,stats.added+' neue von '+stats.total+' Dateien. Keine Vormerkung gespeichert.');
         });
         if(p.enabled)button(actions,'Dateien vormerken',async()=>{
           const stats=await call('batch_scan',{name:id});
@@ -195,6 +208,20 @@ window.BAmusic22 = async function(root, call) {
       const data=await rpc('list');
       results.replaceChildren();
       if(!data.entries.length)note(results,'Keine Arbeitskopien vorhanden.');
+      if(data.trash?.length){
+        const bin=fold(results,'Papierkorb · '+data.trash.length+' Arbeitskopien');
+        note(bin,'Diese Dateien belegen weiterhin Platz auf der NVMe. Nach der Aufbewahrungsfrist kannst du sie endgültig entfernen.');
+        for(const entry of data.trash){
+          const line=block(bin,'record');
+          node(line,'strong',entry.name);
+          note(line,[Math.ceil(entry.bytes/1048576)+' MiB','Entfernt '+date(entry.removed),'Geschützt bis '+date(entry.until)].join(' · '));
+          const run=async op=>{await rpc(op,{id:entry.id,signature:entry.signature,confirm:true});await list();};
+          button(line,'Wiederherstellen',()=>run('recover'));
+          if(entry.until*1000<=Date.now())button(line,'Endgültig entfernen',async()=>{
+            if(confirm('Die geprüfte Kopie „'+entry.name+'“ endgültig entfernen?'))await run('purge_trash');
+          },'danger');
+        }
+      }
       const selected=new Map();
       if(data.entries.length){
         note(results,'Für eine gemeinsame Korrektur bis zu 20 geprüfte Originalkopien auswählen.');
@@ -268,6 +295,11 @@ window.BAmusic22 = async function(root, call) {
         if(row.parent&&row.status!=='sent')button(buttons,'Korrektur zurücknehmen',async()=>{
           if(confirm('Die korrigierte Kopie entfernen und das unveränderte Original behalten?')){
             await call('batch_revert',{id});await list();
+          }
+        });
+        else if(row.trash_id)button(buttons,'In den Papierkorb',async()=>{
+          if(confirm('Die Arbeitskopie „'+row.name+'“ in den Papierkorb legen?')){
+            await rpc('trash',{id,signature:row.trash_id,confirm:true});await list();
           }
         });
         else if(!row.derived)button(buttons,'Arbeitskopie entfernen',async()=>{
@@ -398,17 +430,68 @@ window.BAmusic22 = async function(root, call) {
     button(controls,'Verlauf als CSV',async()=>file('Musikverlauf.csv','text/csv;charset=utf-8','\ufeff'+(await call('csv')).csv));
     config(root,d);
     profiles(root);
-    if(window.BAcleanup22){
-      const cleanup=block(root);
-      Promise.resolve(window.BAcleanup22(cleanup,(action,payload={})=>call('cleanup_'+action,payload)))
-        .catch(e=>note(cleanup,e.message));
-    }
-    if(window.BAmusicDiscovery){
-      const discovery=block(root);
-      Promise.resolve(window.BAmusicDiscovery(discovery,(action,payload={})=>call('discovery_'+action,payload)))
-        .catch(e=>note(discovery,e.message));
+    const suite=block(root,'panel');
+    node(suite,'h3','Vom Fund bis zum Import');
+    note(suite,'Für die Übernahme gelten das gewählte Musikprofil, die Audioprüfung und das Medienfenster. Einträge in der Prüfliste verwenden dieselben Aufträge wie die Warteschlange.');
+    const cards=block(suite,'music-overview23');
+    const destinations=new Map();
+    let openReview,compare;
+    const jump=(title,value,fn)=>{
+      const b=button(cards,title,fn);
+      node(b,'strong',String(value));
+    };
+    for (const [label,mount] of [
+      ['Bibliothek, Suche und Qualität',window.BAdiscovery23],
+      ['Empfehlungen und weitere Quellen',window.BAmusicDiscovery && ((body,api)=>window.BAmusicDiscovery(body,(action,p={})=>api('discovery_'+action,p)))],
+      ['Importregeln, Zuordnung und fehlende Titel',window.BAimports23],
+      ['Eingänge, Metadaten und Aufbewahrung',window.BAcare23],
+      ['Fehlimporte und Wiederholungen',window.BAhelpers23],
+      ['Warteschlange und Bereinigung',window.BAcleanup22 && ((body,api)=>window.BAcleanup22(body,(action,p={})=>api('cleanup_'+action,p)))],
+      ['Herkunft und Prüfung der neun Originalmodule',window.BAoriginals23]
+    ]) {
+      if (!mount) continue;
+      const section=fold(suite,label), body=block(section);
+      let loaded=false;
+      const load=async(focus=null)=>{
+        if(!section.open||(loaded&&!focus))return;
+        loaded=true;
+        body.replaceChildren();
+        const frame=block(body);
+        try{
+          if(mount===window.BAhelpers23)await mount(frame,call,focus,async()=>render(await call('status',{page:d.page})),compare);
+          else if(mount===window.BAimports23)await mount(frame,call,{job:focus,review:openReview});
+          else if(mount===window.BAoriginals23)await mount(frame,call,destinations);
+          else{
+            await mount(frame,call);
+            if(mount===window.BAcare23 && window.BAconsole23)window.BAconsole23(frame,call);
+          }
+        }catch(err){loaded=false;note(frame,err.message||'Die Gruppe konnte nicht geladen werden.');}
+      };
+      section.ontoggle=()=>load();
+      if(mount===window.BAimports23)compare=async id=>{
+        section.open=true;
+        await load(id);
+      };
+      const open=async()=>{section.open=true;await load();section.scrollIntoView?.({block:'start'});};
+      if(mount!==window.BAoriginals23)destinations.set(label,open);
+      if(d.workflow){
+        if(mount===window.BAimports23)jump('Aktive Eingänge',d.workflow.sources,open);
+        if(mount===window.BAcare23)jump('Geprüfte Kopien',d.workflow.staged,open);
+        if(mount===window.BAhelpers23)jump('Zu prüfen',d.counts.review||0,open);
+        if(label==='Warteschlange und Bereinigung')jump('Warteschlangenprüfung',d.workflow.guards?'Aktiv':'Aus',open);
+      }
+      if(mount===window.BAhelpers23)openReview=async id=>{
+        section.open=true;
+        await load(id);
+        section.scrollIntoView?.({block:'start'});
+      };
     }
     if(!d.config.enabled)return;
+    if(window.BAfocusMusic23&&openReview){
+      const id=window.BAfocusMusic23;
+      delete window.BAfocusMusic23;
+      openReview(id);
+    }
     const list=block(root,'panel');node(list,'h3','Eingänge und Fehlimporte');
     note(list,'Die Vorschau benennt Lücken und vorhandene Titel. Eine Übermittlung zählt erst bei bestätigter Datei und passendem Verlauf als erfolgreich.');
     if(!d.jobs.length)note(list,'Noch keine Aufträge auf dieser Seite.');
@@ -417,6 +500,8 @@ window.BAmusic22 = async function(root, call) {
       note(section,[item.client,item.download,date(item.updated),item.reason].join(' · '));
       const buttons=block(section,'card-actions'),more=block(section);
       const run=async(action)=>render(await call(action,{id:item.id,revision:item.revision}));
+      if(openReview && ['review','ready','retry','waiting'].includes(item.status))
+        button(buttons,'Zuordnung und Wiederholung',()=>openReview(item.id));
       button(buttons,'Nachweise anzeigen',async()=>{
         const job=await call('history',{id:item.id});
         more.replaceChildren();
@@ -478,7 +563,7 @@ window.BAmusic22 = async function(root, call) {
           });
         }
         if(job.status==='quarantine'&&job.block_id){
-          note(more,'Lidarr-Sperre '+job.block_id+' · Original beim Client erhalten.');
+          note(more,'Lidarr-Sperre '+job.block_id+(job.source_delete_requested?' · Löschung beim Client angefordert.':' · Original beim Client erhalten.'));
           button(more,'Genau diese Sperre aufheben',async()=>{
             if(confirm('Die markierte Veröffentlichung wieder entsperren und den Import angehalten lassen?'))
               render(await call('restore',{id:item.id,block_id:job.block_id}));
@@ -516,7 +601,7 @@ window.BAmusic22 = async function(root, call) {
           job.input_files.forEach((f,i)=>{node(source,'option',f).value=String(i);});
           note(more,'Die KI erhält nur die für diese Aufgabe freigegebenen Felder. Für die Zuordnung werden Quelltags, Historie und Zielkandidaten geprüft.');
         }
-        for(const [k,title] of Object.entries({match:'Zuordnung',metadata:'Metadaten',gaps:'Lücken',cleanup:'Bereinigung'}))
+        for(const [k,title] of Object.entries({match:'Zuordnung',second:'Unabhängige Zweitmeinung',metadata:'Metadaten',gaps:'Lücken',cleanup:'Bereinigung'}))
           button(tools,'KI · '+title,async()=>ai(more,await call('ai',{id:item.id,task:'music.'+k,source_index:source?.value?Number(source.value):null})));
       });
       if(!['sending','sent','uncertain','held','closed','gone','verified'].includes(item.status)){

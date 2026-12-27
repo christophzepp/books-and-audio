@@ -1,4 +1,4 @@
-"""Opt-in MCP over stateless Streamable HTTP. No shell, general URL fetch or write tools."""
+"""Opt-in MCP. Changes require an individually delegated immutable action."""
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -9,12 +9,21 @@ import re
 import secrets
 import threading
 import time
+import mcp_actions24 as actions24
+import mcp_access24 as access24
 
 from ai22 import AIError, _clean, _json, database, load, save
 
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26')
 DEFAULT = dict(internal=False, external=False, allowed=[], accounts=[], revision=0)
 PORT = 8791
+
+
+def listener_port():
+    """Reserve 8791 for Floppy even before an embedded relay is activated."""
+    return 8794 if os.getenv('BA_TRACKING') == '1' else PORT
+
+
 _server = None
 _guard = threading.Lock()
 _ROUTES = {
@@ -34,12 +43,21 @@ _ALLOWED_FIELDS = {'id', 'appName', 'name', 'title', 'albumTitle', 'artistName',
                    'enableRss', 'enableAutomaticSearch', 'enableInteractiveSearch', 'type', 'message'}
 
 
+def _result_key(key):
+    if '/' not in key:
+        return bool(re.fullmatch(r'[\w.-]{1,60}', key))
+    from arr23 import SURFACE
+    service, _, instance = key.partition('/')
+    return bool(SURFACE['services'].get(service, {}).get('multi')
+                and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,40}', instance))
+
+
 def _safe(data, depth=0):
     if depth > 4:
         return None
     if isinstance(data, dict):
         return {k: _safe(v, depth+1) for k, v in list(data.items())[:100]
-                if re.fullmatch(r'[\w.-]{1,60}', str(k)) and not re.search(
+                if _result_key(str(k)) and not re.search(
                     r'(?i)secret|token|key|auth|password|passwort|cookie|path|url|credential|(?:^|_)env|config', str(k))}
     if isinstance(data, list):
         return [_safe(v, depth+1) for v in data[:100]]
@@ -128,7 +146,9 @@ def _server_scope(ctx,service):
 
 
 def catalog(ctx):
+    import arr23
     tools = dict(ctx.get('mcp_tools', {}))
+    tools.update(arr23.diagnostics(ctx))
     tools.update(_care_tools(ctx))
     for service in ('lidarr', 'readarr', 'bookshelf', 'chaptarr'):
         if service != 'lidarr' and not all(os.getenv('SERIES_' + service.upper() + suffix)
@@ -157,9 +177,10 @@ def _record(conn, actor, action, result):
 def state(conn, ctx):
     cfg = load(conn, 'mcp', DEFAULT)
     return {**cfg, 'accounts': [{k: v for k, v in a.items() if k != 'digest'} for a in cfg['accounts']],
+            'mutations':sorted(actions24.arr23.MUTATIONS),'deletions':sorted(actions24.DELETIONS),
             'catalog': {k: dict(label=v[0], readonly=callable(v[1])) for k, v in catalog(ctx).items()},
             'events': load(conn, 'mcp-audit', [])[:40], 'requests': load(conn, 'mcp-review', []),
-            'listening': bool(_server), 'port': PORT}
+            'listening': bool(_server), 'port': listener_port()}
 
 
 def pending(ctx):
@@ -180,6 +201,16 @@ def handle(action, payload, ctx):
     with database(ctx) as conn:
         conn.execute('BEGIN IMMEDIATE')
         cfg = load(conn, 'mcp', dict(DEFAULT, accounts=[]))
+        if action=='summary':
+            net=cfg.get('transport',{})
+            return dict(revision=cfg['revision'],
+                        transport=dict(allowedHosts=net.get('hosts',[]),trustedProxies=net.get('proxies',[]),
+                                       allowTokenInUrl=bool(net.get('url_token')),oauthConfigured=bool(cfg.get('oauth'))),
+                        readable=sorted(k for k,v in tools.items() if callable(v[1])),
+                        accounts=[dict(name=a['name'],tier='destructive' if a.get('deletion') else 'write' if a.get('actions') else 'read',
+                            fingerprint=a['digest'][:8],expired=not actions24.live(a),plaintextOnDisk=False,
+                            expires=time.strftime('%Y-%m-%d',time.gmtime(a['expires'])) if a.get('expires') else None)
+                            for a in cfg['accounts']])
         if action == 'review':
             decision = payload.get('decision', 'reviewed')
             if decision not in ('reviewed', 'declined'):
@@ -199,24 +230,40 @@ def handle(action, payload, ctx):
             cfg['allowed'] = _selection({k: v for k, v in tools.items() if callable(v[1])},
                                         payload.get('allowed', []))
             cfg['external'] = payload.get('external') is True
-            if cfg['external'] and not cfg['accounts']:
+            if cfg['external'] and not (cfg['accounts'] or cfg.get('oauth')):
                 raise AIError('tool')
+        elif action=='transport':
+            cfg['transport']=access24.transport(payload)
+        elif action=='urlAccess':
+            net=cfg.get('transport',{})
+            cfg['transport']=access24.transport(dict(hosts=','.join(net.get('hosts',[])),proxies=','.join(net.get('proxies',[])),
+                url_token=payload.get('url_token'),confirmed=payload.get('confirmed')))
+        elif action=='oauth':
+            cfg['oauth']=access24.settings(payload,tools,cfg['accounts'])
+            if not cfg['accounts'] and not cfg['oauth']:
+                cfg['external']=False
         elif action == 'add':
             name = payload.get('name', '')
             allowed = _selection(tools, payload.get('allowed'))
-            if (not allowed or len(cfg['accounts']) >= 16 or not re.fullmatch(r'[\w .-]{1,64}', name)
-                    or any(a['name'] == name for a in cfg['accounts'])):
+            if ((not allowed and not payload.get('actions')) or len(cfg['accounts']) >= 16 or not re.fullmatch(r'[\w .-]{1,64}', name)
+                    or cfg.get('oauth',{}).get('name')==name or any(a['name'] == name for a in cfg['accounts'])):
                 raise AIError('field')
             token = secrets.token_urlsafe(36)
-            cfg['accounts'].append(dict(name=name, allowed=allowed, digest=hashlib.sha256(token.encode()).hexdigest()))
+            cfg['accounts'].append(dict(name=name, allowed=allowed, digest=hashlib.sha256(token.encode()).hexdigest(),
+                                        **actions24.privileges(payload)))
             response['token'] = token
         elif action == 'remove':
             cfg['accounts'] = [a for a in cfg['accounts'] if a['name'] != payload['name']]
-            if not cfg['accounts']:
+            if not cfg['accounts'] and not cfg.get('oauth'):
                 cfg['external'] = False
         else:
             raise AIError('tool')
+        if cfg.get('transport',{}).get('url_token') and cfg.get('oauth'):
+            raise AIError('field')
         cfg['revision'] += 1
+        # A previous approval must not become live again after disabling and re-enabling MCP.
+        for account in cfg['accounts']:
+            account['epoch']=cfg['revision']
         save(conn, 'mcp', cfg)
         _record(conn, 'admin', action, 'ok')
         return response
@@ -254,7 +301,7 @@ def authenticate(token, ctx):
     with database(ctx) as conn:
         cfg = load(conn, 'mcp', DEFAULT)
         if cfg['external']:
-            return next((a for a in cfg['accounts'] if hmac.compare_digest(a['digest'], digest)), None)
+            return next((a for a in cfg['accounts'] if actions24.live(a) and hmac.compare_digest(a['digest'], digest)), None)
 
 
 def _suggest(name, args, actor, ctx):
@@ -277,6 +324,7 @@ def _suggest(name, args, actor, ctx):
 
 
 def dispatch(request, account, ctx):
+    import arr23
     answer = {'jsonrpc': '2.0', 'id': None}
 
     def err(code, message):
@@ -290,36 +338,86 @@ def dispatch(request, account, ctx):
     if type(request['id']) not in (str, int) or not isinstance(params, dict):
         return err(-32600, 'Invalid request')
     answer['id'] = request['id']
-    tools = {k: v for k, v in catalog(ctx).items() if k in account['allowed']}
+    if not actions24.live(account):
+        return err(-32600,'Account expired')
+    tools = {k: v for k, v in catalog(dict(ctx,media_actor='MCP · '+account['name'])).items() if k in account['allowed']}
+    refs=arr23.references(ctx,tools)
     if method == 'initialize':
         version = params.get('protocolVersion')
         result = {'protocolVersion': version if version in PROTOCOLS else PROTOCOLS[0],
                   'capabilities': {'tools': {}}, 'serverInfo': {'name': 'books-and-audio', 'version': '0.1.0-beta.22'}}
+        if refs:
+            result['capabilities'].update({k:{} for k in ('prompts','resources') if refs[k]})
     elif method == 'ping':
         result = {}
+    elif refs and method in ('prompts/list','resources/list'):
+        kind=method.split('/')[0]
+        result={kind:list(refs[kind].values())}
+    elif refs and method in ('prompts/get','resources/read'):
+        prompt=method=='prompts/get'
+        name=params.get('name' if prompt else 'uri')
+        args=params.get('arguments',{})
+        if (not isinstance(name,str) or name not in refs['prompts' if prompt else 'resources']
+                or not isinstance(args,dict) or not all(isinstance(v,str) for v in args.values())
+                or (not prompt and args)):
+            return err(-32602,'Unknown entry or invalid arguments')
+        try:
+            response=arr23.handle('prompt' if prompt else 'resource',
+                                  dict(name=name,revision=refs['revision'],args=args),ctx)
+            result=response['value']
+            if not prompt and not name.startswith('arr://docs/') and name!=arr23.CARD_URI:
+                for content in result['contents']:
+                    if content.get('mimeType')!='application/json':
+                        raise AIError('field')
+                    content['text']=_json(_safe(json.loads(content['text'])))
+            if len(_json(result).encode())>128*1024:
+                raise AIError('size')
+            with database(ctx) as conn:
+                _record(conn,account['name'],name,'ok')
+        except Exception:
+            return err(-32602,'Entry unavailable')
     elif method == 'tools/list':
         result = {'tools': []}
+        grant=actions24.granted(ctx, account)
+        if grant:
+            result['tools'].append(actions24.describe(grant))
         for name, (description, callback) in tools.items():
-            schema = {'type': 'object', 'properties': {}, 'additionalProperties': False}
+            schema = getattr(callback, 'schema', {'type': 'object', 'properties': {}, 'additionalProperties': False})
             if callback is None:
                 schema.update(properties={'id': {'type': 'integer', 'minimum': 1},
                                           'reason': {'type': 'string', 'maxLength': 500}},
                               required=['id', 'reason'])
             result['tools'].append({'name': name, 'description': description, 'inputSchema': schema,
                                     'annotations': {'readOnlyHint': callable(callback), 'destructiveHint': False}})
+            if getattr(callback,'view',None):
+                result['tools'][-1]['_meta']=callback.view
     elif method == 'tools/call':
         name, args = params.get('name'), params.get('arguments', {})
+        if name==actions24.TOOL and isinstance(args,dict) and account.get('actions'):
+            try:
+                outcome=actions24.execute(ctx,account,args)
+                ok=outcome['applied'] is True
+            except Exception:
+                ok=False
+            with database(ctx) as conn:
+                _record(conn,account['name'],name,'ausgeführt' if ok else 'abgelehnt oder offen')
+            return {**answer,'result':{'content':[{'type':'text','text':'Ausgeführt' if ok else 'Freigabe oder Ergebnis im Programm prüfen.'}],'isError':not ok}}
         if not isinstance(name, str) or name not in tools or not isinstance(args, dict):
             return err(-32602, 'Unknown tool or invalid arguments')
         try:
             callback = tools[name][1]
+            view={}
             if callback is None:
                 value = _suggest(name, args, account['name'], ctx)
+            elif name.startswith('arr.') and hasattr(callback,'schema'):
+                value = _read(name, lambda: callback(args,view) if getattr(callback,'view',None) else callback(args), account['name'], ctx)
             elif args:
                 return err(-32602, 'Unexpected arguments')
             else:
                 value = _read(name, callback, account['name'], ctx)
             result = {'content': [{'type': 'text', 'text': _json(value)}], 'isError': False}
+            if view and len(_json(view).encode())<=128*1024:
+                result['_meta']=view
         except Exception:
             result = {'content': [{'type': 'text', 'text': 'Werkzeug nicht verfügbar.'}], 'isError': True}
     else:
@@ -337,9 +435,14 @@ class Endpoint(BaseHTTPRequestHandler):
 
     def respond(self, status, value=None):
         data = _json(value).encode() if value is not None else b''
+        accept=self.headers.get('Accept','').split(',')
+        stream=status==200 and data and accept[0].strip().split(';')[0]=='text/event-stream'
+        if stream:
+            data=b'event: message\ndata: '+data+b'\n\n'
         self.send_response(status)
         self.send_header('Cache-Control', 'no-store')
-        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Type', 'text/event-stream' if stream else 'application/json')
+        self.send_header('Referrer-Policy','no-referrer')
         self.send_header('Content-Length', str(len(data)))
         if status == 401:
             self.send_header('WWW-Authenticate', 'Bearer')
@@ -351,20 +454,34 @@ class Endpoint(BaseHTTPRequestHandler):
         self.respond(405)
 
     def do_POST(self):
-        if self.path != '/mcp':
+        path=re.fullmatch(r'/mcp(?:\?token=([A-Za-z0-9_-]{48}))?',self.path)
+        if not path:
             return self.respond(404)
         if 'Origin' in self.headers:
             return self.respond(403)
         if self.headers.get('MCP-Protocol-Version', PROTOCOLS[0]) not in PROTOCOLS:
             return self.respond(400)
-        auth = self.headers.get('Authorization', '')
-        account = authenticate(auth[7:] if auth.startswith('Bearer ') else '', self.server.ctx)
+        with database(self.server.ctx) as conn:
+            cfg=load(conn,'mcp',DEFAULT)
+        if not access24.allowed(self.headers,self.client_address[0],cfg.get('transport',{})):
+            return self.respond(403)
+        headers=self.headers.get_all('Authorization',[])
+        auth=headers[0] if len(headers)==1 else ''
+        token=auth[7:] if auth.startswith('Bearer ') else ''
+        if path[1] and not headers:
+            if not access24.url_access(self.headers,self.client_address[0],cfg.get('transport',{})):
+                return self.respond(403)
+            token=path[1]
+        try:
+            account=authenticate(token,self.server.ctx) or access24.verify(self.server.ctx,token)
+        except ConnectionError:
+            return self.respond(503)
         if not account:
             return self.respond(401)
         if self.headers.get_content_type() != 'application/json':
             return self.respond(415)
         size = self.headers.get('Content-Length', '')
-        if not re.fullmatch('[0-9]{1,5}', size) or int(size) > 32768 or 'Transfer-Encoding' in self.headers:
+        if len(self.headers.get_all('Content-Length',[]))!=1 or not re.fullmatch('[0-9]{1,5}', size) or int(size) > 32768 or 'Transfer-Encoding' in self.headers:
             return self.respond(413)
         try:
             req = json.loads(self.rfile.read(int(size)))
@@ -381,7 +498,7 @@ def tick(ctx):
         external = load(conn, 'mcp', DEFAULT)['external']
         if external and not _server:
             try:
-                _server = HTTPServer(('0.0.0.0', PORT), Endpoint)
+                _server = HTTPServer(('0.0.0.0', listener_port()), Endpoint)
             except OSError:
                 ctx['notify']('mcp-bind', 'MCP-Port nicht verfügbar', level='error')
                 return

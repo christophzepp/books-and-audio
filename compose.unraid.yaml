@@ -1,0 +1,32 @@
+# Books & Audio · Unraid Compose Manager
+# Als zusätzliche Compose-Datei gemeinsam mit compose.dockge.yaml laden.
+# Port, Bind-Adresse, Zugang und bekannte Zustandsvolumes kommen aus der Basis.
+# Die von Lidarr gesehenen Pfade in der Oberfläche abbilden.
+# Vorlage nach aschulenberg/lidarr-ai-import, docker-compose.unraid.yml.
+services:
+  books-audio:
+    volumes:
+      - type: bind
+        source: ${MUSIC_UNRAID_LIBRARY:-/mnt/user/Music}
+        target: /music-library
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MUSIC_UNRAID_DOWNLOADS:-/mnt/user/Downloads}
+        target: /music-downloads
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MUSIC_UNRAID_STAGE:-/mnt/cache/books-audio/stage}
+        target: /music-stage
+        bind:
+          create_host_path: false
+    networks:
+      default: {}
+      lidarr: {}
+networks:
+  lidarr:
+    external: true
+    name: ${MUSIC_UNRAID_NETWORK:-custom-bridge}

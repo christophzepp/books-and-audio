@@ -97,26 +97,100 @@ window.BAmaintenance22=async function(root,call){
   }
   function reports(){
     const cfg=data.config.reports, box=card(root,'Berichte und Kanäle'),g=grid(box);
-    const daily=field(g,'Täglich',cfg.daily,'time'),weekly=field(g,'Montags (optional)',cfg.weekly,'time');
+    const daily=field(g,'Täglich',cfg.daily,'time'),weekly=field(g,'Wochenbericht (optional)',cfg.weekly,'time');
+    const weekday=field(g,'Wochentag',cfg.day??0,'select',['Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag','Sonntag'].map((day,i)=>[i,day]));
+    create(box,'h3','Musik im Bericht');
+    const topics=grid(box), sections={};
+    for (const [k,v] of Object.entries({imports:'Importe',artists:'Neue Künstler',playlists:'Neue Playlists',cleanup:'Bereinigungen'}))
+      sections[k]=field(topics,v,!cfg.sections||cfg.sections.includes(k),'checkbox');
+    create(box,'h3','Importe aus Benachrichtigungen prüfen');
+    help(box,'Freigabelinks gelten sieben Tage. Öffne den Link, melde dich an und bestätige die aktuelle Vorschau. Ohne Kanal bleibt der Versand aus.');
+    const links=grid(box),base=field(links,'HTTPS-Adresse von Books & Audio',cfg.action_base,'url'),
+      names=field(links,'Kanal-IDs für ntfy oder Discord (kommagetrennt)',(cfg.action_channels||[]).join(', ')),
+      limit=field(links,'Ab wie vielen Fällen nur zusammenfassen?',(cfg.action_limit??5)+1,'number');
+    limit.min=2;limit.max=21;
+    const direct=create(box,'details');
+    create(direct,'summary','Direkt in ntfy oder Discord entscheiden (optional)');
+    help(direct,'Trage nur private Kanäle aus der Liste oben ein. Alle Empfänger sehen Titel und Ziele. Bei ntfy kann jeder Leser des Themas fünf Minuten lang entscheiden. Für Discord wird die Benutzer-ID geprüft. Ohne vollständige Vorschau bleibt der Import gesperrt.');
+    help(direct,'Nutze HTTPS mit sicherem Sitzungscookie und für ntfy ein geschütztes Thema mit Anmeldung. Discord benötigt einen Webhook der eigenen App und als Interaktionsadresse deine HTTPS-Adresse mit /api/import-decision/discord.');
+    const extra=grid(direct);
+    const ids=field(extra,'Kanal-IDs für Direktentscheidungen',(cfg.direct_channels||[]).join(', ')),
+      discordApp=field(extra,'Discord-Anwendungs-ID',cfg.discord_app),
+      discordChannel=field(extra,'Discord-Kanal-ID',cfg.discord_channel),
+      discordUser=field(extra,'Erlaubte Discord-Benutzer-ID',cfg.discord_user),
+      discordPublic=field(extra,'Öffentlicher Discord-Prüfschlüssel',cfg.discord_public);
+    const consent=field(direct,'Titel und Zuordnungen an diese privaten Kanäle senden und dort Import oder Ablehnung erlauben',!!cfg.direct_channels?.length,'checkbox');
+    for(const input of [ids,discordApp,discordChannel,discordUser,discordPublic,base,names])input.oninput=()=>{consent.checked=false;};
     help(box,'Leere Uhrzeiten deaktivieren den Bericht. Kritische Vorfälle und bestätigte Entwarnungen werden einmal je Vorfall versendet.');
-    const channels=create(box,'div'), rows=new Set();
+    const channels=create(box,'div'), rows=new Set(), schema=cfg.schema||{};
+    help(box,'Zielhosts müssen in BA22_NOTIFY_HOSTS freigegeben sein. Die Zugangsdaten bleiben verschlüsselt. Lasse gespeicherte Werte leer, um sie beizubehalten. Bei einem neuen Ziel gib alle Zugangsdaten noch einmal ein.');
     function add(ch={}){
       const row=create(channels,'div','','record'),gridRow=grid(row);
       const id=field(gridRow,'Kanalname',ch.id);id.disabled=!!ch.id;
-      const kind=field(gridRow,'Typ',ch.kind||'ntfy','select',[['ntfy','ntfy'],['discord','Discord'],['apprise','Apprise']]);
-      const endpoint=field(gridRow,'Ziel-URL',null,'password'),secret=field(gridRow,'Bearer-Token (optional)',null,'password');
-      if(ch.id)endpoint.placeholder=secret.placeholder='Unverändert lassen';
+      const kind=field(gridRow,'Typ',ch.kind||'ntfy','select',Object.entries(schema).map(([k,s])=>[k,s.name]));
+      const enabled=field(gridRow,'Aktiv',ch.enabled??false,'checkbox');
+      const reset=ch.id&&field(gridRow,'Gespeicherte Zugangsdaten und verborgene Werte ersetzen',false,'checkbox');
+      const details=create(row,'div');
+      let read;
+      function options(){
+        details.replaceChildren();
+        const key=kind.value, spec=schema[key], saved=key===ch.kind;
+        if(!spec)return;
+        if(key==='apprise')help(details,'Im lokalen Modus nur Dienst-URLs eintragen. Unterstützt sind discord, tgram, ntfy, ntfys, gotifys, pover und Slack-Webhooks ohne Zusatzparameter. Alle Zielhosts vorher freigeben. Im API-Modus mit Dienst-URLs erhält die externe API auch die Zugangsdaten dieser Ziele.');
+        if(key==='webhook')help(details,'Beispiel für einen JSON-Inhalt {"text":"{message}"}. Eine leere Vorlage sendet Titel und Text.');
+        if(key==='email')help(details,'Für die Anmeldung ist STARTTLS oder TLS erforderlich. Bei Änderungen von Port, Transportschutz oder Benutzer das Passwort neu eingeben.');
+        if(['pushover','telegram','notifiarr'].includes(key))help(details,'Freizugebender Host · '+{pushover:'api.pushover.net',telegram:'api.telegram.org',notifiarr:'notifiarr.com'}[key]);
+        const group=grid(details), fields={};
+        const privateField=(label,stored)=>{
+          const input=field(group,label,'','password');
+          input.autocomplete='new-password';
+          if(stored)input.placeholder='Gespeichert';
+          return input;
+        };
+        const target=spec.target&&privateField(key==='email'?'SMTP-Server':'Ziel-URL',saved);
+        for(const [name,label,...limits] of spec.fields){
+          const value=saved?ch.options?.[name]:undefined;
+          if(!limits.length){
+            const input=privateField(label,saved&&ch.saved?.includes(name));
+            fields[name]=()=>input.value;
+          }else if(limits.length===3){
+            const input=field(group,label,value??limits[2],'number');
+            input.min=limits[0];input.max=limits[1];
+            fields[name]=()=>input.valueAsNumber;
+          }else if(typeof limits[0]==='boolean'){
+            const input=field(group,label,value??limits[0],'checkbox');
+            fields[name]=()=>input.checked;
+          }else{
+            const input=field(group,label,value??spec.defaults[name],'select',Object.entries(limits[0]));
+            fields[name]=()=>input.value;
+          }
+        }
+        read=()=>({endpoint:target?target.value:'',options:Object.fromEntries(Object.entries(fields).map(([k,f])=>[k,f()]))});
+      }
+      kind.onchange=options;options();
       const flags=actions(row),items={};
       const titles={critical:'Kritisch',recovered:'Entwarnung',daily:'Täglich',weekly:'Wöchentlich',warning:'Warnung',info:'Info'};
       for(const [k,v] of Object.entries(titles))items[k]=field(flags,v,(ch.levels||['critical','recovered','daily','weekly']).includes(k),'checkbox');
-      const collect=()=>({id:id.value,kind:kind.value,endpoint:endpoint.value,secret:secret.value,levels:Object.keys(items).filter(k=>items[k].checked)});
+      const collect=()=>({id:id.value,kind:kind.value,enabled:enabled.checked,reset:!!reset?.checked,...read(),levels:Object.keys(items).filter(k=>items[k].checked)});
       rows.add(collect);
+      if(ch.id&&ch.enabled)button(flags,'Testnachricht senden',async()=>{
+        if(!await confirmation('Testnachricht senden?', 'Einmalig über den zuletzt gespeicherten Kanal „'+ch.id+'“ senden? Ungespeicherte Änderungen bleiben unberücksichtigt.'))return;
+        await call('reports.test',{id:ch.id,revision:data.revision,confirm:true});
+        help(row,'Testnachricht vom Dienst angenommen.');
+      });
       button(flags,'Entfernen',()=>{rows.delete(collect);row.remove();});
     }
     cfg.channels.forEach(add);
     const a=actions(box);
     button(a,'Kanal hinzufügen',()=>add());
-    button(a,'Berichte speichern',()=>changes('reports',{settings:{daily:daily.value,weekly:weekly.value,channels:[...rows].map(f=>f())}}),true);
+    button(a,'Berichte speichern',()=>changes('reports',{settings:{daily:daily.value,weekly:weekly.value,day:Number(weekday.value),
+      sections:Object.keys(sections).filter(k=>sections[k].checked),action_base:base.value.trim(),
+      action_channels:names.value.split(',').map(s=>s.trim()).filter(Boolean),action_limit:Number(limit.value)-1,
+      direct_channels:split(ids.value),direct_consent:consent.checked,
+      discord_app:discordApp.value.trim(),discord_channel:discordChannel.value.trim(),
+      discord_user:discordUser.value.trim(),discord_public:discordPublic.value.trim(),
+      channels:[...rows].map(f=>f())}}),true);
+    channels.oninput=()=>{consent.checked=false;};
   }
   function comparison(){
     const box=card(root,'Parallelvergleich und Übergabe');
@@ -135,17 +209,94 @@ window.BAmaintenance22=async function(root,call){
     for(const r of data.runs)create(logs,'p',date(r.stamp)+' · '+r.task+' · '+r.state+' · '+r.reason+(r.state==='unknown'?' · Auf dem Host prüfen · '+r.id:''));
     if(!data.runs.length)help(logs,'Noch keine eigenen Ausführungen in dieser Nacht.');
   }
+  function activity(){
+    const box=card(root,'Importe und laufende Aufträge'),bar=grid(box);
+    const range=field(bar,'Zeitraum',30,'select',[[7,'7 Tage'],[30,'30 Tage'],[90,'90 Tage']]);
+    const delay=field(bar,'Aktualisieren',15,'select',[[0,'Manuell'],[5,'Alle 5 Sekunden'],[15,'Alle 15 Sekunden'],[60,'Jede Minute']]);
+    const stamp=help(box,''),body=create(box,'div');
+    let active=false,timer;
+    function table(title,head,rows){
+      create(body,'h3',title);
+      if(!rows.length){help(body,'Noch keine Daten vorhanden.');return;}
+      const el=create(create(body,'div','','table-scroll'),'table');
+      const first=create(create(el,'thead'),'tr');
+      head.forEach(label=>create(first,'th',label));
+      const list=create(el,'tbody');
+      for(const row of rows){
+        const tr=create(list,'tr');
+        row.forEach(value=>create(tr,'td',String(value??'–')));
+      }
+    }
+    const short=stat=>Object.entries(stat).map(([k,v])=>k+' '+v).join(' · ');
+    const mb=v=>v?Math.round(v/1048576)+' MiB':'–';
+    const renderData=s=>{
+      stamp.textContent='Aktualisiert am '+date(s.at)+' · Nur gespeicherte Beobachtungen. Die Aktualisierung startet keinen Scan.';
+      body.replaceChildren();
+      s.errors.forEach(x=>create(body,'p',x,'notice error'));
+      create(body,'h3','Arbeitsstand');
+      const running=s.jobs.running||0,queued=s.jobs.queued||0;
+      help(body,running+' aktiv · '+queued+' warten · '+(s.jobs.unknown||0)+' ungeklärt · '+(s.jobs.error||0)+' fehlgeschlagen');
+      help(body,'Arbeitsspeicher '+mb(s.memory.working)+' · Höchstwert '+mb(s.memory.peak)+' · Grenze '+mb(s.memory.limit));
+      table('Abhängigkeiten',['Prüfung','Zustand','Dauer (ms)'],s.checks.map(x=>[x.text,x.state,x.ms]));
+      table('Auftragsverlauf',['Bereich','Vorgang','Zustand','Zuletzt geändert'],s.activity.map(j=>[j.peer,j.action,j.state,date(j.updated)]));
+      const planned=[...data.preview,...s.calendar].sort((a,b)=>(a.start||0)-(b.start||0));
+      table('Scans und Importe',['Aufgabe','Termin','Läuft bis','Überschneidungen'],planned.map(x=>[x.id,x.start?date(x.start):x.start===0?'Sobald möglich':'Pausiert',x.finish?date(x.finish):'–',x.overlap?.join(', ')]));
+      table('Bibliotheksprüfungen',['Dienst','Letzter Lauf','Geprüft','Auffällig'],Object.entries(s.libraries).map(([k,v])=>[k,date(v.day*86400),v.checked,v.flagged]));
+      table('Warteschlangen',['Profil','Geprüft','Ergebnis'],s.queues.map(x=>[x.service,x.last?date(x.last):'–',x.error?'Fehler':short(x.counts)]));
+      help(body,'Musikeingang · '+(short(s.imports)||'Keine Einträge'));
+      table('Zuletzt bearbeitete Downloads',['Geändert','Dienst','Titel','Stand'],s.recent.map(x=>[date(x.at),x.service||'Lidarr',x.title,x.status]));
+      const stats=Object.entries(s.byService);
+      table('Von der Prüfung bis zur Bestätigung',['Dienst','Fälle','Vorschläge','Angenommen','Automatisch','Bestätigt','Fehlgeschlagen','Extern geschlossen'],
+        stats.map(([k,v])=>[k,v.total,v.suggested,v.accepted,v.auto_resolved,v.verified,v.failed,v.closed_external]));
+      for(const [k,v] of stats){
+        const t=v.trend;
+        const line=(list)=>list.slice().reverse().map((n,i)=>[t.labels[list.length-1-i],n,t.resolved[list.length-1-i]]);
+        table(k+' · Verlauf in UTC',['Tag','Neue Fälle','Entschieden'],line(t.new).filter(([,n,m])=>n||m));
+      }
+    };
+    async function update(){
+      clearTimeout(timer);
+      if(active||tab!=='activity'||!box.isConnected)return;
+      active=true;
+      try{
+        if(!document.hidden){const current=await api('/api/activity25',{days:Number(range.value)}); if(box.isConnected)renderData(current);}
+      }catch(e){stamp.textContent=e.message;}
+      finally{
+        active=false;
+        if(tab==='activity'&&box.isConnected&&Number(delay.value))timer=setTimeout(update,Number(delay.value)*1000);
+      }
+    }
+    let events;
+    const live=field(bar,'Importereignisse live mitlesen',false,'checkbox');
+    live.disabled=typeof EventSource==='undefined';
+    function streaming(){
+      events?.close();events=null;
+      if(tab!=='activity'||!box.isConnected||!live.checked){
+        document.removeEventListener('visibilitychange',streaming);
+        return;
+      }
+      document.addEventListener('visibilitychange',streaming);
+      if(document.hidden)return;
+      events=new EventSource('/api/activity25/events');
+      events.onmessage=()=>{if(box.isConnected&&tab==='activity')update();else streaming();};
+      events.onerror=()=>{if(!box.isConnected||tab!=='activity')streaming();};
+    }
+    live.onchange=streaming;
+    range.onchange=delay.onchange=update;
+    button(bar,'Neu laden',update);
+    update();
+  }
   async function render(){
     data=await call('status');
     root.replaceChildren();
     const top=card(root,data.config.mode==='compare'?'Parallelvergleich':'Eigene Planung');
     help(top,data.host.timestamp?'Hostbericht vom '+date(data.host.timestamp)+' · '+data.host.free_gib+' GiB frei':'Hostbericht fehlt. Plattenarbeit und Serverbefehle bleiben gesperrt.');
     const a=actions(top);
-    for(const [id,title] of [['tasks','Aufgaben'],['times','Zeiten & Vorschau'],['comparison','Vergleich & Laufbericht'],['reports','Meldungen']]){
+    for(const [id,title] of [['tasks','Aufgaben'],['times','Zeiten & Vorschau'],['comparison','Vergleich & Laufbericht'],['activity','Betrieb & Importe'],['reports','Meldungen']]){
       button(a,title,()=>{tab=id;return render();},id===tab).setAttribute('aria-pressed',String(tab===id));
     }
     button(a,data.config.paused?'Planung fortsetzen':'Nach Auftrag pausieren',()=>changes(data.config.paused?'resume':'pause'));
-    ({tasks,times,comparison,reports})[tab]();
+    ({tasks,times,comparison,reports,activity})[tab]();
   }
   await render();
 };

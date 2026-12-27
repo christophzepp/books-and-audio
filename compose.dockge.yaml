@@ -35,6 +35,20 @@ services:
       ADMIN_ALLOWED_HOSTS: "localhost,127.0.0.1,${BOOKS_AUDIO_HOST:-localhost}"
       ADMIN_KEY_FILE: /keys/secret.key
       BA22_ROOT: /state/automation22
+      # Integrierte Dienste erst nach Vorbereitung gemäß DIENSTE26.md ergänzen.
+      # compose.services26.yaml enthält die zugehörigen Netze, Einbindungen und Schalter.
+      # Nur nach der einmaligen Vorbereitung mit postgres25.py aktivieren
+      # BA_POSTGRES_DSN_FILE: /run/secrets/books-postgres
+      # BA_FFMPEG_DIR: "/usr/bin"
+      # BA_RSGAIN_DIR: "/usr/bin"
+      # BA_HEADLESS: "1"
+      # MUSIC_WEBHOOK_PORT: "8792"
+      # BEETSDIR: /beets/config
+      # BEETSFLASKDIR: /beets
+      # BA_BEETS_PLUGINS: "1"
+      # BEETSFLASKLOG: /state/automation22/beets.log
+      # LOG_LEVEL_BEETSFLASK: INFO
+      # LOG_LEVEL_OTHERS: WARNING
       BOOK_PROGRESS_ADMIN_CONTROL: "1"
       BA22_NOTIFY_HOSTS: "${BA22_NOTIFY_HOSTS:-ntfy.sh,discord.com}"
       MUSIC_WEBHOOK_KEY_FILE: "${MUSIC_WEBHOOK_KEY_FILE:-}"
@@ -71,7 +85,8 @@ services:
       - "${BOOKS_AUDIO_BIND:-0.0.0.0}:${BOOKS_AUDIO_PORT:-8790}:8790"
       # Optional nach Einrichtung der Webhooks oder MCP
       # - "127.0.0.1:8793:8793"
-      # - "127.0.0.1:8791:8791"
+      # - "127.0.0.1:8791:8791"  # MCP ohne Tracking
+      # - "127.0.0.1:8791:8794"  # MCP bei BA_TRACKING=1 stattdessen so binden
     volumes:
       - config:/installation:ro
       - web_key:/keys:ro
@@ -81,6 +96,7 @@ services:
       - control:/admin-state/control
       # Für aktivierte Module passende absolute Hostpfade in Dockge eintragen.
       # - /run/books-audio-host:/host-bridge:ro
+      # - ./secrets/books-postgres:/run/secrets/books-postgres:ro
       # - /run/lock:/server-locks:ro
       # - ./series-config:/series-config:ro
       # - /mnt/storage/audio-dramas:/audio-dramas:ro
@@ -92,6 +108,11 @@ services:
       # - /mnt/storage/music:/music-library:ro
       # - /opt/downloads:/music-downloads:ro
       # - /opt/downloads/books-audio:/music-stage:rw
+      # Optional, nur mit separat freigegebenen Schreibaktionen.
+      # - /opt/downloads:/music-cleanup:rw
+      # - /mnt/storage/music:/music-library-write:rw
+      # - /opt/scripts/mapper:/scripts:ro
+      # - /opt/stacks/books-audio/beets:/beets:ro
       # Optional bei installiertem Tracking-Stack. Den tatsächlichen NVMe-Pfad verwenden.
       # - /opt/stacks/books-audio-tracking/tracking/state:/tracking-readonly:ro
       # Für Adressfreigaben in beiden Stacks dieselben beiden Hostpfade eintragen.

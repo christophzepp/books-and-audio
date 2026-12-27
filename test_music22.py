@@ -469,7 +469,7 @@ class MusicTest(unittest.TestCase):
         def block(api, route, params):
             actions.append((route, params))
 
-        self.ctx['replacement'] = lambda a, m, k: {'id': k, 'state': 'done'}
+        self.ctx['replacement'] = lambda *args: self.fail('External helper requested')
         with app.database(self.ctx) as db:
             job = db.job(prev['id'])
             refresh_info = job['plan']
@@ -482,7 +482,7 @@ class MusicTest(unittest.TestCase):
 
             def pages(kind, **params):
                 if kind == 'queue':
-                    return [self.service.row]
+                    return [] if actions else [self.service.row]
                 if kind == 'history':
                     return [dict(id=7, sourceTitle=self.service.row['title'], data={'indexer': 'Indexer'})]
                 if not actions or len(actions) > 1:
@@ -497,13 +497,25 @@ class MusicTest(unittest.TestCase):
                     )
                 ]
 
+            original_get = api.get
+            self.service.album['monitored'] = True
+            def get(route, **kw):
+                if route == 'artist/2':
+                    return dict(id=2, artistName='Artist', monitored=True, foreignArtistId='artist')
+                if route == 'importlistexclusion':
+                    return []
+                return original_get(route,**kw)
+
             with (
+                patch.object(api, 'get', side_effect=get),
                 patch.object(api, 'pages', side_effect=pages),
                 patch.object(api, 'plan', return_value=refresh_info),
                 patch.object(music_defects, 'delete', side_effect=block),
             ):
                 music_defects.quarantine(db, api, self.ctx, job, int(time.time()))
-                self.assertEqual(job['replacement']['state'], 'done')
+                self.assertEqual(job['replacement']['state'], 'sent')
+                self.assertEqual(job['replacement']['id'], 8)
+                self.assertEqual(self.service.bodies, [dict(name='AlbumSearch', albumIds=[3])])
                 self.assertEqual(actions[0][0], 'queue/1')
                 self.assertEqual(actions[0][1]['removeFromClient'], 'false')
                 self.assertEqual(actions[0][1]['skipRedownload'], 'true')
@@ -518,9 +530,17 @@ class MusicTest(unittest.TestCase):
     def test_alternate_clients(self):
         import music_clients
         from types import SimpleNamespace
+        from xmlrpc.client import dumps
 
         def fetch(route, **kw):
             return {
+                '': dumps(([['a' * 40, 'name', 0, 100, 100, 0, 2000, 0, 1, 10, 'music',
+                              '/downloads/name', '/downloads', 0, 0]],), methodresponse=True).encode(),
+                '/api/v1/auth/login': dict(token='fixture.token'),
+                '/api/v1/categories': dict(categories=[dict(index=1, name='music',save_path='/downloads')]),
+                '/api/v1/downloads': dict(downloads=[]),
+                '/api/v1/shared': dict(shared=[dict(hash='b'*32, name='name', incomplete=False,
+                                                   directory='/downloads', size_bytes=100)]),
                 '/api/v2/torrents/info': [
                     dict(
                         hash='AB',
@@ -602,7 +622,7 @@ class MusicTest(unittest.TestCase):
                 cfg = dict(kind=kind, category='music', seed_ratio=1, seed_hours=24)
                 result = music_clients.inspect(cfg, self.ctx)
                 self.assertTrue(result[-1]['complete'], kind)
-                if kind in ('soularr', 'slskd', 'utorrent'):
+                if kind in ('soularr', 'slskd', 'utorrent', 'rtorrent', 'amule'):
                     self.assertFalse(result[0]['eligible'])
                 if kind in ('transmission', 'qbittorrent', 'deluge'):
                     self.assertTrue(result[0]['eligible'])

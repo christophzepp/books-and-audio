@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import fcntl
+import os
 import json
 import logging
 import math
@@ -42,8 +44,23 @@ def event_time(action):
         raise ValueError('invalid_event_time') from None
 
 
+@contextmanager
+def owner(root):
+    """One listener per state mount across both supervised and standalone modes."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('tracking_state_in_use') from None
+        yield
+    finally:
+        os.close(fd)
+
+
 class Relay:
-    def __init__(self, config, root, request=requests.request, *, source=None, resolver=None, clock=time.time):
+    def __init__(self, config, root, request=requests.request, *, source=None, resolver=None, clock=time.time,
+                 expected_ledger=None):
         self.config, self.request = config, request
         self.clock = clock
         self.native_source = source
@@ -64,6 +81,7 @@ class Relay:
             raise ValueError('explicit_baseline_required')
         self.root = Path(root); self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock = threading.Lock()
+        self._ledger = expected_ledger
         with self.db() as db:
             db.executescript('CREATE TABLE IF NOT EXISTS state(id TEXT PRIMARY KEY,value TEXT NOT NULL);'
                              'CREATE TABLE IF NOT EXISTS seen(hash TEXT PRIMARY KEY);')
@@ -72,6 +90,8 @@ class Relay:
             if old is not None and old != scope:
                 raise ValueError('relay_scope_changed')
             if old is None:
+                if expected_ledger is not None:
+                    raise ValueError('tracking_state_missing')
                 self.set(db, 'scope', scope); self.set(db, 'ack', baseline)
                 self.set(db, 'pending', None)
             self.set(db, 'delivery_mode', 'native-state' if config.get('native_source') is not None else 'legacy-actions')
@@ -104,7 +124,15 @@ class Relay:
 
     @contextmanager
     def db(self):
-        with closing(sqlite3.connect(self.root / 'relay.sqlite', timeout=30)) as connection:
+        path = self.root / 'relay.sqlite'
+        if self._ledger is not None:
+            current = path.lstat()
+            if (current.st_dev, current.st_ino) != self._ledger or current.st_size == 0:
+                raise ValueError('tracking_state_replaced')
+            target = path.as_uri() + '?mode=rw'
+        else:
+            target = path
+        with closing(sqlite3.connect(target, timeout=30, uri=self._ledger is not None)) as connection:
             with connection:
                 yield connection
 
@@ -362,8 +390,14 @@ def main():
     parser.add_argument('--state', default='/tracking/state')
     parser.add_argument('--listen', default='0.0.0.0'); parser.add_argument('--port', default=8791, type=int)
     args = parser.parse_args()
-    relay = Relay(json.loads(Path(args.config).read_text()), args.state)
-    ThreadingHTTPServer((args.listen, args.port), handler(relay)).serve_forever()
+    root = Path(args.state).absolute()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with owner(root):
+        relay = Relay(json.loads(Path(args.config).read_text()), root)
+        ledger = (root / 'relay.sqlite').lstat()
+        relay._ledger = (ledger.st_dev, ledger.st_ino)
+        with ThreadingHTTPServer((args.listen, args.port), handler(relay)) as server:
+            server.serve_forever()
 
 
 if __name__ == '__main__': main()

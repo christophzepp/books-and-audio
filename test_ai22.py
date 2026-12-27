@@ -181,6 +181,92 @@ class Policy(unittest.TestCase):
         self.assertEqual(ai22.invoke('music.match',TEST,self.ctx)['code'],'busy')
         self.model.assert_not_called()
 
+    def test_interactive_cases_use_only_granted_data_and_the_exact_preview(self):
+        fields=['diagnosis']
+        profile=self.profile(fields=fields)
+        task='podcasts.match'
+        self.task(profile,task,fields=fields)
+        source={'title':'privater Titel','duration':889,'status':'wartet','id':'local-id',
+                'question':'Grund? https://example.net/token',
+                'evidence':[{'service':'PinePods','status':'unbekannt','seconds':4,'path':'/mnt/media'}]}
+        view=self.call('case.preview',task=task,data=source)
+        self.assertEqual(view['data'],dict(status='wartet',question='Grund? [entfernt]',
+                                           evidence=[dict(status='unbekannt',seconds=4)]))
+        self.assertEqual(view['routes'],[dict(provider='test',local=False,role='primary',model='test')])
+        self.assertNotIn('example.org',str(view))
+        self.assertNotIn(KEY,str(view))
+        self.assertEqual(self.call('case.advice',task=task,data=source)['code'],'preview')
+        self.assertEqual(self.call('case.advice',task=task,data={**source,'status':'bereit'},
+                                   preview_id=view['preview_id'])['code'],'stale')
+        self.model.assert_not_called()
+        self.model.return_value=(json.dumps(dict(confidence=.8,candidate_id=None,reason='Prüfen')),200,10)
+        request=dict(task=task,data=source,preview_id=view['preview_id'])
+        first=self.call('case.advice',**request)
+        self.assertTrue(first['ok'])
+        self.assertEqual(first['mode'],'review')
+        self.assertEqual(first['review'],'pending')
+        self.assertEqual(self.model.call_args.args[3],view['system'])
+        self.assertEqual(json.loads(self.model.call_args.args[4]),view['data'])
+        self.assertTrue(self.call('case.advice',**request)['cached'])
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.call()['pending'],1)
+
+    def test_case_preview_routes_include_only_preapproved_tested_models(self):
+        fields=['diagnosis','service']
+        a,b,c,d=[self.profile(name,fields=fields) for name in ('main','never','backup','check')]
+        task='admin.activity'
+        self.task(a,task,fields=fields,fallback=[b,c],second=d,grants=[a,c,d],mode='hint')
+        data=dict(status='aktiv',service='Test',errors=0)
+        view=self.call('case.preview',task=task,data=data)
+        self.assertEqual([r['model'] for r in view['routes']],['main','backup','check'])
+        self.assertEqual([r['role'] for r in view['routes']],['primary','fallback','second'])
+        success=(json.dumps(dict(confidence=.8,candidate_id=None,reason='Prüfen')),200,10)
+        self.model.side_effect=[providers.AIError('timeout'),success,success]
+        result=self.call('case.advice',task=task,data=data,preview_id=view['preview_id'])
+        self.assertTrue(result['ok'])
+        self.assertEqual([c.args[2] for c in self.model.call_args_list],['main','backup','check'])
+        self.assertEqual(self.call()['pending'],0)
+
+    def test_case_rejects_missing_grants_and_changed_route(self):
+        a=self.profile('a',fields=['metadata','diagnosis'])
+        b=self.profile('b',test=False,fields=['diagnosis'])
+        task='admin.review'
+        data=dict(title='test',status='offen')
+        self.task(a,task,fields=['metadata'])
+        with self.assertRaisesRegex(ValueError,'Diagnose'):
+            self.call('case.preview',task=task,data=data)
+        self.task(a,task,fields=['diagnosis'],grants=[])
+        view=self.call('case.preview',task=task,data=data)
+        self.assertFalse(view['routes'])
+        self.assertEqual(self.call('case.advice',task=task,data=data,preview_id=view['preview_id'])['code'],'denied')
+        self.task(a,task,fields=['diagnosis'],fallback=[b],grants=[a,b])
+        view=self.call('case.preview',task=task,data=data)
+        self.assertEqual(len(view['routes']),1)
+        self.model.assert_not_called()
+        self.call('probe',id=b['profile'],model=b['model'])
+        self.model.reset_mock()
+        self.assertEqual(self.call('case.advice',task=task,data=data,preview_id=view['preview_id'])['code'],'stale')
+        self.model.assert_not_called()
+
+    def test_each_context_is_an_independent_task_and_excludes_action_candidates(self):
+        model=self.profile(fields=['diagnosis'])
+        self.assertEqual(len(ai22.CASE_TASKS),11)
+        self.model.return_value=(json.dumps(dict(confidence=.75,candidate_id=None,reason='Prüfen')),100,10)
+        for task in ai22.CASE_TASKS:
+            with self.subTest(task=task):
+                initial=self.call()['tasks'][task]
+                self.assertEqual(initial['grants'],[])
+                self.assertEqual(initial['fields'],['diagnosis'])
+                self.task(model,task,fields=['diagnosis'],mode='hint')
+                with self.assertRaises(ValueError):
+                    self.call('case.preview',task=task,data=TEST)
+                data={'status':'steht aus'}
+                view=self.call('case.preview',task=task,data=data)
+                r=self.call('case.advice',task=task,data=data,preview_id=view['preview_id'])
+                self.assertTrue(r['ok'])
+                self.assertIsNone(r['candidate_id'])
+        self.assertEqual(self.model.call_count,11)
+
 
 class MockServer(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -206,6 +292,55 @@ class MockServer(BaseHTTPRequestHandler):
 
 
 class Providers(unittest.TestCase):
+    def test_interactive_case_via_job_queue_and_loopback_ollama(self):
+        import runtime22
+        from operations22 import Operations
+
+        class CaseServer(MockServer):
+            def do_POST(self):
+                if self.path!='/api/chat':
+                    return super().do_POST()
+                body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                self.server.received.append(body['messages'])
+                answer=dict(reason='Zielbestätigung fehlt.',candidate_id=None,confidence=.8)
+                self.send(dict(message=dict(content=json.dumps(answer)),done=True))
+
+        with tempfile.TemporaryDirectory() as root, patch('socket.getfqdn',return_value='localhost'), \
+                HTTPServer(('127.0.0.1',0),CaseServer) as server:
+            ops=Operations(root,Fernet.generate_key())
+            context=dict(runtime22.context(ops),host=lambda _: {},ai_busy=lambda:False)
+            def dispatch(action,**data):
+                job=ops.submit('ai22',action,data)
+                self.assertTrue(runtime22.execute(ops,'ai22',ai22,context))
+                outcome=ops.poll(job)
+                self.assertEqual(outcome['state'],'done',outcome)
+                return outcome['result']
+            thread=threading.Thread(target=server.serve_forever,args=(.05,),daemon=True)
+            server.received=[]
+            thread.start()
+            try:
+                url='http://127.0.0.1:'+str(server.server_port)
+                fields=['diagnosis','service']
+                pid=dispatch('profile',name='Lokaler Test',provider='Ollama',url=url,fields=fields)['id']
+                self.assertTrue(dispatch('probe',id=pid,model='phi:1')['ok'])
+                profile=dispatch('state')['profiles'][pid]
+                target=dict(profile=pid,revision=profile['revision'],model='phi:1')
+                task='podcasts.delivery'
+                dispatch('task',task=task,selection='own',target=target,grants=[target],fields=fields)
+                source=dict(task=task,data=dict(title='Privat',status='Abruf bestätigt',
+                            service='PinePods → gPodder → Floppy',evidence=[dict(status='Zielstand unbestätigt')]))
+                view=dispatch('case.preview',**source)
+                self.assertEqual(len(server.received),1)  # probe only
+                result=dispatch('case.advice',preview_id=view['preview_id'],**source)
+                self.assertEqual(result['reason'],'Zielbestätigung fehlt.')
+                self.assertEqual(json.loads(server.received[-1][1]['content']),view['data'])
+                self.assertNotIn('Privat',str(server.received))
+                self.assertTrue(dispatch('case.advice',preview_id=view['preview_id'],**source)['cached'])
+                self.assertEqual(len(server.received),2)
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_real_loopback_and_cloud_detection(self):
         with patch('socket.getfqdn',return_value='localhost'), HTTPServer(('127.0.0.1',0),MockServer) as server:
             thread=threading.Thread(target=server.serve_forever,args=(.05,),daemon=True)

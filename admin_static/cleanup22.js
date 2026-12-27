@@ -11,12 +11,14 @@ window.BAcleanup22 = async function(root, call) {
     root.replaceChildren();
     const card=add(root,'section','','panel'), cfg=state.config;
     const tools=add(card,'details');
-    add(tools,'summary','Warteschlangen und Cleanuparr · '+state.issues.length+' Hinweise');
+    add(tools,'summary','Warteschlangen und Bereinigung · '+state.issues.length+' Hinweise');
     hint(tools,state.client+' · '+state.category+' · '+state.count+' Downloads · '+date(state.last));
     if(state.duplicates) hint(tools,state.duplicates+' mehrdeutige Download-IDs ausgenommen.');
-    if(state.issues.length) hint(tools,'Die Einzelprüfung liest den aktuellen Auftrag bei Lidarr. Bei eingerichtetem Cleanuparr wird dort die Download-ID für die Fehlersuche abgefragt. Zurückstellen stoppt nur die lokale Musikverarbeitung.');
+    if(state.issues.length) hint(tools,'Die Einzelprüfung liest den aktuellen Auftrag bei Lidarr. Zurückstellen stoppt nur die lokale Musikverarbeitung.');
     for(const item of state.issues){
-      const text=item.title+' · '+item.flags.join(', ')+' · '+item.strikes+' von '+cfg.strikes+' Prüfungen';
+      const causes=item.flags.map(name=>name+(item.votes?.[name]?' ('+item.votes[name]+')':''));
+      const speed=item.speed==null?'':' · '+item.speed+' KiB/s';
+      const text=item.title+' · '+causes.join(', ')+' · '+item.strikes+' von '+cfg.strikes+' Prüfungen'+speed;
       const row=add(tools,'div','','record');
       add(row,'p',text+(item.category_verified?'':' · Kategorie unbestätigt'),item.strikes>=cfg.strikes?'notice':'help');
       if(item.id && item.strikes>=cfg.strikes) {
@@ -25,8 +27,17 @@ window.BAcleanup22 = async function(root, call) {
           detail.replaceChildren();
           const r=await call('proposal',{id:item.id});
           hint(detail,r.client+' · '+r.category+' · '+r.title+' · '+r.status);
-          if(r.external)hint(detail,'Cleanuparr · '+r.external.count+' Fehlermeldungen'+(r.external.busy?' · Konflikt, erneute Prüfung durch den Import gesperrt':''));
+          if(r.offer)hint(detail,'Bestätigte Herkunft · '+r.offer.artist+' · '+r.offer.album+' · '+r.offer.indexer);
+          if(r.block_review)hint(detail,'Die Herkunft für eine Sperre ist noch nicht ausreichend bestätigt.');
           for(const decision of r.actions) {
+            if(decision==='block'){
+              button(detail,'Nur diese Veröffentlichung in Lidarr sperren',async()=>{
+                if(!confirm('„'+r.title+'“ aus der Lidarr-Warteschlange nehmen und in Lidarr sperren? Die Dateien bleiben im Client. Es wird keine Ersatzsuche gestartet.'))return;
+                await call('handoff',{id:r.id,token:r.token,decision,confirm:true});
+                detail.replaceChildren();hint(detail,'Sperre bestätigt. Im Musikauftrag kannst du sie aufheben oder eine Ersatzsuche starten.');
+              });
+              continue;
+            }
             const label=decision==='hold'?'Lokal zurückstellen':'Erneut zur Musikprüfung vormerken';
             const note=decision==='retry'&&r.auto?' Nach erfolgreicher Prüfung kann die bereits freigegebene Automatik den Import ausführen.':'';
             button(detail,label,async()=>{
@@ -64,57 +75,23 @@ window.BAcleanup22 = async function(root, call) {
     const days=field(form,'Verwaist ab Tagen','orphans_days','number');
     const patterns=field(form,'Dateimuster, durch Komma getrennt','patterns');
     const exceptions=field(form,'Ausnahmen, durch Komma getrennt','exceptions');
-    add(tools,'h4','Optionaler Cleanuparr-Zugang');
-    const provider=add(tools,'div','','schedule-fields');
-    const url=field(provider,'Basis-URL','url');
-    const local=field(provider,'Nur lokales Netz','local','checkbox');
-    const key=field(provider,state.has_key?'Neuer API-Schlüssel (optional)':'API-Schlüssel','key','password');
     const controls=add(tools,'div','','card-actions'), output=add(tools,'div');
     const list=f=>f.value.split(',').map(s=>s.trim()).filter(Boolean);
     const refresh=async(action,data)=>{
       const result=await call(action,data); draw(result); root.querySelector('details').open=true;
     };
-    button(controls,'Speichern',()=>refresh('save',{enabled:enabled.checked,url:url.value.trim(),local:local.checked,
-      key:key.value,strikes:+strikes.value,eta_hours:+eta.value,orphans_days:+days.value,
+    button(controls,'Speichern',()=>refresh('save',{enabled:enabled.checked,strikes:+strikes.value,eta_hours:+eta.value,orphans_days:+days.value,
       patterns:list(patterns),exceptions:list(exceptions)}));
-    button(controls,'Eingang auf Hardlinks und Restdateien prüfen',async()=>{
+    for(const [operation,label] of [['storage','Eingang auf Hardlinks und Restdateien prüfen'],
+          ['storage_live','Mit aktuellen Client- und Lidarr-Aufträgen vergleichen']])button(controls,label,async()=>{
       output.replaceChildren();
-      const d=await call('storage');
+      const d=await call(operation);
+      if(operation==='storage_live')hint(output,d.client_entries+' Clienteinträge · '+d.protected+' berücksichtigte Eingänge');
       hint(output,(d.partial?'Teilprüfung · ':'')+d.count+' Einträge · '+d.links+' mehrfach verlinkt · '+d.unlinked+
         ' einfach verlinkt · '+d.excluded+' ausgenommen · '+gb(d.volume)+' Dateigröße · '+gb(d.free)+' frei');
       hint(output,'Mehrfach verlinkte Dateien zählen je Pfad. Ein einfacher Link allein belegt keine verwaiste Datei. Es wird nichts gelöscht.');
       for(const row of d.findings) hint(output,row.reason+' · '+row.path);
     });
-    if(cfg.url){
-      hint(tools,'Cleanuparr steuert globale Aufträge. Einmalige Testläufe sind nur im bestätigten Dry-Run-Modus zugelassen, damit die Musik-Kategorie keinen zweiten Bereinigungsdienst erhält.');
-      button(controls,'Cleanuparr prüfen',async()=>{
-        output.replaceChildren();
-        const d=await call('inspect');
-        add(output,'h4',d.dry?'Testmodus bestätigt':'Testmodus nicht bestätigt');
-        for(const [name,info] of Object.entries(d.features))
-          hint(output,name+' · '+(info?Object.entries(info).map(([k,v])=>k+' '+v).join(' · ')||'Erreichbar':'Nicht verfügbar'));
-        for(const job of d.jobs){
-          const row=add(output,'div','','issue-row');
-          add(row,'span',[job.name||job.jobType,job.status,job.schedule,job.lastRunStatus,job.nextRunTime].filter(Boolean).join(' · '));
-          const id=state.jobs.find(k=>k===job.jobType||k===job.name);
-          if(id&&d.dry) button(row,'Testlauf prüfen',async()=>{
-            const {token}=await call('preview',{job:id});
-            if(!confirm(id+' einmal im Testmodus ausführen? Die Prüfung betrifft alle in Cleanuparr konfigurierten Kategorien.')) return;
-            await call('trigger',{job:id,token}); hint(row,'An Cleanuparr übergeben. Ergebnis beim nächsten Abruf prüfen.');
-          });
-        }
-        for(const [key,label] of [['events','Ereignisse'],['strikes/recent','Fehlerzähler']]){
-          if(!d[key]?.length) continue;
-          add(output,'h4',label);
-          d[key].forEach(item=>hint(output,Object.values(item).join(' · ')));
-        }
-      });
-    }
-    for(const [job,info] of Object.entries(state.sent)) if(info.state==='unknown'){
-      const box=add(tools,'div','','notice');
-      hint(box,job+' · '+date(info.at)+' · Status unklar. In Cleanuparr prüfen.');
-      button(box,'Prüfung bestätigen',()=>refresh('ack',{job,at:info.at}));
-    }
   };
   draw(await call('status'));
 };

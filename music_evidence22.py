@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 import subprocess
 
-from music_audio import AUDIO, Review, digest, inventory, opened, relative, stamp
+from music_audio import AUDIO, Review, digest, inventory, opened, relative, stamp, tool
 
 
-def metadata(stream):
+def metadata(stream, *, include_ids=False):
     import mutagen
 
     try:
@@ -29,12 +29,20 @@ def metadata(stream):
             if values:
                 tags[target] = str(values[0])[:160]
         tags['duration'] = round(audio.info.length, 2)
+        if include_ids:
+            bitrate = getattr(audio.info,'bitrate',None)
+            if type(bitrate) in (float,int) and 0<bitrate<1e8:
+                tags['bitrate'] = bitrate
+            for name in ('musicbrainz_trackid', 'musicbrainz_releasetrackid', 'musicbrainz_albumid'):
+                values = audio.get(name)
+                if values and len(values) == 1:
+                    tags[name] = str(values[0])[:160]
         return tags
     except (mutagen.MutagenError, OSError, TypeError, IndexError):
         raise Review('Quelltags nicht lesbar') from None
 
 
-def evidence(db, api, ctx, job, index):
+def evidence(db, api, ctx, job, index, *, include_ids=False):
     from music22 import DOWNLOADS, folder_of, require_window
 
     cfg = db.config
@@ -63,7 +71,7 @@ def evidence(db, api, ctx, job, index):
         require_window(ctx)
         with opened(DOWNLOADS, folder / name) as fd:
             with os.fdopen(fd, 'rb', closefd=False) as stream:
-                tags.append(metadata(stream))
+                tags.append(metadata(stream, include_ids=include_ids))
             if stamp(os.fstat(fd)) != entries[name]:
                 raise Review('Datei während der Prüfung verändert')
     # One bounded paginated operation. Never forward a download ID, URL, path, client, or raw data.
@@ -102,7 +110,7 @@ def preview_image(data):
     try:
         r = subprocess.run(
             [
-                'ffmpeg',
+                tool('ffmpeg'),
                 '-nostdin',
                 '-v',
                 'error',

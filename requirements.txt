@@ -2,3 +2,7 @@ requests==2.34.2
 cryptography==50.0.2
 mutagen==1.47.0
 PyYAML==6.0.3
+apprise>=1.9,<2
+psycopg[binary]==3.3.11
+icalendar==6.3.2
+vdirsyncer[google]==0.21.0

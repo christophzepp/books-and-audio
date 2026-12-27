@@ -38,34 +38,30 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(s['count'],0)
         self.assertEqual(s['duplicates'],1)
 
-    def test_no_live_or_unconfirmed_run(self):
-        with patch.object(cleanup22,'_remote') as remote:
-            remote.side_effect=[{'dryRun':False},[dict(name='QueueCleaner',status='Scheduled')]]
-            with self.assertRaises(ValueError):
-                self.call('preview',job='QueueCleaner')
-            with self.assertRaises(ValueError):
-                self.call('trigger',job='QueueCleaner',token='invalid')
-            self.assertEqual(remote.call_count,2)
+    def test_legacy_triggers_disabled_without_requests(self):
+        with patch('ai22_providers._request') as remote:
+            for name in ('preview','trigger','inspect','ack'):
+                with self.assertRaises(ValueError):
+                    self.call(name,job='QueueCleaner',token='invalid')
+            remote.assert_not_called()
 
-    def test_one_trigger_recheck_and_collision(self):
-        job=dict(name='QueueCleaner',status='Scheduled')
-        with patch.object(cleanup22,'_remote') as remote:
-            remote.side_effect=[{'dryRun':True},[job],{'dryRun':True},[job],{'message':'OK'}]
-            ticket=self.call('preview',job='QueueCleaner')
-            self.assertTrue(self.call('trigger',job='QueueCleaner',**ticket)['accepted'])
-            self.assertEqual(remote.call_args.args[2],'jobs/QueueCleaner/trigger')
-            with self.assertRaises(ValueError):
-                self.call('trigger',job='QueueCleaner',**ticket)
-            self.assertEqual(remote.call_count,5)
-
-    def test_guard_key_and_feature_projection(self):
-        state=self.call('status')
+    def test_existing_data_preserved_and_inactive(self):
+        with music22.database(self.ctx) as db:
+            db.put('cleanup.config', dict(cleanup22.DEFAULT,secret='sealed',url='https://old.invalid'))
+        with patch('ai22_providers._request') as remote:
+            state=self.call('save',**self.config)
+            remote.assert_not_called()
+        self.assertNotIn('old.invalid',str(state))
+        self.assertNotIn('sealed',str(state))
         self.assertNotIn('secret',str(state))
-        cfg={**self.config,'url':'https://other.invalid','key':''}
-        with self.assertRaises(ValueError):
-            self.call('save',**cfg)
-        self.assertEqual(cleanup22._summary({'apiKey':'secret','enabled':True,'categories':['private']}),
-                         {'enabled':True,'categories':1})
+        with music22.database(self.ctx) as db:
+            self.assertEqual(db.get('cleanup.config')['secret'],'sealed')
+            self.assertEqual(db.get('cleanup.config')['url'],'https://old.invalid')
+
+    def test_local_settings_guard(self):
+        for key,v in [('strikes',0),('eta_hours',0),('orphans_days',366),('patterns','bad')]:
+            with self.assertRaises(ValueError):
+                self.call('save',**dict(self.config,**{key:v}))
 
     def test_storage_no_symlinks_inactive_disks_and_links(self):
         path=self.root/'downloads'
@@ -104,9 +100,7 @@ class Cleanup(unittest.TestCase):
         stub=patch.object(music22,'Lidarr',return_value=api)
         stub.start()
         self.addCleanup(stub.stop)
-        self.external=dict(totalCount=1,items=[dict(downloadId=row['downloadId'],title=row['title'],
-            totalStrikes=3,isMarkedForRemoval=False,isReturning=False,isRemoved=False,apiKey='private-test')])
-        remote=patch.object(cleanup22,'_remote',return_value=self.external)
+        remote=patch('ai22_providers._request')
         self.remote=remote.start()
         self.addCleanup(remote.stop)
         self.assertEqual(self.call('status')['issues'][0]['id'],key)
@@ -117,7 +111,7 @@ class Cleanup(unittest.TestCase):
         preview=self.call('proposal',id=key)
         self.assertIn('retry',preview['actions'])
         self.assertNotIn('private-test',str(preview))
-        self.assertEqual(preview['external'],dict(count=3,busy=False))
+        self.assertNotIn('external',preview)
         action=dict(id=key,token=preview['token'],decision='retry')
         self.assertEqual(self.call('handoff',**action)['status'],'new')
         with self.assertRaises(ValueError):
@@ -129,9 +123,7 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(api.active_sab.call_count,2)
         self.assertEqual(api.check_idle.call_count,2)
         api.call.assert_not_called()
-        self.assertEqual(self.remote.call_count,2)
-        for hit in self.remote.call_args_list:
-            self.assertEqual(hit.args[2:],('strikes?page=1&pageSize=10&search='+row['downloadId'],))
+        self.remote.assert_not_called()
 
     def test_scoped_duplicate_translation_conflict_and_ownership_changes(self):
         key,api,row=self.seed_job()
@@ -142,14 +134,6 @@ class Cleanup(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.call('handoff',**action)
         api.queue.return_value=[row]
-        self.external['items'][0]['isMarkedForRemoval']=True
-        with self.assertRaises(ValueError):
-            self.call('handoff',**action)
-        self.external['items'][0]['isMarkedForRemoval']=False
-        self.external['items'][0]['title']='Different'
-        with self.assertRaises(ValueError):
-            self.call('handoff',**action)
-        self.external['items'][0]['title']=row['title']
         self.ctx['media_allowed']=lambda:False
         with self.assertRaises(ValueError):
             self.call('handoff',**action)
@@ -161,9 +145,8 @@ class Cleanup(unittest.TestCase):
             self.call('handoff',**action)
         self.assertEqual(self.call('status')['issues'],[])
 
-    def test_scoped_hold_pattern_and_busy_status_never_requeue(self):
+    def test_scoped_hold_pattern_never_requeue(self):
         key,api,row=self.seed_job(title='unexpected.exe')
-        self.external['items'][0]['isMarkedForRemoval']=True
         preview=self.call('proposal',id=key)
         self.assertEqual(preview['actions'],['hold'])
         action=dict(id=key,token=preview['token'])
@@ -180,3 +163,69 @@ class Cleanup(unittest.TestCase):
             self.call('proposal',id=key)
         self.remote.assert_not_called()
         api.call.assert_not_called()
+
+    def block_fixture(self):
+        key,api,row=self.seed_job(indexer='Indexer')
+        with music22.database(self.ctx) as db:
+            db.put('auto',True)
+            db.put('tested',music22.digest(db.config))
+        api.get.side_effect=lambda route: {
+            'system/status':dict(appName='Lidarr',version='3.0'),
+            'artist/23':dict(id=23,artistName='Artist',monitored=True,foreignArtistId='artist',tags=[]),
+            'importlistexclusion':[]}[route]
+        api.album.return_value=(dict(id=42,artistId=23,title='Album',monitored=True,foreignAlbumId='group'),
+                                dict(id=14,foreignReleaseId='release'),[dict(hasFile=False)],[])
+        self.blocks=[]
+        self.origin=dict(id=7,eventType='grabbed',artistId=23,albumId=42,data={'indexer':'Indexer'},
+                         downloadId=row['downloadId'],sourceTitle=row['title'])
+        api.pages.side_effect=lambda name,**kw: [self.origin] if name=='history' else self.blocks
+        def block(_,route,params):
+            self.assertEqual(route,'queue/4')
+            self.assertEqual(params['removeFromClient'],'false')
+            self.assertEqual(params['skipRedownload'],'true')
+            self.blocks.append(dict(id=2,indexer='Indexer',sourceTitle='Album',artistId=23,albumIds=[42]))
+        stub=patch('music_defects.delete',side_effect=block)
+        self.block=stub.start()
+        self.addCleanup(stub.stop)
+        return key,api
+
+    def test_scoped_block_requires_confirmation_and_fresh_history(self):
+        key,api=self.block_fixture()
+        preview=self.call('proposal',id=key)
+        self.assertIn('block',preview['actions'])
+        args=dict(id=key,token=preview['token'],decision='block')
+        with self.assertRaises(ValueError):
+            self.call('handoff',**args)
+        saved=self.call('proposal',id=key)
+        self.origin['id']=8
+        with self.assertRaises(ValueError):
+            self.call('handoff',id=key,token=saved['token'],decision='block',confirm=True)
+        self.block.assert_not_called()
+        self.origin['albumId']=99
+        self.assertNotIn('block',self.call('proposal',id=key)['actions'])
+
+    def test_manual_block_no_client_removal_and_no_command_replay_on_timeout(self):
+        import music_defects
+        key,api=self.block_fixture()
+        token=self.call('proposal',id=key)['token']
+        self.assertEqual(self.call('handoff',id=key,token=token,decision='block',confirm=True)['status'],'quarantine')
+        self.assertEqual(self.block.call_count,1)
+        api.call.assert_not_called()
+        with music22.database(self.ctx) as db:
+            job=db.job(key)
+            self.assertEqual(job['block_id'],2)
+            with self.assertRaises(ValueError):
+                music_defects.replacement(db,self.ctx,job,4000,api=api)
+            api.call.assert_not_called()
+            api.queue.return_value=[]
+            self.blocks[0]['id']=3
+            with self.assertRaises(ValueError):
+                music_defects.replacement(db,self.ctx,job,4000,api=api)
+            self.blocks[0]['id']=2
+            api.call.side_effect=TimeoutError()
+            with self.assertRaises(ValueError):
+                music_defects.replacement(db,self.ctx,job,4000,api=api)
+            self.assertEqual(db.job(key)['replacement']['state'],'unknown')
+            with self.assertRaises(ValueError):
+                music_defects.replacement(db,self.ctx,db.job(key),90000,api=api)
+            self.assertEqual(api.call.call_count,1)

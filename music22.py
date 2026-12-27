@@ -32,7 +32,9 @@ from music_lidarr import Lidarr, command, compare_audio, origin, positive
 
 DOWNLOADS = Path('/music-downloads')
 LIBRARY = Path('/music-library')
-STAGE = Path('/music-stage')
+STAGE = Path(os.environ.get('BA_MUSIC_STAGE', '/music-stage'))
+if not STAGE.is_absolute() or STAGE == Path('/') or '..' in STAGE.parts:
+    raise ValueError('Absoluten Pfad für das Musik-Arbeitsverzeichnis angeben.')
 DEFAULT = dict(
     enabled=False,
     url='',
@@ -118,7 +120,7 @@ class Store:
         stamp = int(time.time())
         changed = (job.get('status'), job.get('reason')) != (status, reason)
         job.update(status=status, reason=reason, updated=stamp)
-        with self.db:
+        with (contextlib.nullcontext() if self.db.in_transaction else self.db):
             self.db.execute(
                 'INSERT OR REPLACE INTO jobs VALUES (?,?,?,?)', (job['id'], status, stamp, json.dumps(job))
             )
@@ -193,7 +195,7 @@ def configure(db, payload, ctx):
             not source
             or cfg['client'] != cfg['source']
             or source['category'] != cfg['category']
-            or source['kind'] in ('soularr', 'slskd')
+            or source['kind'] in ('soularr', 'slskd', 'rtorrent', 'amule')
         ):
             raise Review('Ein eindeutiges Clientprofil mit identischem Namen und Kategorie auswählen')
         cfg['source_profile'] = source
@@ -204,6 +206,9 @@ def configure(db, payload, ctx):
     if cfg != old:
         if db.pending() and (cfg | {'enabled': True}) != (old | {'enabled': True}):
             raise Review('Übermittelte Aufträge zuerst abgleichen')
+        from imports23 import profile_change
+
+        profile_change(db, old, cfg)
         db.put('auto', False)
         db.put('tested', None)
         db.put('last', 0)
@@ -293,6 +298,7 @@ def poll(db, api, now):
             job['progress'] = now
             job['attempts'] = 0
         job.update(row=row, config=digest(cfg))
+        job.pop('arr25_mapping', None)
         job.pop('plan', None)
         job.pop('input_snapshot', None)
         job.pop('input_files', None)
@@ -310,12 +316,20 @@ def poll(db, api, now):
     import cleanup22
 
     cleanup22.observe(db, getattr(api, 'ctx', {}), rows, now)
+    from imports23 import census
+
+    census(db, rows, now)
     db.put('version', status['version'])
     db.put('total', len(keys))
     db.put('last', now)
 
 
 def folder_of(row, cfg):
+    from imports24 import guard
+
+    excluded=guard(cfg,row['outputPath'])
+    if excluded:
+        raise Review(excluded)
     folder = relative(row['outputPath'], cfg['inbox'])
     for a, b in ((row['outputPath'], cfg['stage']), (cfg['stage'], row['outputPath'])):
         if PurePosixPath(a).is_relative_to(b):
@@ -345,6 +359,7 @@ def refresh(api, cfg, row):
 
 def prepare(db, job, folder, entries, ctx):
     import music_sources22
+    import discovery25_beets
     from music_recovery import begin_work, remember
 
     cfg = db.config
@@ -382,7 +397,8 @@ def prepare(db, job, folder, entries, ctx):
         item = actions[name]
         compare_audio(item, proof, cfg)
         edits = edit_copy(
-            path, item, cfg, proof, DOWNLOADS, folder, entries, external=external.get(str(item['track']))
+            path, item, cfg, proof, DOWNLOADS, folder, entries, external=external.get(str(item['track'])),
+            writer=discovery25_beets.select(db, job['plan'].get('mbid'), raw),
         )
         remember(job, path, sha256_file(path))
         db.save(job, 'preparing', job['reason'])
@@ -459,6 +475,8 @@ def process(db, api, ctx, job):
     trial = job.get('status') == 'trial'
     job['plan'] = plan
     if plan['issues']:
+        if plan.get('triage') == 'env':
+            ctx['notify']('music-environment-' + job['id'], 'Lidarr meldet ein Speicher- oder Zugriffsproblem beim Import.', 'critical')
         return db.save(job, 'review', plan['issues'][0])
     if not plan['actions']:
         return db.save(
@@ -497,6 +515,8 @@ def process(db, api, ctx, job):
 
 
 def reconcile(db, api, ctx, job, now):
+    from imports24 import options, rescan_after_import
+    settings = options(db)
     if not job.get('command'):
         job['command'] = api.recover(job['body'])
         if not job['command']:
@@ -504,13 +524,29 @@ def reconcile(db, api, ctx, job, now):
     if api.verify(job):
         job['expires'] = now + db.config['retention_days'] * 86400
         db.save(job, 'verified', 'Trackdateien und Importhistorie bestätigt')
+        from imports24_journal import mark_applied
+        mark_applied(db,job['id'])
+        from imports23 import takeout_verified
+
+        takeout_verified(db, job, now)
+        from imports23_shares import mark_verified
+
+        mark_verified(db, job, now)
+        if job.get('rescan23'):
+            from imports23_mapper import reimport_verified
+
+            reimport_verified(db, job, now)
+        elif settings['rescan_artist']:
+            rescan_after_import(db, api, ctx, job)
         if job.get('trial') and job['config'] == digest(db.config):
             db.put('tested', job['config'])
             db.put('auto', True)
             for (key,) in db.db.execute("SELECT id FROM jobs WHERE status='ready'").fetchall():
                 db.save(db.job(key), 'new', 'Testimport bestätigt, erneute Prüfung vor Übermittlung')
         ctx['notify']('music-' + job['id'], 'Musikimport bestätigt · ' + job['row']['title'])
-    elif now - job['sent_at'] > 1800:
+    elif settings['immediate_review'] or (
+        settings['receipt_timeout'] and now - job['sent_at'] > settings['receipt_timeout']
+    ):
         db.save(job, 'uncertain', 'Zielbeleg unvollständig, weitere Importe gestoppt')
     else:
         db.save(job, 'sent', 'Auftragsende, Historie oder neue Trackdatei noch ausstehend')
@@ -549,6 +585,9 @@ def tick(ctx):
         cfg = db.config
         if not cfg['enabled']:
             return
+        if db.get('manualVerifyDue25'):
+            from discovery23_manual import verify_due
+            verify_due(db,ctx,now)
         api = Lidarr(cfg, ctx)
         if now - db.get('last', 0) >= cfg['interval']:
             try:
@@ -561,10 +600,15 @@ def tick(ctx):
                 return
         if not ctx['media_allowed']():
             return
+        from helpers23 import recheck_due
+
+        if recheck_due(db, now):
+            return
         for job in db.jobs(
             "status IN ('sent','sending','uncertain','preparing','trial','approved','retry','new')",
             order="CASE WHEN status IN ('sent','sending','uncertain') THEN 0 WHEN status IN ('trial','approved') THEN 1 ELSE 2 END,updated",
         ):
+            previous_status=job['status']
             try:
                 if job['status'] in PENDING:
                     reconcile(db, api, ctx, job, now)
@@ -578,7 +622,14 @@ def tick(ctx):
                 else:
                     if job['status'] == 'retry':
                         job['status'] = 'new'
-                    process(db, api, ctx, job)
+                    elif job['status'] == 'new':
+                        from imports24 import preferred_download
+                        job = preferred_download(db, job)
+                    if job.get('arr25_mapping'):
+                        from arr25_import import transfer
+                        transfer(db, ctx, job)
+                    else:
+                        process(db, api, ctx, job)
             except Exception as exc:
                 failure(db, job, exc, now)
                 if job['status'] == 'quarantine' and job.get('defect'):
@@ -595,6 +646,11 @@ def tick(ctx):
                         db.save(job, 'quarantine', reason)
                 if job['status'] in ('quarantine', 'uncertain'):
                     ctx['notify']('music-check-' + job['id'], job['reason'], 'critical')
+            if previous_status!=job['status']:
+                from imports25_results import emit,STATES
+                if job['status'] in STATES:
+                    emit(db,ctx,kind='Musikimport',outcome=STATES[job['status']],job=job['id'],title=job['row'].get('title'),
+                         notify=job['status']!='verified',at=now,error=job['status'] in ('quarantine','uncertain'))
             break
         else:
             import music_batch
@@ -607,6 +663,13 @@ def tick(ctx):
             music_batch.tick(db, api, ctx, now)
             if db.get('gapWatches'):
                 scheduled_gaps(db, api, ctx, now)
+            import imports23
+
+            imports23.tick(db, api, ctx, now)
+            import care24
+            care24.tick(db, ctx, now)
+            import discard24
+            discard24.tick(db, ctx, now)
 
 
 def overview(db, payload):
@@ -643,6 +706,13 @@ def overview(db, payload):
         tested=db.get('tested') == digest(cfg),
         auto=db.get('auto', False),
         pending=db.pending(),
+        workflow=dict(
+            staged=db.db.execute("SELECT COUNT(*) FROM meta WHERE k LIKE 'audio-entry:%' AND json_extract(v,'$.status')='inspected'").fetchone()[0],
+            sources=sum(bool(e.get('enabled')) for e in db.get('inputs', {}).values()),
+            batch=len(db.get('batch', [])),
+            retry=db.get('review23:'+digest(cfg),{}).get('auto',False),
+            guards=db.get('cleanup.config',{}).get('enabled',False),
+        ),
         jobs=jobs,
         page=page,
         counts=dict(db.db.execute('SELECT status,COUNT(*) FROM jobs GROUP BY status')),
@@ -654,11 +724,11 @@ def overview(db, payload):
 
 
 def ask(db, api, ctx, job, task, payload):
-    if task not in ('music.match', 'music.metadata', 'music.cleanup', 'music.gaps'):
+    if task not in ('music.match', 'music.second', 'music.metadata', 'music.cleanup', 'music.gaps'):
         raise Review('Unbekannte Aufgabe')
     plan = job.get('plan', {})
     additional = {'tracks': plan.get('missing', [])[:20]}
-    if task in ('music.match', 'music.metadata') and job.get('input_snapshot'):
+    if task in ('music.match', 'music.second', 'music.metadata') and job.get('input_snapshot'):
         from music_evidence22 import evidence
 
         additional = evidence(db, api, ctx, job, payload.get('source_index'))
@@ -678,9 +748,44 @@ def ask(db, api, ctx, job, task, payload):
     )
 
 
+def approve_import(db, job, action, payload):
+    cfg = db.config
+    if (
+        job['status'] != 'ready'
+        or job.get('config') != digest(cfg)
+        or not cfg['enabled']
+        or not cfg['sole_owner']
+        or not cfg['gate_confirmed']
+        or db.pending()
+        or not (cfg.get('source') or cfg.get('sab_secret') and cfg['sab_url'])
+        or not payload.get('revision')
+        or payload.get('revision') != job['plan']['revision']
+    ):
+        raise Review('Aktuelle Vorschau, bestätigter Prüfweg und Zugang zu SABnzbd erforderlich')
+    if action == 'trial':
+        if db.get('tested') == digest(cfg) or next(db.jobs("status='trial'", limit=1), None):
+            raise Review('Ein Test ist bereits vorgemerkt oder abgeschlossen')
+        db.save(job, 'trial', 'Testimport mit anschließender Automatik vorgemerkt')
+    else:
+        if db.get('tested') != digest(cfg):
+            raise Review('Testimport fehlt')
+        db.save(job, 'approved', 'Einzelfreigabe vorgemerkt')
+
+
 def _handle(action, payload, ctx):
     if not isinstance(payload, dict):
         raise Review('Ungültige Musik-Anfrage')
+    if action=='notification25.direct':
+        import direct25
+        with database(ctx) as db:
+            return direct25.execute(db,ctx,payload)
+    if action=='notification25':
+        import decision25
+        with database(ctx) as db:
+            return decision25.handle(db,ctx,payload)
+    if action.startswith('helpers.'):
+        import helpers23
+        return helpers23.handle(action[8:], payload, ctx)
     if action.startswith('cleanup_'):
         import cleanup22
 
@@ -693,6 +798,10 @@ def _handle(action, payload, ctx):
     with database(ctx, not readonly) as db:
         cfg = db.config
         api = Lidarr(cfg, ctx)
+        if action.startswith('imports.'):
+            import imports23
+
+            return imports23.handle(db, api, ctx, action[8:], payload)
         if action.startswith('batch_'):
             import music_batch
 
@@ -728,6 +837,10 @@ def _handle(action, payload, ctx):
             event = str(payload.get('eventType', '')).lower()
             if event == 'test':
                 return {'ok': True}
+            if event in ('importfailure','importfailed'):
+                from imports24 import webhook
+
+                return webhook(db, payload, int(time.time()))
             if event not in ('importfailure', 'downloadfailure', 'downloadfailed', 'importfailed'):
                 raise Review('Unbekanntes Lidarr-Ereignis')
             db.put('last', 0)
@@ -803,26 +916,7 @@ def _handle(action, payload, ctx):
         if action == 'ai':
             return ask(db, api, ctx, job, payload.get('task'), payload)
         if action in ('trial', 'approve'):
-            if (
-                job['status'] != 'ready'
-                or job.get('config') != digest(cfg)
-                or not cfg['enabled']
-                or not cfg['sole_owner']
-                or not cfg['gate_confirmed']
-                or db.pending()
-                or not (cfg.get('source') or cfg.get('sab_secret') and cfg['sab_url'])
-                or not payload.get('revision')
-                or payload.get('revision') != job['plan']['revision']
-            ):
-                raise Review('Aktuelle Vorschau, bestätigter Prüfweg und Zugang zu SABnzbd erforderlich')
-            if action == 'trial':
-                if db.get('tested') == digest(cfg) or next(db.jobs("status='trial'", limit=1), None):
-                    raise Review('Ein Test ist bereits vorgemerkt oder abgeschlossen')
-                db.save(job, 'trial', 'Testimport mit anschließender Automatik vorgemerkt')
-            else:
-                if db.get('tested') != digest(cfg):
-                    raise Review('Testimport fehlt')
-                db.save(job, 'approved', 'Einzelfreigabe vorgemerkt')
+            approve_import(db,job,action,payload)
         elif action == 'stop' and job['status'] not in (*PENDING, *FINAL):
             db.save(job, 'stopped', 'Angehalten, Quelldaten bleiben erhalten')
         elif action == 'rollback':

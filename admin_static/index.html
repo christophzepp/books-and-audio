@@ -1,7 +1,9 @@
 <!doctype html>
 <html lang="de">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Books &amp; Audio</title><link rel="stylesheet" href="/style.css"><script src="/ai22.js" defer></script><script src="/cleanup22.js" defer></script><script src="/music_discovery.js" defer></script><script src="/music22.js" defer></script><script src="/series22.js" defer></script><script src="/maintenance22.js" defer></script><script src="/modules22.js" defer></script><script src="/app.js" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Books &amp; Audio</title><link rel="stylesheet" href="/style.css"><script src="/arr23.js" defer></script><script src="/imports25.js" defer></script><script src="/imports23.js" defer></script><script src="/discovery23.js" defer></script><script src="/care23.js" defer></script><script src="/helpers23.js" defer></script><script src="/ai22.js" defer></script><script src="/cleanup22.js" defer></script><script src="/music_discovery.js" defer></script><script src="/music22.js" defer></script><script src="/series22.js" defer></script><script src="/maintenance22.js" defer></script><script src="/media_context22.js" defer></script><script src="/admin_context22.js" defer></script><script src="/context22.js" defer></script><script src="/modules22.js" defer></script><script src="/dav26.js" defer></script><script src="/livetv26.js" defer></script><script src="/services26.js" defer></script><script src="/app.js" defer></script></head>
 <body>
+<script src="/account25.js" defer></script>
+<script src="/account24.js" defer></script>
 <section id="auth-screen" class="auth-screen">
   <div class="auth-card"><div class="brand-mark" aria-hidden="true">↔</div><p class="eyebrow">Books &amp; Audio</p><h1 id="auth-title">Sync-Verwaltung</h1><p id="auth-description" class="muted">Deine Bücher, Hörbücher und Podcasts.</p>
   <form id="auth-form">
@@ -9,15 +11,21 @@
     <label>Benutzername<input id="auth-username" autocomplete="username" required maxlength="80"></label>
     <label>Passwort<input id="auth-password" type="password" autocomplete="current-password" required maxlength="1024"></label>
     <label id="confirmation-row" hidden>Passwort wiederholen<input id="auth-confirmation" type="password" autocomplete="new-password" maxlength="1024"></label>
+    <label id="code-row24" hidden>Authenticator- oder Wiederherstellungscode (falls eingerichtet)<input id="auth-code24" autocomplete="one-time-code" maxlength="20"></label>
     <p id="auth-error" class="form-error" role="alert"></p><button id="auth-submit" class="primary full" type="submit">Anmelden</button>
-  </form><p class="auth-foot">Privater Zugang zu deinem Server</p></div>
+  </form><div id="providers25"></div><noscript><a href="/media">Medienprofile ohne JavaScript</a></noscript><p class="auth-foot">Privater Zugang zu deinem Server</p></div>
 </section>
 <div id="app-screen" class="app-shell" hidden>
   <aside class="sidebar"><a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">↔</span><span>Books &amp; Audio<span class="brand-sub">Sync-Verwaltung</span></span></a>
-  <nav aria-label="Hauptnavigation"><button class="nav-item active" data-page="overview"><span aria-hidden="true">◫</span>Übersicht</button><button class="nav-item" data-page="books"><span aria-hidden="true">▤</span>Bücher</button><button class="nav-item" data-page="audiobooks"><span aria-hidden="true">♫</span>Hörbücher</button><button class="nav-item" data-page="series22"><span aria-hidden="true">▥</span>Hörspiele</button><button class="nav-item" data-page="music22"><span aria-hidden="true">♪</span>Musik</button><button class="nav-item" data-page="podcasts"><span aria-hidden="true">◉</span>Podcasts</button><button class="nav-item" data-page="deliveries"><span aria-hidden="true">⇥</span>Floppy-Zustellungen</button><button class="nav-item" data-page="connections"><span aria-hidden="true">⇄</span>Verbindungen</button><button class="nav-item" data-page="folders"><span aria-hidden="true">▣</span>Medienordner</button><button class="nav-item" data-page="reviews"><span aria-hidden="true">✓</span>Freigaben<span id="review-count" class="nav-count" hidden></span></button><button class="nav-item" data-page="schedule"><span aria-hidden="true">◷</span>Zeitpläne</button><button class="nav-item" data-page="maintenance22"><span aria-hidden="true">◴</span>Wartung</button><button class="nav-item" data-page="ai22"><span aria-hidden="true">✧</span>KI</button><button class="nav-item" data-page="activity"><span aria-hidden="true">▥</span>Medienzugriffe</button><button class="nav-item" data-page="events"><span aria-hidden="true">≡</span>Protokoll</button></nav>
-  <div class="sidebar-bottom"><span class="privacy-dot"></span> Nur in deinem privaten Netz<button id="logout-button" class="quiet">Abmelden</button></div></aside>
-  <main class="main"><header class="page-header"><div><p class="eyebrow">BIBLIOTHEKEN VERBINDEN</p><h1 id="page-title">Alles im Blick</h1><p id="page-description" class="muted">Hörpositionen und Lesestände, zuverlässig verbunden.</p></div><button id="refresh-button" class="secondary">Aktualisieren</button></header>
+  <nav aria-label="Hauptnavigation"><button class="nav-item active" data-page="overview"><span aria-hidden="true">◫</span>Übersicht</button><button class="nav-item" data-page="books"><span aria-hidden="true">▤</span>Bücher</button><button class="nav-item" data-page="audiobooks"><span aria-hidden="true">♫</span>Hörbücher</button><button class="nav-item" data-page="series22"><span aria-hidden="true">▥</span>Hörspiele</button><button class="nav-item" data-page="music22"><span aria-hidden="true">♪</span>Musik</button><button class="nav-item" data-page="podcasts"><span aria-hidden="true">◉</span>Podcasts</button><button class="nav-item" data-page="deliveries"><span aria-hidden="true">⇥</span>Floppy-Zustellungen</button><button class="nav-item" data-page="cardcal26"><span aria-hidden="true">▦</span>CardAndCalSyncer</button><button class="nav-item" data-page="livetv26"><span aria-hidden="true">▻</span>LiveTV-HD</button><button class="nav-item" data-page="connections"><span aria-hidden="true">⇄</span>Verbindungen</button><button class="nav-item" data-page="folders"><span aria-hidden="true">▣</span>Medienordner</button><button class="nav-item" data-page="reviews"><span aria-hidden="true">✓</span>Freigaben<span id="review-count" class="nav-count" hidden></span></button><button class="nav-item" data-page="schedule"><span aria-hidden="true">◷</span>Zeitpläne</button><button class="nav-item" data-page="maintenance22"><span aria-hidden="true">◴</span>Wartung</button><button class="nav-item" data-page="ai22"><span aria-hidden="true">✧</span>KI</button><button class="nav-item" data-page="activity"><span aria-hidden="true">▥</span>Medienzugriffe</button><button class="nav-item" data-page="events"><span aria-hidden="true">≡</span>Protokoll</button></nav>
+  <div class="sidebar-bottom"><button class="quiet" type="button" id="account24">Mein Konto</button><details><summary>Darstellung</summary>
+    <label>Farbschema<select id="theme24"><option value="light">Hell</option><option value="dark">Dunkel</option><option value="auto">System</option></select></label>
+    <label>Akzentfarbe<input type="color" id="accent24" value="#3658c8"></label>
+    <button id="theme-reset24" type="button" class="quiet">Standardfarben</button>
+  </details><span class="privacy-dot"></span> Nur in deinem privaten Netz<button id="logout-button" class="quiet">Abmelden</button></div></aside>
+  <main class="main"><header class="page-header"><div><p class="eyebrow">BIBLIOTHEKEN VERBINDEN</p><h1 id="page-title">Alles im Blick</h1><p id="page-description" class="muted">Hörpositionen und Lesestände, zuverlässig verbunden.</p></div><div class="page-actions"><button type="button" class="secondary" id="case-button" hidden>KI-Analyse</button><button id="refresh-button" class="secondary">Aktualisieren</button></div></header>
   <div id="global-message" class="notice" role="status" hidden></div>
+  <dialog id="account-dialog24"></dialog>
   <section class="page ba22" id="page-series22" hidden></section>
   <section class="page ba22" id="page-music22" hidden></section>
   <section class="page ba22" id="page-maintenance22" hidden></section>
@@ -166,7 +174,15 @@
       <p id="schedule-message" class="notice" role="status" hidden></p>
     </form>
   </section>
+  <section id="page-cardcal26" class="page" hidden>
+    <div id="cardcal26"></div>
+    <div class="ba22" id="dav26"></div>
+  </section>
+  <section id="page-livetv26" class="page" hidden>
+    <div class="ba22" id="livetv26"></div>
+  </section>
   <section id="page-deliveries" class="page" hidden><div class="ba22" id="extra-deliveries" hidden></div>
+    <div id="tracking26"></div>
     <div class="card">
       <label class="checkbox-label"><input id="open-delivery-alerts" type="checkbox" disabled><span>Offene Zustellungen nach zwei Floppy-Abrufen über ntfy melden</span></label>
       <p id="open-delivery-option" class="help"></p>

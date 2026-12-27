@@ -1,0 +1,65 @@
+# Project-local launcher. Neither service can access Docker or host media.
+x-local: &local
+  image: books-and-audio-portable:local
+  pull_policy: never
+  user: "1000:1000"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp:mode=1777]
+services:
+  init:
+    <<: *local
+    network_mode: none
+    restart: "no"
+    command: [python, dockge_init.py]
+    volumes:
+      - config:/installation
+      - web_key:/keys
+      - state:/state
+      - control:/state/control
+  books-audio:
+    <<: *local
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    mem_limit: 1024m
+    pids_limit: 192
+    stop_grace_period: 60s
+    environment:
+      ADMIN_ALLOWED_HOSTS: localhost,127.0.0.1
+      ADMIN_KEY_FILE: /keys/secret.key
+      BA22_ROOT: /state/automation22
+      BOOK_PROGRESS_ADMIN_CONTROL: "1"
+      SERIES_STATE: /state/series-status
+      SERIES_SETTINGS: /state/series-control/settings.json
+      SERIES_DRAMA_MOUNT: /series-write
+      SERIES_INTAKE_ROOT: /series-intake
+    ports:
+      - "127.0.0.1:${BA_PORTABLE_PORT:-8790}:8790"
+    command: [python, runtime22.py]
+    volumes:
+      - config:/installation:ro
+      - web_key:/keys:ro
+      - web:/admin-state
+      - state:/state
+      - control:/state/control
+      - music:/music-stage
+    healthcheck:
+      test: [CMD, python, runtime22.py, --health]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+volumes:
+  config:
+  web_key:
+  web:
+  state:
+  control:
+  music:

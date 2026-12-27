@@ -292,6 +292,9 @@ class ContainerTests(unittest.TestCase):
             actual = containers(); actual[index]['Mounts'][0]['Source'] = '/wrong'
             with self.assertRaises(watcher.DeploymentError):
                 watcher.validate_containers(actual, config())
+            actual = containers(); actual[index]['Mounts'] *= 2
+            with self.assertRaises(watcher.DeploymentError):
+                watcher.validate_containers(actual, config())
 
     def test_native_environment_must_not_supply_annotation_credentials(self):
         for env in ([], ['BOOKORBIT_KOSYNC_USER=', 'BOOKORBIT_KOSYNC_KEY='],
@@ -314,9 +317,6 @@ class ContainerTests(unittest.TestCase):
                 watcher.validate_containers(actual, native_config())
         with self.assertRaises(watcher.DeploymentError):
             watcher.validate_containers(containers(), native_config())
-            actual = containers(); actual[index]['Mounts'] *= 2
-            with self.assertRaises(watcher.DeploymentError):
-                watcher.validate_containers(actual, config())
         for env in ([], ['APP_VERSION=3.6.0'], ['APP_VERSION=3.5.0'] * 2, None, [1]):
             actual = containers(); actual[1]['Config']['Env'] = env
             with self.subTest(env=env), self.assertRaises(watcher.DeploymentError):

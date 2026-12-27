@@ -4,6 +4,7 @@ Only AdminStore submits commands. This service never opens the synchronization
 SQLite database, edits connection credentials itself, or calls media services.
 """
 import argparse
+import admin_account24
 import base64
 import collections
 import hashlib
@@ -16,6 +17,7 @@ from pathlib import Path
 import re
 import secrets
 import signal
+import socketserver
 import stat
 import threading
 import time
@@ -28,7 +30,7 @@ COOKIE = "sync_admin"
 CSRF_COOKIE = "sync_admin_csrf"
 UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 from admin_store import KINDS
-CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; frame-src https://www.youtube-nocookie.com; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
 
 
 class WebError(Exception):
@@ -96,6 +98,7 @@ def private_read(path, limit):
 
 
 class Auth:
+    seconds25=SESSION_SECONDS
     def __init__(self, root, clock=time.time):
         self.directory = Path(root) / "web-auth"
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -111,7 +114,7 @@ class Auth:
         self.record = None
         if self.credentials.exists():
             self.record = parse_json(private_read(self.credentials, 4096))
-            if set(self.record) != {"version", "username", "salt", "hash"} or self.record["version"] != 1 or not isinstance(self.record["username"], str) or not re.fullmatch(r"[0-9a-f]{128}", self.record["hash"]) or len(base64.b64decode(self.record["salt"], validate=True)) != 16:
+            if not admin_account24.valid(self.record) or self.record["version"] != 1 or not isinstance(self.record["username"], str) or not re.fullmatch(r"[0-9a-f]{128}", self.record["hash"]) or len(base64.b64decode(self.record["salt"], validate=True)) != 16:
                 raise ValueError("invalid auth record")
             self.setup_file.unlink(missing_ok=True)
             fsync_dir(self.directory)
@@ -121,6 +124,14 @@ class Auth:
             token = private_read(self.setup_file, 256).decode().strip()
             if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
                 raise ValueError("invalid bootstrap token")
+            bootstrap=os.environ.get('BA_BOOTSTRAP_PASSWORD_FILE')
+            if bootstrap:
+                # Only first start. Never log the supplied secret, create a browser
+                # session or replace an existing password on subsequent restarts.
+                password=private_read(Path(bootstrap),4096).decode().rstrip('\r\n')
+                self.setup(dict(token=token,username=os.getenv('BA_BOOTSTRAP_USERNAME'),
+                                password=password,confirmation=password),'bootstrap',None)
+                self.sessions.clear()
         self.dummy_salt = secrets.token_bytes(16)
 
     @property
@@ -172,7 +183,7 @@ class Auth:
     def new_session(self, nonce):
         self.preauth.pop(nonce, None)
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        self.sessions[hashlib.sha256(token.encode()).hexdigest()] = {"csrf": csrf, "expires": self.clock() + SESSION_SECONDS}
+        self.sessions[hashlib.sha256(token.encode()).hexdigest()] = {"csrf": csrf, "expires": self.clock() + self.seconds25}
         return token, csrf
 
     def setup(self, payload, client, nonce):
@@ -203,13 +214,13 @@ class Auth:
         with self.lock:
             self.limit(client)
             username, password = payload.get("username"), payload.get("password")
-            if set(payload) != {"username", "password"} or not isinstance(username, str) or not isinstance(password, str) or len(username) > 80 or not 1 <= len(password) <= 1024:
+            if set(payload) not in ({"username", "password"},{"username","password","code"}) or not isinstance(username, str) or not isinstance(password, str) or len(username) > 80 or not 1 <= len(password) <= 1024:
                 raise WebError(401, "Benutzername oder Passwort ist falsch.")
             salt = base64.b64decode(self.record["salt"]) if self.record else self.dummy_salt
             actual = self.password_hash(password, salt)
             correct = bool(self.record and hmac.compare_digest(actual, self.record["hash"]) and hmac.compare_digest(username.strip().casefold().encode(), self.record["username"].encode()))
-            if not correct:
-                raise WebError(401, "Benutzername oder Passwort ist falsch.")
+            if not correct or not admin_account24.check(self,payload.get("code")):
+                raise WebError(401, "Benutzername, Passwort oder zweiter Faktor ist falsch.")
             self.attempts.pop(client, None)
             return self.new_session(nonce)
 
@@ -281,17 +292,19 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             cookie += "; Secure"
         return cookie
 
-    def respond(self, code, value, *, content_type="application/json; charset=utf-8", cookies=()):
+    def respond(self, code, value, *, content_type="application/json; charset=utf-8", cookies=(),etag=None):
         raw = value if isinstance(value, bytes) else json_bytes(value)
         self.send_response(code)
         for key, header in (("Content-Type", content_type), ("Content-Length", str(len(raw))), ("Cache-Control", "no-store"), ("Content-Security-Policy", CSP), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"), ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"), ("Connection", "close")):
             self.send_header(key, header)
+        if etag:
+            self.send_header("ETag",etag)
         for cookie in cookies:
             self.send_header("Set-Cookie", cookie)
         if code == 429:
             self.send_header("Retry-After", "600")
         self.end_headers()
-        self.wfile.write(raw)
+        if self.command!="HEAD": self.wfile.write(raw)
         self.close_connection = True
 
     def body(self):
@@ -310,31 +323,90 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             raise WebError(401, "Bitte melde dich an.")
 
     def handle_api(self):
+        if getattr(self.server,'webhook_only25',False) is True and self.path!='/api/music/webhook':
+            raise WebError(404,'Nur für Musik-Webhooks.')
+        import identity25
         host = self.host()
         parsed = urlsplit(self.path)
+        ops=getattr(self.server,"operations",None)
+        cfg25=identity25.read(ops)
+        self.server.auth.seconds25=cfg25["minutes"]*60
+        self.addr25,self.trusted25=identity25.peer(self,cfg25)
+        if self.command=="GET" and parsed.path==identity25.CALLBACK and not parsed.scheme and not parsed.netloc:
+            return self.respond(200,b'<!DOCTYPE html><html lang="de"><meta charset="utf-8"><title>Anmeldung</title><script src="/callback25.js" defer></script><body>Anmeldung wird gepr&uuml;ft.</body></html>',content_type="text/html; charset=utf-8")
+        base=os.getenv("BA_HEALTH_BASE_PATH",os.getenv("BASE_PATH","")).rstrip("/")
+        if base and self.command=="GET" and self.path in {base+"/health"+s for s in ("","/ready","/detailed")}:
+            parsed=urlsplit(self.path[len(base):])
+        if self.command=="GET" and self.path=="/api/v1/system/health":
+            import health24
+            return self.respond(*health24.report(ops)) if ops else self.respond(200,{"status":"ready"})
+        if (not parsed.scheme and not parsed.netloc and not parsed.fragment and '%' not in parsed.path
+                and parsed.path.startswith(('/api/v1/','/api/v2/stats'))):
+            import media_api24
+            return media_api24.handle(self,parsed)
         delivery_route = self.command == "GET" and parsed.path in {"/api/podcast-delivery", "/api/podcast-delivery/search", "/api/podcast-delivery/open"}
         if parsed.scheme or parsed.netloc or parsed.fragment or "%" in parsed.path or (parsed.query and not delivery_route):
             raise WebError(404, "Die Seite wurde nicht gefunden.")
         path = parsed.path
+        if ops and path in ("/api/import-decision/ntfy","/api/import-decision/discord"):
+            if self.command!="POST":
+                raise WebError(405,"Nur POST erlaubt.")
+            import direct25
+            return direct25.receive(self,path.split("/")[-1],host)
         if self.command == "GET" and path == "/health":
             return self.respond(200, {"ok": True})
+        if self.command=="GET" and path in ("/health/ready","/health/detailed"):
+            import media_api24,health24
+            ops=getattr(self.server,'operations',None)
+            if not ops:
+                raise WebError(503,'Modulbetrieb deaktiviert.')
+            if path=="/health/detailed":
+                media_api24.authorize(self,ops)
+            return self.respond(*health24.report(ops,path=="/health/detailed"))
         cookies = self.cookies()
         token = cookies.get(COOKIE, "")
         session = self.server.auth.session(token)
+        if path=="/api/integrity" and self.command=="GET":
+            import versions25
+            self.require_session(session)
+            try:result=versions25.check()
+            except (OSError,ValueError,TypeError):
+                raise WebError(409,"Prüfliste oder Programmdateien nicht lesbar. Bitte das vollständige Paket prüfen.") from None
+            return self.respond(200,result)
+        if ops and path=="/api/activity25/events" and self.command=="GET":
+            import activity25
+            self.require_session(session)
+            if self.headers.get("Origin"): self.origin(host)
+            if self.headers.get("Sec-Fetch-Site") not in (None,"same-origin"):
+                raise WebError(403,"Ungültige Herkunft.")
+            return activity25.stream(self,session,token)
+        if ops and path=="/media" and self.command in ("GET","POST"):
+            import forms25
+            self.policy25=cfg25
+            return forms25.render(self,session,cookies)
         if self.command == "GET" and path == "/api/session":
             nonce = session["csrf"] if session else self.server.auth.nonce()
             result = {"initialized": self.server.auth.initialized, "authenticated": bool(session)}
+            if result["initialized"] and ops:
+                options=identity25.offers(cfg25,self)
+                if options: result["providers"]=options
+                if cfg25["only"]: result["exclusive"]=True
+                if session and cfg25["banner"]: result["support"]=True
             if session:
                 result["csrf"] = nonce
-            return self.respond(200, result, cookies=[self.set_cookie(CSRF_COOKIE, nonce, max_age=SESSION_SECONDS if session else CSRF_SECONDS)])
+            return self.respond(200, result, cookies=[self.set_cookie(CSRF_COOKIE, nonce, max_age=self.server.auth.seconds25 if session else CSRF_SECONDS)])
         static = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
-        for name in ("series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22"):
+        for name in ("services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
+                     "media_context22","admin_context22","context22","arr23","care23","imports23","discovery23","helpers23"):
             static["/"+name+".js"]=(name+".js","text/javascript; charset=utf-8")
         if self.command == "GET" and path in static:
             filename, content_type = static[path]
             return self.respond(200, (self.server.static / filename).read_bytes(), content_type=content_type)
         if self.command == "GET":
             self.require_session(session)
+            if path.startswith('/api/care-audio/'):
+                import care24_media
+                return care24_media.stream(self, path, getattr(self.server, 'operations', None))
             if path == "/api/modules" or re.fullmatch(r"/api/modules/[a-f0-9]{32,64}",path):
                 ops=getattr(self.server,"operations",None)
                 if ops is None:
@@ -377,6 +449,9 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             raise WebError(404, "Die Seite wurde nicht gefunden.")
         if self.command != "POST":
             raise WebError(405, "Diese Anfrageart ist nicht erlaubt.")
+        if path.startswith('/api/media-events/'):
+            import arr_archive24
+            return arr_archive24.receive(self,path)
         if path=="/api/music/webhook" and self.command=="POST":
             key_file=os.environ.get("MUSIC_WEBHOOK_KEY_FILE")
             if not key_file or not getattr(self.server,"operations",None) or self.headers.get("Origin"):
@@ -389,21 +464,69 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             if data.get("eventType")=="Test":
                 return self.respond(200,{"ok":True})
             from operations22 import digest
-            job=self.server.operations.submit("music22","webhook",data,digest(["lidarr",data]))
+            failure=str(data.get("eventType","")).lower() in ("importfailure","importfailed")
+            job=self.server.operations.submit("music22","webhook",data,None if failure else digest(["lidarr",data]))
             return self.respond(202,{"id":job})
         self.origin(host)
         csrf_headers = self.headers.get_all("X-CSRF-Token", [])
         self.server.auth.check_csrf(session, cookies.get(CSRF_COOKIE), csrf_headers[0] if len(csrf_headers) == 1 else None)
         payload = self.body()
+        if ops and path in ("/api/identity/start","/api/identity/finish","/api/identity/link"):
+            return identity25.dispatch(self,path,payload,session)
         if path in {"/api/setup", "/api/login"}:
+            if cfg25["only"] and path=="/api/login": raise WebError(403,"Bitte über den Identitätsdienst anmelden.")
             method = self.server.auth.setup if path == "/api/setup" else self.server.auth.login
-            token, csrf = method(payload, self.client_address[0], cookies.get(CSRF_COOKIE))
-            return self.respond(200, {"ok": True}, cookies=[self.set_cookie(COOKIE, token, http_only=True), self.set_cookie(CSRF_COOKIE, csrf, max_age=SESSION_SECONDS)])
+            try:
+                token, csrf = method(payload, self.addr25, cookies.get(CSRF_COOKIE))
+            except WebError as err:
+                if err.code==401:
+                    print(f"WEBUI LOGIN FAILED ip={self.addr25}",flush=True)
+                raise
+            seconds=self.server.auth.seconds25
+            return self.respond(200, {"ok": True}, cookies=[self.set_cookie(COOKIE,token,http_only=True,max_age=seconds),self.set_cookie(CSRF_COOKIE,csrf,max_age=seconds)])
         self.require_session(session)
+        service = re.fullmatch(r"/api/(tracking26|cardcal26|dav26|livetv26)/([a-z][a-z0-9_-]{0,40})", path)
+        if service:
+            if not ops:
+                raise WebError(503, "Für diesen Dienst ist der gemeinsame Books & Audio-Prozess erforderlich.")
+            name, action = service.groups()
+            try:
+                if name == "tracking26":
+                    import tracking26
+                    result = tracking26.handle(action, payload, ops, self.server.store)
+                elif name == "cardcal26":
+                    import cardcal26
+                    result = cardcal26.handle(action, payload, ops)
+                elif name == "dav26":
+                    import dav26
+                    result = dav26.handle(action, payload, ops)
+                else:
+                    import livetv26
+                    result = livetv26.handle(action, payload, ops)
+            except ValueError as exc:
+                # The service entry points expose only sanitized user-facing errors.
+                raise WebError(400, str(exc)) from None
+            return self.respond(200, result)
+        if path=="/api/activity25" and ops:
+            import activity25
+            try: return self.respond(200,activity25.overview(ops,payload))
+            except (ValueError,TypeError):
+                raise WebError(400,"Zeitraum oder Aktivitätsdaten prüfen.") from None
+        if path=="/api/backup" and ops:
+            import backup25
+            if payload.get("action") in ("run","save"):
+                admin_account24.manage(self.server.auth,session,self.addr25,{**payload,"action":"reauth25"},ops)
+            try: result=backup25.handle(ops,payload)
+            except (OSError,ValueError) as err:
+                raise WebError(400,"Sicherungsauftrag prüfen. Die letzte erfolgreiche Sicherung bleibt erhalten.") from err
+            return self.respond(200,result)
+        if path=="/api/account":
+            return self.respond(200,admin_account24.manage(self.server.auth,session,self.addr25,payload,
+                                getattr(self.server,'operations',None)))
         if path=="/api/modules":
             if not getattr(self.server,"operations",None):
                 raise WebError(503,"Gemeinsamer Modulbetrieb ist deaktiviert.")
-            if set(payload)!={"module","action","payload","id"} or payload["action"]=="webhook":
+            if set(payload)!={"module","action","payload","id"} or payload["action"] in ("webhook","arr.hook","notification25.direct"):
                 raise WebError(400,"Ungültiger Auftrag.")
             try:
                 job=self.server.operations.submit(payload["module"],payload["action"],payload["payload"],payload["id"])
@@ -480,14 +603,28 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             # result is allowed to expose a business error to the frontend.
             return self.respond(503, {"error": "Die Verwaltung ist gerade nicht verfügbar. Bitte versuche es erneut."})
 
-    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = handle_request
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = handle_request
+
+
+class LocalAdminServer(http.server.ThreadingHTTPServer):
+    """A fixed loopback endpoint does not need a reverse DNS lookup to start."""
+
+    def server_bind(self):
+        if self.server_address[0] != "127.0.0.1":
+            return super().server_bind()
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def main():
     parser = argparse.ArgumentParser(description="Private synchronization administration")
     parser.add_argument("--health", action="store_true")
+    parser.add_argument("--serve", action="store_true")
+    parser.add_argument("--set-password", action="store_true")
+    parser.add_argument("--host",default=os.getenv("ADMIN_HOST","0.0.0.0"))
+    parser.add_argument("--port",type=int)
     args = parser.parse_args()
-    port = int(os.environ.get("ADMIN_PORT", "8790"))
+    port = args.port or int(os.environ.get("ADMIN_PORT", os.getenv("PORT","8790")))
     if args.health:
         from http.client import HTTPConnection
         try:
@@ -502,7 +639,17 @@ def main():
     from admin_store import AdminStore
     root = os.environ.get("ADMIN_STATE_DIR", "/admin-state")
     auth = Auth(root)
-    server = http.server.ThreadingHTTPServer((os.environ.get("ADMIN_HOST", "0.0.0.0"), port), AdminHandler)
+    if args.set_password:
+        import getpass
+        if not auth.initialized: parser.error("Bitte zunächst die Ersteinrichtung abschließen.")
+        password=getpass.getpass("Aktuelles Passwort: ")
+        code=getpass.getpass("Zweiter Faktor: ") if auth.record.get("factor") else ""
+        new=getpass.getpass("Neues Passwort: ")
+        confirmation=getpass.getpass("Wiederholen: ")
+        session=auth.session(auth.new_session(None)[0])
+        admin_account24.manage(auth,session,"cli",dict(action="credentials",password=password,code=code,new=new,confirmation=confirmation))
+        return 0
+    server = LocalAdminServer((args.host, port), AdminHandler)
     server.auth = auth
     if os.environ.get("BA22_ROOT"):
         from operations22 import Operations
@@ -511,6 +658,15 @@ def main():
     server.static = Path(__file__).parent / "admin_static"
     server.cookie_secure = os.environ.get("ADMIN_COOKIE_SECURE", "0") == "1"
     server.allowed = allowed_hosts(os.environ.get("ADMIN_ALLOWED_HOSTS", "127.0.0.1,localhost"))
+    hook=None
+    hookport=int(os.getenv("MUSIC_WEBHOOK_PORT","0"))
+    if hookport and hookport!=port:
+        if not os.getenv("MUSIC_WEBHOOK_KEY_FILE") or not hasattr(server,"operations"):
+            parser.error("Webhook-Schlüssel und Modulbetrieb erforderlich.")
+        hook=LocalAdminServer((args.host,hookport),AdminHandler)
+        hook.webhook_only25=True
+        hook.operations,hook.auth,hook.allowed,hook.cookie_secure=server.operations,auth,server.allowed,server.cookie_secure
+        threading.Thread(target=hook.serve_forever,daemon=True).start()
     def stop(*_):
         threading.Thread(target=server.shutdown, daemon=True).start()
     signal.signal(signal.SIGTERM, stop)
@@ -524,6 +680,9 @@ def main():
         server.serve_forever()
     finally:
         stop_monitor.set()
+        if hook:
+            hook.shutdown()
+            hook.server_close()
         server.server_close()
     return 0
 

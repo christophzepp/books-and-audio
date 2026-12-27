@@ -16,27 +16,45 @@ from ai22_providers import AIError
 AREAS = {'music': 'Musik', 'series': 'Hörspiele', 'books': 'Bücher', 'audiobooks': 'Hörbücher',
          'podcasts': 'Podcasts', 'maintenance': 'Wartung', 'admin': 'Verwaltung'}
 TASKS = {
-    'music.match': 'Vergleiche Ausgabe, Tracks und Künstler. Begründe Widersprüche.',
+    'music.match': 'Vergleiche Ausgabe, Tracks und Künstler. Begründe Widersprüche. „Überspringen“ ist zulässig, wenn nichts passt.',
+    'music.second': 'Prüfe Ausgabe, Künstler und Aufnahmen unabhängig. Begründe Widersprüche und fehlende Belege.',
+    'music.discard': 'Wähle die freigegebene Arbeitskopie nur, wenn der Nachweis einer identischen weiteren Kopie vorliegt und die Aussonderung eindeutig ist. Antworte bei Unsicherheit mit null.',
+    'music.importarr': 'Prüfe eine gescheiterte Lidarr-Zuordnung. Wähle nur eine belegte Ausgabe oder bleibe bei manueller Prüfung. Nenne fehlende Belege. Ist ein Kandidat vom Typ Werkzeug aufgeführt, darfst du einen passenden Leseabruf auswählen. Mit „Abschließen“ beendest du die Analyse ohne Vorschlag.',
     'music.metadata': 'Prüfe Tags und schlage eine Titelliste anhand der echten Kandidaten vor.',
-    'music.gaps': 'Erkläre Kataloglücken und fehlende Titel.',
+    'music.gaps': 'Erkläre Kataloglücken und fehlende Titel. „Überspringen“ ist zulässig, wenn nichts passt.',
     'music.recommend': 'Empfiehl passende Alben aus den vorliegenden Kandidaten.',
     'music.playlist': 'Beschreibe Stimmung und Auswahl der Playlist.',
     'music.cleanup': 'Erkläre auffällige Downloads und die Belege für eine Isolierung.',
     'series.match': 'Unterscheide Hörspiel, Lesung und Sonderfolge. Vergleiche Reihenalias und Folge.',
     'series.chapters': 'Prüfe die Zusammengehörigkeit der Kapitel und Gegenargumente.',
-    'books.match': 'Vergleiche Ausgaben, Autorennamen und mögliche Dubletten.',
-    'audiobooks.match': 'Erkläre Unterschiede bei Kapiteln, Laufzeit und Fortschritt.',
-    'podcasts.match': 'Erkläre Änderungen von GUID, Audioadresse und Laufzeit. Unterscheide Position und Status.',
-    'podcasts.delivery': 'Erkläre die Zustellung von PinePods über gPodder an Floppy.',
+    'books.match': 'Vergleiche verfügbare Ausgaben und Lesestände. Ähnliche Titel sind ein Prüfhinweis. Begründe, welche Ausgabe vor einer Freigabe zu prüfen ist.',
+    'audiobooks.match': 'Vergleiche Hörstände und Hinweise zur Mitleseversion. Erkläre Abweichungen und fehlende Nachweise. Trenne Sekunden, Prozent und Abschluss.',
+    'podcasts.match': 'Erkläre Sperre, Wartegrund oder Laufzeitunterschied. Trenne Position und Abschluss. Ein fehlender Hörstand bedeutet nicht ungehört. Zeige, welche Bestätigung fehlt.',
+    'podcasts.delivery': 'Bestimme die letzte belegte Stufe von PinePods über gPodder bis Floppy und den nächsten Prüfschritt. Ein Abruf allein bestätigt noch keinen Import. Vermeide einen erneuten Vollimport.',
     'maintenance.summary': 'Fasse lange Nachtphasen, Ausfälle und Engpässe zusammen.',
     'maintenance.schedule': 'Schlage passende Zeitfenster anhand konkurrierender Aufgaben vor.',
-    'admin.diagnose': 'Gruppiere Fehler nach Ursache und erkläre Versions- oder Mountprobleme.',
-    'admin.review': 'Erkläre Gründe und Risiken einer offenen Freigabe.',
+    'admin.diagnose': 'Erkläre wiederkehrende Fehlermuster anhand der Häufigkeiten. Priorisiere die Prüfung und benenne fehlende Belege für eine gemeinsame Ursache.',
+    'admin.review': 'Erkläre Grund, Risiken und Voraussetzungen dieser Freigabe. Nenne fehlende Nachweise und die Folgen einer falschen Zuordnung.',
+    'admin.overview': 'Priorisiere höchstens drei offene Probleme. Unterscheide eine absichtliche Pause, fehlende Messwerte und echte Sperren. Bei unauffälligem Stand genügt ein Satz.',
+    'admin.connections': 'Ordne fehlende, deaktivierte und gestörte Verbindungen ein. Beachte optionale Dienste und erkläre, welche Funktionsprüfung sinnvoll ist.',
+    'admin.folders': 'Prüfe die Abdeckung durch aktive Ordnerprofile. Nenne fehlende Zuordnungen und sichere nächste Prüfungen. Leite keine tatsächlichen Zugriffsrechte aus dem Profil ab.',
+    'admin.schedule': 'Vergleiche die gespeicherten Intervalle und Zeitfenster. Erkläre mögliche Überschneidungen. Empfiehl gebündelte Medienprüfungen, ohne den Fortschrittstakt zu verlangsamen.',
+    'admin.activity': 'Bewerte Medienprüfungen, Cache-Nutzung und Messabdeckung. Trenne API-Abfragen, Dateiprüfungen und tatsächliche Plattenaktivität aller Dienste. Keine Verursacher oder Standby-Zeiten ohne Nachweis zuschreiben.',
 }
+# Powarr services/llm_assist.py and schemas/settings.py. Each override has its
+# own grants, spend log, audit history and review queue in Books & Audio.
+ARR_TASKS = {f'{base}.{service}':base for base in ('music.match','music.second','music.cleanup')
+             for service in ('sonarr','radarr','lidarr','readarr','whisparr')}
+TASKS.update({key:TASKS[base] for key,base in ARR_TASKS.items()})
+CASE_TASKS = frozenset(t for t in TASKS if t.startswith(('books.', 'audiobooks.', 'podcasts.', 'admin.')))
+CASE_GUIDE = ('Erkläre den gewählten Fall knapp in deutscher Alltagssprache. Nenne zuerst den Befund, '
+              'dann verbleibende Unsicherheiten und einen sicheren nächsten Schritt. '
+              'Stütze dich ausschließlich auf die sichtbaren Fakten. Erfinde keine Messwerte oder Ursachen. '
+              'Keine Freigabe erteilen, keine Befehle ausführen. Setze candidate_id auf null.')
 FIELDS = {
     'metadata': 'title name album author artist year album_artist series season episode number tracks '
-                'track disc duration chapters genre type publisher format quality edition language',
-    'diagnosis': 'context reason issue status evidence difference duration_delta changed count '
+                'track disc duration chapters genre type publisher format quality edition editions language',
+    'diagnosis': 'context question reason issue status evidence difference duration_delta changed count '
                  'score code confidence errors matches elapsed seconds skipped warnings completed',
     'service': 'service kind version operation action module task start end schedule phase resource',
 }
@@ -139,6 +157,7 @@ def _profile(conn, data, ctx):
              fields=_fields(data.get('fields', ['metadata'])),
              timeout=_number(data.get('timeout', 30), 2, 300),
              context=_number(data.get('context', 8192), 1024, 262144),
+             keep_alive_minutes=_number(data.get('keep_alive_minutes',old.get('keep_alive_minutes',2)),0,1440),
              rate=_number(data.get('rate', 0), 0, 100000, False),
              daily=_number(data.get('daily', 0), 0, 100000, False))
     key = _str(data.get('key', ''), 8192, empty=True)
@@ -173,7 +192,10 @@ def _profile(conn, data, ctx):
 def _task(conn, task):
     if task not in TASKS:
         raise AIError('task')
-    data = load(conn, 'task:' + task, {**DEFAULT, 'instruction': TASKS[task]})
+    initial_fields = ['diagnosis'] if task in CASE_TASKS else DEFAULT['fields']
+    data = load(conn, 'task:' + task, {**DEFAULT, 'instruction': TASKS[task], 'fields': initial_fields})
+    if task in ARR_TASKS and data.get('selection')=='inherit':
+        return {**data,'effective':_task(conn,ARR_TASKS[task])['effective']}
     mode = data['selection']
     target = load(conn, 'area:' + task.split('.')[0]) if mode == 'inherit' else data['target']
     return {**data, 'effective': target if mode != 'off' else None}
@@ -213,6 +235,9 @@ def _save_task(conn, task, data, profiles, ctx):
     if options['rounds'] < len(tools):
         raise AIError('tool')
     primary = load(conn, 'area:' + task.split('.')[0]) if selection == 'inherit' else options['target']
+    if task in ARR_TASKS and selection=='inherit':
+        options.update(fallback=[], second=None)
+        primary=None
     seen = set()
     for entry in [primary, *options['fallback'], options['second']]:
         if not entry or selection == 'off':
@@ -265,9 +290,16 @@ def _snapshot(data, fields, batch, depth=0):
     return result
 
 
-def _prepare(task, options, payload, ctx, *, preview=False):
+def _prepare(task, options, payload, ctx, *, case=False):
     fields, batch = options['fields'], options['batch']
+    if case:
+        if task not in CASE_TASKS or not isinstance(payload, dict) or 'candidates' in payload:
+            raise AIError('payload')
+        if 'diagnosis' not in fields:
+            raise AIError('diagnosis')
     clean = _snapshot(payload, fields, batch)
+    if case and not any(FIELD_CLASS.get(key) == 'diagnosis' and v not in (None, '', []) for key, v in clean.items()):
+        raise AIError('no_data')
     candidates = payload.get('candidates', [])
     if not isinstance(candidates, list) or len(candidates) > batch:
         raise AIError('batch')
@@ -283,7 +315,9 @@ def _prepare(task, options, payload, ctx, *, preview=False):
         clean_candidates.append({**info, 'id': alias})
     if clean_candidates:
         clean['candidates'] = clean_candidates
-    if options['tools']:
+    # A case describes a visible snapshot only, even if extra diagnostics were
+    # enabled for tests of the same model. Do not query another service here.
+    if options['tools'] and not case:
         import mcp22
         clean['diagnostics'] = []
         for name in options['tools'][:options['rounds']]:
@@ -292,6 +326,8 @@ def _prepare(task, options, payload, ctx, *, preview=False):
     if not clean:
         raise AIError('no_data')
     system = SYSTEM + '\n' + _clean(options['instruction'])
+    if case:
+        system += '\n' + CASE_GUIDE
     return system, _json(clean), ids
 
 
@@ -308,6 +344,9 @@ def _parse(text, ids):
 
 
 ERRORS = {
+    'diagnosis': 'Für die Fallanalyse „Diagnose, Hinweise und Status“ im Anbieterprofil und in der Aufgabe freigeben.',
+    'payload': 'Falldaten unvollständig. Bitte die Liste aktualisieren.',
+    'preview': 'Bitte zuerst die aktuelle Datenvorschau öffnen.',
     'off': 'Keine KI-Auswahl für diese Aufgabe.', 'profile': 'Verbindung auswählen.',
     'task': 'Aufgabe nicht gefunden.', 'key': 'Zugang neu eingeben oder den Endpunkt prüfen.',
     'timeout': 'Zeitlimit überschritten.', 'size': 'Antwort ist zu groß.',
@@ -357,7 +396,8 @@ def _busy(ctx):
         return False
 
 
-def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=False, refresh=False):
+def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=False, refresh=False,
+             preview_routes=None):
     """Charge the conservative upper bound while the request is in flight, also across workers."""
     system, prompt, ids = prepared
     started, now = time.monotonic(), int(time.time())
@@ -374,6 +414,8 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
             if not testing:
                 current = _task(conn, task)
                 if current != options:
+                    raise AIError('stale')
+                if preview_routes is not None and _destinations(current, _profiles(conn)) != preview_routes:
                     raise AIError('stale')
                 if ref not in options['grants'] or not set(options['fields']) <= set(p['fields']):
                     raise AIError('denied')
@@ -420,6 +462,9 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
             charge = reserve
         if feature == 'json':
             text, input_tokens, output_tokens = providers.complete(p, key, model, system, prompt, options, deadline)
+            if not testing and ARR_TASKS.get(task, task) in ('music.match','music.second'):
+                import replay25
+                replay25.capture(system, prompt, text, key, model, route)
             answer = _parse(text, ids)
         else:
             providers.capability(p, key, model, feature, deadline)
@@ -489,6 +534,9 @@ def _matching_candidate(payload,result):
 def _classify(task,options,payload,prepared,result,ctx,*,test):
     if result['mode']=='hint':
         return result
+    if task=='music.discard' and result['mode']=='auto':
+        # The worker separately proves both file identities and checks its revocable grant.
+        return result
     exact=(result['mode']=='auto' and task in ('music.match','music.metadata','books.match','audiobooks.match')
            and _matching_candidate(payload,result))
     if not exact:
@@ -528,24 +576,103 @@ def _reviews(conn,ctx):
     return result
 
 
-def invoke(task, payload, ctx, *, refresh=False, preview_id=None):
+def _destinations(options, profiles):
+    """List only destinations that could actually receive the preview, without endpoints or credentials."""
+    routes = []
+    if not options['effective']:
+        return routes
+    for role, targets in (('primary', [options['effective']]), ('fallback', options['fallback']),
+                          ('second', [options['second']])):
+        for target in targets:
+            if not target:
+                continue
+            p = profiles.get(target['profile'])
+            if not p or _ref(p, target['model']) not in options['grants']:
+                continue
+            caps = p['tested'].get(target['model'], {})
+            if not caps.get('json') or (options['stream'] and not caps.get('stream')):
+                continue
+            if set(options['fields']) <= set(p['fields']):
+                routes.append(dict(role=role, provider=p['name'], model=target['model'], local=p['local']))
+    return routes
+
+
+def _preview_id(task, options, prepared, routes):
+    return hashlib.sha256(_json([task, options, prepared, routes]).encode()).hexdigest()
+
+
+def scoped_task(conn, task, service):
+    key=task+'.'+str(service).lower().strip()
+    if key in ARR_TASKS and _task(conn,key)['selection']!='inherit':
+        return key
+    return task
+
+
+def _explanation_routes(conn, task, options):
+    """Adapt Powarr media_llm._explain_policy to separately approved destinations.
+
+    Keep the signed task intact for the normal grant, budget, cache and revision
+    checks. An explicitly selected library model never silently falls back.
+    """
+    if not options['effective']:
+        return {}
+    profiles = _profiles(conn)
+    pairs = {}
+    for entry in [options['effective'], *options['fallback']]:
+        profile = profiles.get(entry['profile'])
+        if not profile:
+            continue
+        model = entry['model']
+        ref = _ref(profile, model)
+        caps = profile['tested'].get(model, {})
+        if (ref not in options['grants'] or not set(options['fields']) <= set(profile['fields'])
+                or not caps.get('json') or options['stream'] and not caps.get('stream')):
+            continue
+        key = hashlib.sha256(_json([task,ref]).encode()).hexdigest()
+        place = 'lokal' if profile['local'] else 'extern'
+        pairs[key] = (f"{profile['name']} · {model} ({place})",entry)
+    return pairs
+
+
+def explanation_routes(ctx, service):
+    with database(ctx) as conn:
+        task = scoped_task(conn, 'music.cleanup', service)
+        entries = _explanation_routes(conn, task, _task(conn, task))
+        return {key: pair[0] for key, pair in entries.items()}
+
+
+def invoke(task, payload, ctx, *, refresh=False, preview_id=None, case=False, service=None, explanation_route=''):
     """No mutation of caller resources, even on fallback, disagreement, or malformed output."""
     try:
         with database(ctx) as conn:
+            if service:
+                task=scoped_task(conn,task,service)
             options = _task(conn, task)
+            routes = _destinations(options, _profiles(conn)) if preview_id else None
+            targets = [options['effective'], *options['fallback']]
+            if explanation_route:
+                if preview_id or case or ARR_TASKS.get(task, task) != 'music.cleanup':
+                    return _failed('denied')
+                selected = _explanation_routes(conn, task, options).get(explanation_route)
+                if selected is None:
+                    return _failed('denied')
+                targets = [selected[1]]
         if not options['effective']:
             return _failed('off')
-        prepared = _prepare(task, options, payload, ctx)
-        if preview_id and hashlib.sha256(_json([options, prepared]).encode()).hexdigest() != preview_id:
+        if case and not preview_id:
+            return _failed('preview')
+        prepared = _prepare(task, options, payload, ctx, case=case)
+        if preview_id and _preview_id(task, options, prepared, routes) != preview_id:
             return _failed('stale')
         deadline = time.monotonic() + options['wait']
-        route = 'primary'
-        for entry in [options['effective'], *options['fallback']]:
-            result = _attempt(ctx, task, options, entry, route, deadline, prepared, refresh=refresh)
+        route = 'library' if explanation_route else 'primary'
+        for entry in targets:
+            result = _attempt(ctx, task, options, entry, route, deadline, prepared, refresh=refresh,
+                              preview_routes=routes)
             if result['ok']:
                 if options['second']:
                     second = _attempt(ctx, task, options, options['second'], 'second', deadline, prepared,
-                                      refresh=refresh)
+                                      refresh=refresh, preview_routes=routes)
                     result['second'] = second
                     if not second['ok'] or second['candidate_id'] != result['candidate_id']:
                         result.update(mode='review', candidate_id=None, confidence=0, warning=ERRORS['review'])
@@ -562,12 +689,13 @@ def invoke(task, payload, ctx, *, refresh=False, preview_id=None):
 
 def _state(conn, ctx):
     import mcp22
+    import discard24
     profiles = _profiles(conn)
     for p in profiles.values():
         p['has_key'] = bool(p.pop('secret', ''))
     return dict(areas=AREAS, tasks={k: _task(conn, k) for k in TASKS}, profiles=profiles,
                 defaults={k: load(conn, 'area:' + k) for k in AREAS}, presets=providers.PRESETS,
-                errors=ERRORS, mcp=mcp22.state(conn, ctx), sample=SAMPLE,
+                errors=ERRORS, mcp=mcp22.state(conn, ctx), sample=SAMPLE, discard=discard24.visible(conn),
                 reviews=_reviews(conn,ctx), pending=conn.execute("SELECT COUNT(*) FROM proposals WHERE state='pending'").fetchone()[0],
                 attempts=[dict(row) for row in conn.execute('SELECT * FROM ledger ORDER BY id DESC LIMIT 100')],
                 totals=[dict(row) for row in conn.execute("""SELECT task,profile,model, count(*) attempts,
@@ -652,7 +780,7 @@ def _handle(action, data, ctx):
             p = profiles.get(data.get('id'))
             if not p:
                 raise AIError('profile')
-        elif action in ('preview', 'run'):
+        elif action in ('preview', 'run', 'case.preview', 'case.advice'):
             options = _task(conn, task)
         else:
             raise AIError('task')
@@ -677,19 +805,30 @@ def _handle(action, data, ctx):
         entry = _target({'profile': p['id'], 'model': data.get('model')}, profiles)
         return _attempt(ctx, 'test', options, entry, 'test:'+feature, time.monotonic() + p['timeout'],
                         _prepare('music.match', options, SAMPLE, ctx), testing=True)
+    case = action in ('case.preview', 'case.advice')
     payload = data.get('data')
-    if payload is None:
+    if payload is None and not case:
         payload = ctx.get('ai_context', lambda _task: {})(task)
-    if action == 'preview':
+    if action in ('preview', 'case.preview'):
         if not payload:
             return {'empty': True}
-        prepared = _prepare(task, options, payload, ctx, preview=True)
+        prepared = _prepare(task, options, payload, ctx, case=case)
+        routes = _destinations(options, profiles)
         return {'system': prepared[0], 'data': json.loads(prepared[1]),
-                'preview_id': hashlib.sha256(_json([options, prepared]).encode()).hexdigest()}
-    return invoke(task, payload, ctx, refresh=True, preview_id=data.get('preview_id'))
+                'routes': routes, 'enabled': bool(options['effective']),
+                'preview_id': _preview_id(task, options, prepared, routes)}
+    if not data.get('preview_id'):
+        return _failed('preview')
+    return invoke(task, payload, ctx, refresh=not case, preview_id=data['preview_id'], case=case)
 
 
 def handle(action, payload, ctx):
+    if action=='discard':
+        import discard24
+        return discard24.configure(payload, ctx)
+    if action.startswith('arr.'):
+        import arr23
+        return arr23.handle(action[4:], payload, ctx)
     try:
         return _handle(action, payload, ctx)
     except Exception as err:

@@ -1,6 +1,12 @@
 # Books & Audio
 
-**Books & Audio · v0.1.0-beta.22**
+**v0.1.0-beta.23** · [Änderungen und Umstieg](BETA23.md)
+
+[Tracking, CardAndCalSyncer und LiveTV-HD übernehmen](DIENSTE26.md) · [Optionale Dockge-Ergänzung](compose.services26.yaml)
+
+[Neue Integrationen und Betrieb](INTEGRATION25.md) · [Funktionsvergleich als CSV](INTEGRATION25.csv) · [Interaktive Übersicht zum lokalen Öffnen](INTEGRATION25.html) · [Vorherige sechs Arbeitspakete und KI-Löschrechte](INTEGRATION24.md)
+
+Die [Integration der neun Projekte](ORIGINALMODULE.md) führt die Importprüfung, Musikpflege und Medienwerkzeuge in Books & Audio zusammen. Ab Beta 23 enthält das gemeinsame Image auch Tracking, CardAndCalSyncer und LiveTV-HD. Diese Dienste lassen sich einzeln aktivieren.
 
 Hörpositionen und Lesestände synchronisieren, Hörspielreihen sortieren und Musikimporte prüfen. Unter **Wartung** lassen sich Zeitfenster und Abhängigkeiten planen. Unter **KI** kannst du Anbieter und Modell je Aufgabe wählen. Alle Bereiche funktionieren auch ohne KI.
 

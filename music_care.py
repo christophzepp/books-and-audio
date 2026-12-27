@@ -96,6 +96,8 @@ def configure(ctx,p):
         if (digest(row[0]) if row else None) != p.get('revision'):
             raise Review('Profil wurde inzwischen geändert. Neu laden.')
         if p.get('remove') is True:
+            from discovery23_index import clear
+            clear(db,service)
             db.execute('DELETE FROM profiles WHERE service=?',(service,))
             for table in ('samples','backup','decisions','series'):
                 db.execute('DELETE FROM '+table+' WHERE service=?',(service,))
@@ -122,6 +124,8 @@ def configure(ctx,p):
         config=dict(url=endpoint,key=key,scope=scope if service in SCOPE else '',
                     tags=sorted(set(tags)),users=sorted(set(users)),days=days)
         if old!=config:
+            from discovery23_index import clear
+            clear(db,service)
             sealed=ctx['seal'](json.dumps(config,sort_keys=True))
             db.execute('INSERT OR REPLACE INTO profiles VALUES (?,?)',(service,sealed))
         db.commit()

@@ -111,6 +111,24 @@ class Transfers(unittest.TestCase):
             self.assertNotIn('test-secret',str(self.invoke('transfer_status')))
             self.assertEqual(music22.handle('metadata_list',{},self.ctx)['entries'][0]['status'],'interrupted')
 
+    def test_bounded_peer_group_requires_all_limits(self):
+        self.enable("slskd")
+        self.peer["files"].append(dict(filename="Record\\Another.mp3",size=5))
+        with patch.object(discovery,"request",return_value=[self.peer]):
+            r=self.invoke("fetch",source="slskd",query=SEARCH,mode="responses")
+        args=dict(ids=[row["id"] for row in r["rows"]],batch=r["batch"])
+        with patch.object(t,"request",return_value=[self.peer]) as req:
+            plan=self.invoke("transfer_group_preview",**args)
+            self.assertEqual(len(plan["rows"]),2)
+            with self.assertRaises(ValueError):self.invoke("transfer_group_confirm",**args,key=plan["key"],authorized=True)
+            self.assertFalse(self.invoke("transfer_status")["jobs"])
+            self.invoke("transfer_settings",enabled=["slskd"],count=5,seconds=300,mb=1,folder="slskd",external="https://external",concurrent=2)
+            plan=self.invoke("transfer_group_preview",**args)
+            with self.assertRaises(ValueError):self.invoke("transfer_group_confirm",**args,key=plan["key"])
+            group=self.invoke("transfer_group_confirm",**args,key=plan["key"],authorized=True)
+            self.assertEqual(len(group["jobs"]),2)
+            self.assertEqual(req.call_count,5)
+
     def test_slskd_batch_id_and_transfer_checked_without_blind_resend(self):
         self.enable('slskd')
         args=self.select('slskd',[self.peer],'responses')
@@ -137,3 +155,14 @@ class Transfers(unittest.TestCase):
             self.assertEqual(ready['state'],'ready',ready)
             self.assertFalse((self.stage/ready['entry']/'source.mp3').samefile(original))
             self.assertEqual(len(self.sent),1)
+            import os,time,imports25_files
+            with patch.object(imports25_files,"DOWNLOAD_WRITE",self.root),music22.database(self.ctx) as db:
+                def action(act,**kw):return t.handle(db,self.api,self.ctx,"empty_"+act,dict(id=j["id"],**kw))
+                old=time.time()-90000
+                os.utime(folder,(old,old))
+                with self.assertRaises(ValueError):action("preview")
+                original.unlink()
+                os.utime(folder,(old,old))
+                plan=action("preview")
+                action("confirm",confirm=True,key=plan["key"])
+                self.assertFalse(folder.exists())

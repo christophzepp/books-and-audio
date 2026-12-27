@@ -134,7 +134,11 @@ def prepare(db,ctx,job,plan):
                 if wait>0:
                     time.sleep(min(wait,1.2))
                 db.put('lastLRCLib',time.time())
-                value=lyric(action)
+                import care24_lyrics
+                if care24_lyrics.settings(db)['enabled']:
+                    value=care24_lyrics.automatic(db,ctx,action)
+                else:
+                    value=lyric(action)
                 if value:
                     record['lyrics']=value
                     count+=1

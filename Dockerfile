@@ -1,12 +1,28 @@
+FROM node:24-trixie-slim AS mcp
+WORKDIR /engine
+COPY third_party/arr-mcp/package*.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
 FROM python:3.13-slim-trixie
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg tzdata beets && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg rsgain tzdata beets python3-pylast libarchive13t64 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY *.py ./
 COPY VERSION ./
 COPY admin_static/ ./admin_static/
+COPY cardcal26_engine/ ./cardcal26_engine/
+COPY dav26_engine/ ./dav26_engine/
+COPY third_party/ ./third_party/
+RUN python originals23.py
+RUN python versions25.py --build && chmod 0444 /app/versions25.json
+COPY --from=mcp /usr/local/bin/node /usr/local/bin/node
+COPY --from=mcp /engine/node_modules ./third_party/arr-mcp/node_modules/
+# The CI test tree is mounted read-only at /src, outside the installed Node engine.
+# Only the integration tests read this setting.
+ENV BA_TEST_ARR=/app/third_party/arr-mcp
+RUN echo '{"action":"info"}' | LOG_LEVEL=silent node third_party/arr-mcp/books.mjs | python -c "import json,sys; assert json.load(sys.stdin)==json.load(open('third_party/arr-mcp/surface.json'))"
 # Empty named volumes inherit these owners on first use.
 RUN install -d -m 0700 -o 1000 -g 1000 /installation /keys /state /state/control /admin-state /admin-state/control
 RUN install -d -m 0700 -o 1000 -g 1000 /music-stage /series-write /series-config

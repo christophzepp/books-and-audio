@@ -9,8 +9,10 @@ import requests
 from music_audio import Review, digest, relative
 from music_lidarr import origin
 
-CLIENTS = ('sabnzbd', 'nzbget', 'qbittorrent', 'transmission', 'deluge', 'utorrent', 'slskd', 'soularr')
+READ_ONLY = ('rtorrent', 'amule')
+CLIENTS = ('sabnzbd', 'nzbget', 'qbittorrent', 'transmission', 'deluge', 'utorrent', 'slskd', 'soularr', *READ_ONLY)
 TORRENT = ('qbittorrent', 'transmission', 'deluge', 'utorrent')
+PEER_CLIENTS = TORRENT + READ_ONLY
 
 
 def configure(db, ctx, p):
@@ -41,6 +43,8 @@ def configure(db, ctx, p):
         ):
             raise Review('Client oder Kategorie unzulässig')
         relative(cfg['prefix'], '/')
+        if cfg['kind'] == 'rtorrent' and not cfg['user'].strip():
+            raise Review('Benutzernamen für den XML-RPC-Zugang angeben')
         for k in ('seed_ratio', 'seed_hours'):
             if type(cfg[k]) not in (int, float) or not 0 <= cfg[k] <= 9999:
                 raise Review('Ungültiges Seedziel')
@@ -80,12 +84,14 @@ class Session:
         self.http = requests.Session()
         self.http.trust_env = False
         self.http.headers['Referer'] = self.base + '/'
+        import care25_transport
+        care25_transport.configure(self.http, readonly=False)
+        care25_transport.basic(self.http,cfg,ctx)
 
     def fetch(self, route, *, raw=False, **kw):
+        import care25_transport
         method = 'POST' if ('data' in kw or 'json' in kw) else 'GET'
-        with self.http.request(
-            method, self.base + route, timeout=(4, 15), stream=True, allow_redirects=False, **kw
-        ) as r:
+        with care25_transport.request(self.http,method,self.base+route,route,kw) as r:
             if r.status_code == 409 and route == '/transmission/rpc' and 'headers' not in kw:
                 sid = r.headers.get('X-Transmission-Session-Id', '')
                 if sid and sid.isprintable():
@@ -116,7 +122,10 @@ def row(ident, name, category, path, state, complete, ratio=None, seconds=None):
 def read(s, cfg):
     kind = cfg['kind']
     auth = (s.user, s.key)
-    if kind == 'sabnzbd':
+    if kind in READ_ONLY:
+        import care23_profiles
+        yield from care23_profiles.read(s, cfg)
+    elif kind == 'sabnzbd':
         for mode in ('queue', 'history'):
             data = s.fetch('/api', params={'apikey': s.key, 'output': 'json', 'mode': mode, 'limit': 500})
             for t in data[mode]['slots']:
@@ -199,7 +208,9 @@ def read(s, cfg):
         ):
             raise Review('Deluge-Anmeldung fehlgeschlagen')
         fields = ['name', 'save_path', 'state', 'label', 'progress', 'ratio', 'seeding_time']
-        reply = s.fetch('/json', json={'method': 'web.update_ui', 'params': [fields, {}], 'id': 2})['result']
+        reply = s.fetch('/json', json={'method': 'web.update_ui', 'params': [fields, {}], 'id': 2})[
+            'result'
+        ]
         for key, t in reply['torrents'].items():
             yield row(
                 key,
@@ -254,7 +265,7 @@ def inspect(cfg, ctx):
                 item['complete']
                 and item.get('path') is not None
                 and cfg['category'] == item['category']
-                and cfg['kind'] not in ('slskd', 'soularr')
+                and cfg['kind'] not in (*READ_ONLY, 'slskd', 'soularr')
             )
             if cfg['kind'] in TORRENT:
                 item['eligible'] = bool(
@@ -270,6 +281,8 @@ def inspect(cfg, ctx):
 
 
 def require_complete(cfg, ctx, source, row_data):
+    if source.get('kind') in READ_ONLY:
+        raise Review('Dieses Clientprofil erlaubt nur Prüfungen')
     if (
         cfg['source'] != row_data['downloadClient']
         or cfg['category'] != source['category']
@@ -302,3 +315,90 @@ def handle(db, ctx, action, p):
     elif action != 'profiles':
         raise Review('Unbekannte Clientaktion')
     return summary(db)
+
+
+def lidarr_defaults(db, api, ctx, p, *, add):
+    """Suggest public profile fields only. Never transfer Lidarr's passwords or change an existing client."""
+    profiles = db.get('clients', {})
+    rows = api.get('downloadclient')
+    if not isinstance(rows, list) or len(rows) > 200:
+        raise Review('Clientliste nicht vollständig lesbar')
+    suggestions = []
+    for row in rows:
+        kind = str(row.get('implementation', '')).lower()
+        name = row.get('name')
+        if (
+            kind not in (*TORRENT, 'sabnzbd', 'nzbget')
+            or not isinstance(name, str)
+            or not name.strip()
+            or len(name) > 80
+            or not name.isprintable()
+            or type(row.get('id')) is not int
+            or row['id'] <= 0
+        ):
+            continue
+        data = {
+            field['name'].lower(): field.get('value')
+            for field in row.get('fields') or []
+            if isinstance(field, dict)
+            and isinstance(field.get('name'), str)
+            and field.get('name').lower()
+            in ('host', 'port', 'usessl', 'username', 'musiccategory', 'category', 'urlbase')
+        }
+        host = data.get('host')
+        port = str(data.get('port', ''))
+        base = data.get('urlbase') or ''
+        if (
+            not isinstance(host, str)
+            or not re.fullmatch(r'[A-Za-z0-9._-]{1,253}|\[[0-9A-Fa-f:]{2,45}\]', host)
+            or not re.fullmatch(r'[0-9]{1,5}', port)
+            or not 1 <= int(port) <= 65535
+            or not isinstance(base, str)
+            or not re.fullmatch(r'[A-Za-z0-9/_-]{0,80}', base)
+            or type(data.get('usessl', False)) is not bool
+        ):
+            continue
+        category = data.get('musiccategory') or data.get('category') or ''
+        user = data.get('username') or ''
+        if any(
+            not isinstance(value, str) or len(value) > 127 or value and not value.isprintable()
+            for value in (category, user)
+        ):
+            continue
+        scheme = 'https' if data.get('usessl') else 'http'
+        url = origin(f'{scheme}://{host}:{port}/' + base.strip('/'))
+        suggestion = dict(
+            name=name,
+            kind=kind,
+            url=url,
+            category=category,
+            user=user,
+            exists=name in profiles,
+            enabled=row.get('enable') is True,
+        )
+        suggestion['revision'] = digest([db.config, row['id'], suggestion])
+        suggestions.append(suggestion)
+    if not add:
+        return {'suggestions': suggestions}
+    match = [s for s in suggestions if s['revision'] == p.get('revision')]
+    if len(match) != 1 or match[0]['exists'] or p.get('confirm') is not True:
+        raise Review('Ein neues, unverändertes Profil zur Übernahme bestätigen')
+    if not p.get('key') or not p.get('category'):
+        raise Review('Zugang und Musikkategorie eingeben')
+    suggested = match[0]
+    configure(
+        db,
+        ctx,
+        dict(
+            name=suggested['name'],
+            kind=suggested['kind'],
+            url=suggested['url'],
+            user=p.get('user', suggested['user']),
+            prefix=p.get('prefix'),
+            key=p['key'],
+            category=p['category'],
+            seed_hours=p.get('seed_hours', 24),
+            seed_ratio=p.get('seed_ratio', 1),
+        ),
+    )
+    return {'ok': True, 'name': suggested['name']}

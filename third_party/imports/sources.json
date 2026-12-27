@@ -1,0 +1,158 @@
+{
+  "rules.py": {
+    "origin": "https://github.com/Lidarr-Helper/lidarr-cleaner/blob/0b93053a0667c30e22cab3e948e1aa9ff851eb6b/rules.py",
+    "sha256": "f0d95563a0d60cea2c1881f7cc11a438c2751727bf7fb196b6dc22881c75ca2c"
+  },
+  "lidarr-cleaner-LICENSE": {
+    "origin": "https://github.com/Lidarr-Helper/lidarr-cleaner/blob/0b93053a0667c30e22cab3e948e1aa9ff851eb6b/LICENSE",
+    "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+  },
+  "../importarr/importarr/triage.py": {
+    "origin": "https://github.com/depau/importarr/blob/f78ad402eada94edfccf5e9846ef5727a8a791d7/importarr/triage.py",
+    "sha256": "8e147c9425c084d3719468fc858b96a99e0ea949082d1d78f45bbbcde5f16084"
+  },
+  "../importarr/LICENSE": {
+    "origin": "https://github.com/depau/importarr/blob/f78ad402eada94edfccf5e9846ef5727a8a791d7/LICENSE",
+    "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+  },
+  "matching.py": {
+    "origin": "https://github.com/aschulenberg/lidarr-ai-import/blob/2a34646456006ee917c35016a80a4b9555d82e71/lidarr_ai_import/matching.py",
+    "sha256": "82dec21d74d6caa57464bd46cd09feacc364f996125458c96845cff5d14fccd5"
+  },
+  "beets-config.yaml": {
+    "origin": "https://github.com/sovereignalmida/beets-lidarr-mapper/blob/6480c447a5e68debf1efda7106fb5f6688c02b53/scripts/beets-config.yaml",
+    "sha256": "8649af1f89b0243bbe3c75b503ae35884f29d1c275616c1fcc0116662a04a81b"
+  },
+  "THIRD_PARTY_NOTICES.md": {
+    "origin": "https://github.com/sovereignalmida/beets-lidarr-mapper/blob/6480c447a5e68debf1efda7106fb5f6688c02b53/THIRD_PARTY_NOTICES.md",
+    "sha256": "289b6f49267da6f48f163beef3958ad3aa506746d8ded86d2509f97c38ef0a56"
+  },
+  "beets-lidarr-mapper-LICENSE": {
+    "origin": "https://github.com/sovereignalmida/beets-lidarr-mapper/blob/6480c447a5e68debf1efda7106fb5f6688c02b53/LICENSE",
+    "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+  },
+  "lidarr_api.py": {
+    "origin": "https://github.com/Lidarr-Helper/lidarr-cleaner/blob/0b93053a0667c30e22cab3e948e1aa9ff851eb6b/lidarr_api.py",
+    "excerpt_lines": [
+      [
+        81,
+        87
+      ],
+      [
+        97,
+        161
+      ]
+    ],
+    "original_sha256": "f93cb2cb58e115a33247eb8235b5b38015e8711c5eb1ca9fd5429bd907d3a0e4",
+    "sha256": "a5a820206c4ec7e2db33f8f5a26af133e5cdbf8cba9b66ec460aa334f80739f3"
+  },
+  "loose_tracks.py": {
+    "origin": "https://github.com/Lidarr-Helper/lidarr-cleaner/blob/0b93053a0667c30e22cab3e948e1aa9ff851eb6b/loose_tracks.py",
+    "excerpt_lines": [
+      [
+        30,
+        79
+      ],
+      [
+        298,
+        315
+      ]
+    ],
+    "original_sha256": "bba20465ebb4c06441f484a73f6ffbc0b9fa9071fe91b613dfbb46449600cd6f",
+    "sha256": "21589c22fe3f1b076c909596f8f1f051360836eec500bda9be5d9c988819a176"
+  },
+  "queue_check.py": {
+    "origin": "https://github.com/Lidarr-Helper/lidarr-cleaner/blob/0b93053a0667c30e22cab3e948e1aa9ff851eb6b/queue_check.py",
+    "excerpt_lines": [
+      [
+        88,
+        90
+      ],
+      [
+        100,
+        116
+      ]
+    ],
+    "original_sha256": "0309595b587d97b2c7d5896ba4d2e917b03545a51b0c30375cd1b351472b6de5",
+    "sha256": "3cbdc407c5ad44286522c556ba582289aaec8f1c18ed7985a8a063b1d5c51ac4"
+  },
+  "beets_step.py": {
+    "origin": "https://github.com/Lidarr-Helper/lidarr-cleaner/blob/0b93053a0667c30e22cab3e948e1aa9ff851eb6b/beets_step.py",
+    "excerpt_lines": [
+      [
+        84,
+        84
+      ],
+      [
+        87,
+        114
+      ]
+    ],
+    "original_sha256": "44be7f4c05458bd48a0e8469a7b48ec199962fc06dc8b4d3fb478f0de41911e7",
+    "sha256": "7adcfb327f41f4f5ba5c439e616fac7a248f567c2c8bd8d9960746ead036b102"
+  },
+  "file_system.py": {
+    "origin": "https://github.com/Lidarr-Helper/lidarr-cleaner/blob/0b93053a0667c30e22cab3e948e1aa9ff851eb6b/file_system.py",
+    "excerpt_lines": [
+      [
+        25,
+        25
+      ]
+    ],
+    "original_sha256": "8285de37bdf766e834ea07568debc7501087ef2276566e9d8969a8525441cb9b",
+    "sha256": "b255ebb1ec75b1a4387c6cde4a987332832dc9a0828694a6e5aa8bec61d16656"
+  },
+  "cleanup.py": {
+    "origin": "https://github.com/Lidarr-Helper/lidarr-cleaner/blob/0b93053a0667c30e22cab3e948e1aa9ff851eb6b/cleanup.py",
+    "excerpt_lines": [
+      [
+        34,
+        67
+      ]
+    ],
+    "original_sha256": "33efbaebb1cc247111877dd2eff2697383c85079aadb727096dba4648594c320",
+    "sha256": "509914bca7d70aa06074c6f945e6981ccb8832a71c5dfe263506b15471210735"
+  },
+  "beets-remaining.sh": {
+    "origin": "https://github.com/sovereignalmida/beets-lidarr-mapper/blob/6480c447a5e68debf1efda7106fb5f6688c02b53/scripts/beets_lidarr_cleanup.sh",
+    "excerpt_lines": [
+      [
+        62,
+        63
+      ]
+    ],
+    "adapted": true,
+    "original_sha256": "b9eff660f50e1969b1b5c6b92e54e0ff6ec1cd3ccf0d052677e1e4484f1f0535",
+    "sha256": "92b1c2cf86e4b03e215e39bd819216eba0da1362cbccf3d9bd4f18eed4e3fc2b"
+  },
+  "candidates.py": {
+    "origin": "https://github.com/aschulenberg/lidarr-ai-import/blob/2a34646456006ee917c35016a80a4b9555d82e71/lidarr_ai_import/candidates.py",
+    "sha256": "530a599e166037f518d47f7f4e3a331d8d0b692e0e799d8ba40949cba26e60c1"
+  },
+  "ai/base.py": {
+    "origin": "https://github.com/aschulenberg/lidarr-ai-import/blob/2a34646456006ee917c35016a80a4b9555d82e71/lidarr_ai_import/ai/base.py",
+    "excerpt_lines": [
+      [
+        1,
+        1
+      ],
+      [
+        6,
+        48
+      ]
+    ],
+    "original_sha256": "551d0bcb64dbd30a1999f6f825973e812e8d8b085210209dac9c204604585991",
+    "sha256": "e251e465d07f801342116d754c8b70b5aa5d7954e86a268545a5421cce2b4ace"
+  },
+  "held.py": {
+    "origin": "https://github.com/Lidarr-Helper/lidarr-cleaner/blob/0b93053a0667c30e22cab3e948e1aa9ff851eb6b/pipeline.py",
+    "excerpt_lines": [
+      [
+        304,
+        339
+      ]
+    ],
+    "original_sha256": "51cc50ffd83908859877043d606fc8d0d8a8d038ffb24fd4dfc06dea7e25cdad",
+    "sha256": "1a07f7774b7e45cc96c0e554651aa13c8dfb732855c9ed5a12f01b8502292592"
+  }
+}

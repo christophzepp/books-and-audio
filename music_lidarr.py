@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import re
+import time
 from urllib.parse import urlsplit
 
 import requests
@@ -33,8 +34,11 @@ class MissingResource(RuntimeError):
     pass
 
 
-def request(url, params, headers, data=None, method=None, auth=None):
+def request(url, params, headers, data=None, method=None, auth=None, *, status_only=False, read_timeout=20):
+    import care25_transport
     with requests.Session() as session:
+        care25_transport.configure(session, readonly=data is None and method in (None, 'GET'))
+        read_timeout = care25_transport.timeout(read_timeout)
         session.trust_env = False
         with session.request(
             method or ('GET' if data is None else 'POST'),
@@ -45,8 +49,10 @@ def request(url, params, headers, data=None, method=None, auth=None):
             auth=auth,
             stream=True,
             allow_redirects=False,
-            timeout=(4, 20),
+            timeout=(4, read_timeout),
         ) as response:
+            if status_only:
+                return response.status_code
             if response.status_code == 404:
                 raise MissingResource('Dienst meldet HTTP 404')
             if response.status_code not in (200, 201, 202, 204):
@@ -69,12 +75,37 @@ class Lidarr:
 
     def call(self, route, params=None, data=None):
         cfg = self.cfg
-        return request(
-            origin(cfg['url']) + '/api/v1/' + route,
-            params,
-            {'X-Api-Key': self.ctx['unseal'](cfg['secret'])},
-            data,
-        )
+        timeout = cfg.get('imports24', {}).get('manual_timeout' if route=='manualimport' else 'timeout', 20)
+        # Lidarr Cleaner lidarr_api.LidarrClient: distinct bounds for unavailable
+        # hosts and server faults. Never replay a mutation or a TLS/auth error.
+        rules = cfg.get('imports24', {})
+        remaining = {k:rules.get(k, 0) for k in ('connect_retries','service_retries')}
+        started = time.monotonic()
+        while True:
+            try:
+                return request(
+                    origin(cfg['url']) + '/api/v1/' + route,
+                    params,
+                    {'X-Api-Key': self.ctx['unseal'](cfg['secret'])},
+                    data,
+                    **({'read_timeout': timeout} if timeout!=20 else {}),
+                )
+            except (requests.RequestException, RuntimeError) as exc:
+                if data is not None or isinstance(exc, requests.exceptions.SSLError):
+                    raise
+                if isinstance(exc, (requests.ConnectionError, requests.ConnectTimeout)):
+                    kind = 'connect_retries'
+                elif isinstance(exc,requests.Timeout) or re.fullmatch(r'Dienst meldet HTTP (?:429|50[0234])',str(exc)):
+                    kind = 'service_retries'
+                else:
+                    raise
+                delay = rules.get('read_delay',1)
+                if not remaining[kind] or time.monotonic() - started + delay > 90:
+                    raise
+                remaining[kind]-=1
+                time.sleep(delay)
+                if self.ctx.get('media_allowed') and not self.ctx['media_allowed']():
+                    raise Review('Medienfenster vor der Wiederholung geschlossen.') from None
 
     def active_sab(self, row):
         cfg = self.cfg
@@ -191,6 +222,9 @@ class Lidarr:
         profile = self.get(f'qualityprofile/{positive(artist["qualityProfileId"])}')
         preview = self.preview(row)
         result = compare(cfg, row, entries, album, artist, release, tracks, files, preview, profile)
+        from imports23 import inspect_plan
+
+        inspect_plan(cfg, artist, album, preview, row, result)
         if not origins or any(
             e.get('albumId') != album['id'] for e in histories if e.get('eventType') == 'grabbed'
         ):
@@ -249,6 +283,10 @@ class Lidarr:
         if job.get('receipt') and receipt != job['receipt']:
             return False
         job['receipt'] = receipt
+        if plan.get('takeout_upgrade'):
+            from imports24_upgrade import receipt as check_takeout
+
+            check_takeout(self.cfg, job, release, tracks, files)
         if plan.get('reimport'):
             from music_metadata import check_library_receipt
 

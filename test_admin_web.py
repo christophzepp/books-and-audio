@@ -241,7 +241,7 @@ class MainStartupTests(unittest.TestCase):
         store=MagicMock()
         module=types.ModuleType('admin_store'); module.AdminStore=store
         env={'ADMIN_STATE_DIR':'/fixture-state','ADMIN_KEY_FILE':'/fixture-key','ADMIN_PORT':'18790','ADMIN_HOST':'127.0.0.1','ADMIN_ALLOWED_HOSTS':'127.0.0.1','ADMIN_COOKIE_SECURE':'0'}
-        with patch.dict(os.environ,env), patch('sys.argv',['admin_web.py']), patch.dict('sys.modules',{'admin_store':module}), patch.object(web,'Auth') as auth, patch.object(web.http.server,'ThreadingHTTPServer',return_value=server) as listener, patch.object(web.signal,'signal'), patch('builtins.print'):
+        with patch.dict(os.environ,env), patch('sys.argv',['admin_web.py']), patch.dict('sys.modules',{'admin_store':module}), patch.object(web,'Auth') as auth, patch.object(web,'LocalAdminServer',return_value=server) as listener, patch.object(web.signal,'signal'), patch('builtins.print'):
             self.assertEqual(web.main(),0)
         auth.assert_called_once_with('/fixture-state')
         store.assert_called_once_with('/fixture-state','/fixture-key')
@@ -252,14 +252,14 @@ class MainStartupTests(unittest.TestCase):
     def test_health_main_only_checks_local_http(self):
         connection=MagicMock(); response=connection.getresponse.return_value
         response.status=200;response.read.return_value=b'{"ok":true}'
-        with patch.dict(os.environ,{'ADMIN_PORT':'18790'}), patch('sys.argv',['admin_web.py','--health']), patch('http.client.HTTPConnection',return_value=connection) as client, patch.object(web,'Auth') as auth, patch.object(web.http.server,'ThreadingHTTPServer') as listener:
+        with patch.dict(os.environ,{'ADMIN_PORT':'18790'}), patch('sys.argv',['admin_web.py','--health']), patch('http.client.HTTPConnection',return_value=connection) as client, patch.object(web,'Auth') as auth, patch.object(web,'LocalAdminServer') as listener:
             self.assertEqual(web.main(),0)
         client.assert_called_once_with('127.0.0.1',18790,timeout=5)
         connection.request.assert_called_once_with('GET','/health')
         connection.close.assert_called_once_with()
         auth.assert_not_called();listener.assert_not_called()
     def test_health_failure_returns_nonzero_without_starting_listener(self):
-        with patch('sys.argv',['admin_web.py','--health']), patch('http.client.HTTPConnection',side_effect=OSError('fixture unavailable')), patch.object(web.http.server,'ThreadingHTTPServer') as listener:
+        with patch('sys.argv',['admin_web.py','--health']), patch('http.client.HTTPConnection',side_effect=OSError('fixture unavailable')), patch.object(web,'LocalAdminServer') as listener:
             self.assertEqual(web.main(),1)
         listener.assert_not_called()
 

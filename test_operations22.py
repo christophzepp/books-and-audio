@@ -68,6 +68,15 @@ class Cases(unittest.TestCase):
         self.assertTrue(self.ops.poll(i)["result"]["yes"])
         self.assertFalse(self.ops.journal())
 
+    def test_replay_export_only_available_once(self):
+        for seconds in (0, 121):
+            job=self.ops.submit("music22","discovery_plus_pow_policy_replay",{})
+            self.ops.claim("music22")
+            self.ops.finish(job,{"rows":["private"]})
+            self.now+=dt.timedelta(seconds=seconds)
+            self.assertEqual(self.ops.poll(job)["state"],"error" if seconds else "done")
+            self.assertNotIn("private",json.dumps(self.ops.poll(job)))
+
     def test_rpc_redaction_and_recovery(self):
         i=self.ops.submit("music22","edit",{})
         def issue(*args):

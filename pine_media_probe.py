@@ -296,6 +296,27 @@ def download_full(url,directory):
     finally:session.close()
 
 
+def _probe_path(full_probe):
+    # The isolated, time-limited child receives no provisioning settings or
+    # network credentials. Only select already verified local programs here.
+    default=os.environ.get('PATH','/usr/bin:/bin')
+    if not full_probe or not (os.getenv('BA_FFMPEG_DIR') or os.getenv('BA_FFMPEG_AUTO_DOWNLOAD')):
+        return default
+    try:
+        from codec25 import program
+    except ModuleNotFoundError as exc:
+        if exc.name not in ('codec25','music_audio'):
+            raise
+        return default
+    binary=program('ffprobe',provision=False)
+    if binary=='ffprobe':
+        return default
+    directory=str(Path(binary).parent)
+    if os.pathsep in directory:
+        raise ValueError('ffprobe_unavailable')
+    return directory
+
+
 def packet_measurement(path):
     """Sum every demuxed MP3 packet duration; never extrapolate file bitrate."""
     binary=shutil.which('ffprobe')
@@ -497,7 +518,7 @@ def measure(url, timeout_seconds=12.0, *, full_probe=False,previous_evidence=Non
             if len(encoded)>65536:return {'known':False,'reason':'invalid_probe_input'}
             process=subprocess.Popen([str(executable),str(script),'--worker'],stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True,
-                env={'PYTHONDONTWRITEBYTECODE':'1','PATH':os.environ.get('PATH','/usr/bin:/bin'),'LANG':'C.UTF-8'})
+                env={'PYTHONDONTWRITEBYTECODE':'1','PATH':_probe_path(full_probe),'LANG':'C.UTF-8'})
             output,_=process.communicate(input=encoded,timeout=timeout_seconds)
             if process.returncode or not 0<len(output)<=32768:return {'known':False,'reason':'probe_failed'}
             result=json.loads(output)
@@ -531,5 +552,3 @@ if __name__=='__main__':
         result=worker_result(payload['url'],full_probe=payload['full_probe'],directory=directory,previous_evidence=payload['previous_evidence'])
     except Exception: result={'known':False,'reason':'probe_failed'}
     print(json.dumps(result,sort_keys=True,separators=(',',':'),allow_nan=False))
-
-

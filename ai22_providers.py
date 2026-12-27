@@ -102,6 +102,9 @@ def _request(profile, key, path, body, deadline, *, stream=False, catalog=False)
             if response.status != 200:
                 raise AIError('http_' + str(response.status))
             data = bytearray()
+            if stream:
+                from rationale25 import Live
+                progress = Live(proto, key)
             while True:
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -114,6 +117,8 @@ def _request(profile, key, path, body, deadline, *, stream=False, catalog=False)
                 data.extend(chunk)
                 if len(data) > MAX_RESPONSE:
                     raise AIError('size')
+                if stream:
+                    progress.update(data)
         return _stream(data, proto) if stream else json.loads(data)
     except AIError:
         raise
@@ -185,6 +190,11 @@ def models(profile, key):
     return sorted(result)[:2000]
 
 
+def keep_alive(profile):
+    minutes=profile.get('keep_alive_minutes',2)
+    return f'{minutes}m' if minutes else 0
+
+
 def _check_ollama(p,key,model,deadline):
     if p['local']:
         # A local API may relay prompts to Ollama Cloud.
@@ -205,7 +215,7 @@ def complete(p, key, model, system, prompt, options, deadline):
     if proto == 'ollama':
         _check_ollama(p,key,model,deadline)
         body = {'model': model, 'messages': turns, 'format': 'json', 'stream': stream,
-                'keep_alive': '2m', 'options': {'temperature': temp, 'num_predict': tokens,
+                'keep_alive': keep_alive(p), 'options': {'temperature': temp, 'num_predict': tokens,
                                                 'num_ctx': p['context']}}
         if model.lower().startswith(('qwen3', 'deepseek-r1')):
             body['think'] = False
@@ -265,7 +275,9 @@ def capability(p, key, model, name, deadline):
     if name == 'embedding':
         if openai or protocol == 'ollama':
             url = '/embeddings' if openai else '/api/embed'
-            raw = _request(p, key, url, {'model':model, 'input':'Test'}, deadline)
+            probe={'model':model, 'input':'Test'}
+            if not openai: probe['keep_alive']=keep_alive(p)
+            raw = _request(p, key, url, probe, deadline)
             values = raw['data'][0]['embedding'] if openai else raw['embeddings'][0]
         elif protocol == 'gemini':
             raw = _request(p,key,'/models/'+quote(model,safe='')+':embedContent',
@@ -320,6 +332,7 @@ def capability(p, key, model, name, deadline):
         if openai:
             body['max_completion_tokens' if protocol == 'openai' else 'max_tokens']=128
         else:
+            body['keep_alive']=keep_alive(p)
             body['options']={'num_predict':128,'num_ctx':p['context']}
         if not vision:
             body['tools']=[{'type':'function','function':tool}]

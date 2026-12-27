@@ -26,7 +26,7 @@ from music_lidarr import positive
 import music_metadata as meta
 
 KINDS = ('mixed', 'takeout', 'fallback', 'client', 'tidarr')
-EDITABLE = ('artist', 'albumartist', 'album', 'title', 'discnumber', 'tracknumber')
+EDITABLE = ('artist', 'albumartist', 'album', 'title', 'discnumber', 'tracknumber', 'genre')
 
 
 def check_window(ctx):
@@ -59,6 +59,9 @@ def configure(db, p):
         interval = positive(p.get('interval', 3600))
         if not 300 <= interval <= 604800:
             raise Review('Eingangsintervall zwischen 300 und 604800 Sekunden wählen')
+        minimum = p.get('minimum_age',0)
+        if type(minimum) is not int or not 0<=minimum<=604800:
+            raise Review('Mindestalter zwischen 0 und 604800 Sekunden wählen')
         entry = dict(
             kind=kind,
             folder=folder,
@@ -68,13 +71,15 @@ def configure(db, p):
             auto=p.get('auto') is True,
             at=0,
         )
+        if minimum:
+            entry['minimum_age'] = minimum
         if kind == 'tidarr':
             entry['category'] = 'music'
             entry['scope'] = digest(db.config)
         if kind == 'client':
             source = p.get('client')
             profile = db.get('clients', {}).get(source)
-            if not profile or profile['kind'] in ('soularr', 'slskd') or source == cfg['client']:
+            if not profile or profile['kind'] in ('soularr', 'slskd', 'rtorrent', 'amule') or source == cfg['client']:
                 raise Review('Ein separates prüfbares Downloadprofil auswählen')
             if not profile.get('category'):
                 raise Review('Clientprofil benötigt eine eindeutige Kategorie')
@@ -89,7 +94,7 @@ def profile_revision(entry):
     return digest({k: v for k, v in entry.items() if k not in ('at', 'error', 'count')})
 
 
-def queue(db, files, channel, revision, source):
+def queue(db, files, channel, revision, source, *, preview=False):
     known = db.get('staged', {})
     pending = db.get('batch', [])
     identities = {j['id'] for j in pending}
@@ -113,7 +118,8 @@ def queue(db, files, channel, revision, source):
         )
         identities.add(key)
         added += 1
-    db.put('batch', pending)
+    if not preview:
+        db.put('batch', pending)
     return {'added': added, 'total': len(files), 'pending': len(pending)}
 
 
@@ -199,14 +205,22 @@ def tidarr(db, event):
     return dict(ok=True, count=len(files))
 
 
-def inspect_folder(db, api, ctx, name):
+def inspect_folder(db, api, ctx, name, *, preview=False):
+    from imports25_audio import allowed
+    from imports25_held import protect_paths
+    held=protect_paths(db)
+    extra=allowed(db)
     from music22 import DOWNLOADS
     from music_clients import inspect
+    from imports24 import guard
 
     cfg = db.config
     entry = db.get('inputs', {}).get(name)
     if not entry or not entry['enabled']:
         raise Review('Aktiven Eingang auswählen')
+    if guard(cfg,entry['folder']):
+        raise Review('Geschützter Eingangsordner.')
+    quiet = max(cfg['quiet'],entry.get('minimum_age',0))
     check_window(ctx)
     if any(
         PurePosixPath(entry['folder']).is_relative_to(x) or PurePosixPath(x).is_relative_to(entry['folder'])
@@ -215,6 +229,8 @@ def inspect_folder(db, api, ctx, name):
         raise Review('Ordner überschneidet sich mit der Bibliothek oder dem Arbeitsbereich')
     base = relative(entry['folder'], cfg['inbox'])
     if entry['kind'] == 'tidarr':
+        if preview:
+            raise Review('Für Tidarr die vorgemerkten Meldungen ansehen.')
         if entry['scope'] != digest(cfg):
             raise Review('Musikprofil geändert. Tidarr-Eingang erneut bestätigen.')
         inbox = db.get('tidarr_events', [])
@@ -227,6 +243,8 @@ def inspect_folder(db, api, ctx, name):
         jobs = api.queue()
         selected = []
         for path in event['files']:
+            if guard(cfg,path):
+                raise Review('Geschützte Datei im Tidarr-Auftrag.')
             check_window(ctx)
             suffix = relative(path, entry['folder'])
             if any(norm(term) in norm(str(suffix)) for term in cfg['exclude']):
@@ -234,7 +252,7 @@ def inspect_folder(db, api, ctx, name):
             check_overlap(PurePosixPath(path), jobs, None, None)
             with opened(DOWNLOADS, base / suffix) as fd:
                 st = os.fstat(fd)
-            if st.st_size <= 0 or st.st_mtime > time.time() - cfg['quiet']:
+            if st.st_size <= 0 or st.st_mtime > time.time() - quiet:
                 raise Review('Tidarr-Datei ist noch nicht vollständig oder in der Ruhezeit')
             selected.append(dict(path=path, stamp=stamp(st), folder=path, download=None))
         if sum(item['stamp'][2] for item in selected) > cfg['max_mb'] * 1048576:
@@ -260,25 +278,32 @@ def inspect_folder(db, api, ctx, name):
         raise Review('Mehr als 50 Clientordner. Die Eingänge weiter aufteilen.')
     for folder, client_id in locations:
         absolute = PurePosixPath(cfg['inbox']) / folder
+        if guard(cfg,absolute):
+            continue
+        if any(absolute.is_relative_to(h) for h in held):
+            continue
         check_overlap(absolute, lidarr_jobs, entry.get('client'), client_id)
         check_window(ctx)
-        entries = inventory(DOWNLOADS, folder, cfg, allow_empty=True)
+        entries = inventory(DOWNLOADS, folder, dict(cfg,quiet=quiet), allow_empty=True)
         for filename, proof in sorted(entries.items()):
-            if Path(filename).suffix[1:].lower() not in cfg['formats']:
+            if guard(cfg,absolute / filename) or any((absolute/filename).is_relative_to(h) for h in held):
+                continue
+            if Path(filename).suffix[1:].lower() not in cfg['formats'] and Path(filename).suffix.lower() not in extra:
                 continue
             if any(norm(term) in norm(filename) for term in cfg['exclude']):
                 continue
             matches.append(
                 dict(path=str(absolute / filename), stamp=proof, download=client_id, folder=str(absolute))
             )
-    return queue(db, matches, name, profile_revision(entry), 'download')
+    return queue(db, matches, name, profile_revision(entry), 'download',preview=preview)
 
 
-def unmapped(db, api, ctx, p):
+def unmapped(db, api, ctx, p, *, groups=None):
     from music22 import LIBRARY
 
     check_window(ctx)
-    groups = unassigned(db.config, api)
+    if groups is None:
+        groups = unassigned(db.config, api)
     ids = p.get('ids')
     if not isinstance(ids, list) or not 1 <= len(ids) <= 20 or any(k not in groups for k in ids):
         raise Review('Auswahl ungültig oder Ordner seit der Vorschau geändert')
@@ -299,23 +324,43 @@ def unmapped(db, api, ctx, p):
     return queue(db, matches, 'Lidarr', digest(db.config), 'library')
 
 
-def validate(db, api, ctx, task):
+def validate(db, api, ctx, task, *, groups=None):
     from music22 import DOWNLOADS, LIBRARY
     from music_clients import require_complete
+    from imports24 import guard
 
     check_window(ctx)
     cfg = db.config
     file = task['file']
+    if guard(cfg,file.get('path')):
+        raise Review('Geschützte Quelldatei.')
     if task['config'] != digest(cfg):
         raise Review('Importprofil geändert, neuen Stapel bilden')
-    if task['source'] == 'read':
+    if task['source'] in ('read', 'unindexed'):
         root, base = LIBRARY, cfg['library']
+    elif task['source']=='tagroot':
+        from imports25_review import tag_file,BASE
+        if tag_file(db,ctx,file['alias'],file['name'])!=file:
+            raise Review('Datei im zusätzlichen Prüfordner geändert.')
+        root=BASE/file['alias']
+        base=str(root)
+    elif task['source']=='reassign':
+        from imports25_review import files
+        if file not in files(db,api,ctx,file):
+            raise Review('Warteschlangendatei wurde inzwischen geändert.')
+        root,base=DOWNLOADS,cfg['inbox']
     elif task['source'] == 'library':
-        group = unassigned(cfg, api).get(file['group'])
+        group = (unassigned(cfg, api) if groups is None else groups).get(file['group'])
         record = (file['file_id'], PurePosixPath(file['path']).name, file['stamp'][2])
         if not group or group['folder'] != file['folder'] or record not in group['files']:
             raise Review('Datei in Lidarr inzwischen zugeordnet oder verändert')
         root, base = LIBRARY, cfg['library']
+    elif task['source'] == 'recovery':
+        from imports23_matches import recovery_file
+
+        if recovery_file(db, api, ctx, file['job'], file['index']) != file:
+            raise Review('Der fehlgeschlagene Download hat sich geändert')
+        root, base = DOWNLOADS, cfg['inbox']
     elif task['source'] == 'manual':
         root, base = DOWNLOADS, cfg['inbox']
         target = PurePosixPath(file['path'])
@@ -349,12 +394,13 @@ def validate(db, api, ctx, task):
 
 
 def manual(db, api, ctx, p, root, rel):
+    from imports25_audio import allowed
     path = p['path']
     with opened(root, rel) as fd:
         st = os.fstat(fd)
     if st.st_mtime > time.time() - db.config['quiet']:
         raise Review('Ruhezeit noch nicht erreicht')
-    if rel.suffix.lower() not in ('.mp3', '.flac'):
+    if rel.suffix.lower() not in ('.mp3', '.flac') and rel.suffix.lower() not in allowed(db):
         raise Review('Nur MP3 und FLAC zulässig')
     item = dict(path=path, stamp=stamp(st))
     source = 'read' if p.get('source') == 'library' else 'manual'
@@ -379,6 +425,8 @@ def submit(db, ctx, row, p):
     proposal = {k: p[k] for k in ('artist', 'album', 'track', 'revision', 'id')}
     if row.get('source') == 'library':
         proposal['reimport'] = True
+        if p.get('rescan') is True:
+            proposal['rescan'] = True
     tasks.append(
         dict(
             id=digest(proposal),
@@ -398,6 +446,9 @@ def work(db, api, ctx, task):
     row = meta.create(db, rel.name, task['file']['stamp'][2])
     if task['source'] == 'read':
         row.update(source='library')
+    elif task['source'] == 'unindexed':
+        # A local disk discovery is not proof of a Lidarr assignment. No direct import.
+        row.update(source='library', batch=task)
     else:
         row.update(batch=task, source=task['source'])
     path = meta.path_of(row)
@@ -477,17 +528,40 @@ def staged_before_trial(db, api, ctx):
 
 def resolve_automatic(db, api, ctx, row):
     """Only import exact album-release and track IDs through Lidarr, never a score alone."""
+    from imports23 import partial_allowed
+
     tags = row['proof']['tags']
-    if not tags['musicbrainz_albumid'] or not tags['musicbrainz_releasetrackid']:
+    if (db.config.get('imports24',{}).get('takeout_flac')
+            and all(tags.get(k) for k in ('musicbrainz_albumid','musicbrainz_trackid','musicbrainz_releasetrackid'))):
+        from imports24_upgrade import attempt
+
+        if attempt(db,api,ctx,row):
+            return
+    if not tags['musicbrainz_albumid'] or not tags['musicbrainz_releasetrackid'] or (
+        db.config.get('imports24',{}).get('expanded') and db.config.get('imports24',{}).get('tag_match')
+        and not tags.get('title')):
+        if db.config.get('imports24',{}).get('tag_match'):
+            from imports24_matching import strict_target
+
+            p, ids = strict_target(db,api,ctx,row)
+            check_window(ctx)
+            plan = meta.propose(db,api,row,p)
+            if any(plan['actions'][0]['tags'][k]!=uid for k,uid in ids.items()):
+                raise Review('Zuordnung bei der Gegenprüfung geändert.')
+            row['preview'] = p['revision'] = plan['revision']
+            meta.store(db,row)
+            check_window(ctx)
+            meta.submit(db,api,ctx,row,p)
         return
-    path = str(PurePosixPath(db.config['stage']) / row['id'])
+    path = str(PurePosixPath(db.config['stage']) / meta.relative_entry(row))
     check_window(ctx)
     matches = [
         r
         for r in api.get(
             'manualimport', folder=path, filterExistingFiles='true', replaceExistingFiles='false'
         )
-        if r['path'] == path + '/' + meta.path_of(row).name and not r.get('rejections')
+        if r['path'] == path + '/' + meta.path_of(row).name
+        and (not r.get('rejections') or partial_allowed(db, row, r) or db.config.get('imports24',{}).get('loose_score'))
     ]
     if len(matches) != 1 or len(matches[0].get('tracks') or []) != 1:
         return
@@ -521,6 +595,9 @@ def tick(db, api, ctx, now):
             if task['id'] not in db.get('staged', {}):
                 if task['source'] == 'correction':
                     apply(db, api, ctx, task['proposal'])
+                elif task['source']=='assign25':
+                    from imports25_assignment import run
+                    run(db,api,ctx,task['proposal'])
                 elif task['source'] == 'submit':
                     proposal = task['proposal']
                     row = db.get('audio-entry:' + proposal['id'])
@@ -538,6 +615,10 @@ def tick(db, api, ctx, now):
                 else 'Prüfung unterbrochen. Arbeitskopien kontrollieren.'
             )
         db.put('batch', tasks)
+        from imports25_results import emit
+        issue=task['state']=='review'
+        emit(db,ctx,kind='Arbeitskopie',outcome='Prüfung' if issue else 'Auftrag bearbeitet',
+             title=task.get('channel'),selection=task['id'],error=issue,at=now)
         return
     if staged_before_trial(db, api, ctx):
         return
@@ -559,9 +640,9 @@ def tick(db, api, ctx, now):
         break
 
 
-def verify_row(db, api, ctx, row):
+def verify_row(db, api, ctx, row, *, groups=None):
     if row.get('batch'):
-        validate(db, api, ctx, row['batch'])
+        validate(db, api, ctx, row['batch'], groups=groups)
     path = meta.path_of(row)
     if (
         row['status'] != 'inspected'
@@ -575,7 +656,7 @@ def verify_row(db, api, ctx, row):
     return path
 
 
-def desired(db, api, row, p):
+def desired(db, api, row, p, *, edition_change=False):
     if not p.get('album'):
         desired = p['tags']
         if not isinstance(desired, dict) or not desired.keys() <= set(EDITABLE):
@@ -586,6 +667,10 @@ def desired(db, api, row, p):
         if info['id'] != actor or set(info.get('tags', [])) & set(db.config['protected_tags']):
             raise Review('Geschützter Künstler')
         album, release, tracks, _ = api.album(dict(artistId=actor, albumId=positive(p['album'])))
+        if 'edition' in p and (
+            positive(p['edition']) != release['id'] or p.get('release_mbid') != release.get('foreignReleaseId')
+        ):
+            raise Review('Die empfohlene Ausgabe wurde inzwischen geändert.')
         tags = row['proof']['tags']
         candidates = [
             t
@@ -601,6 +686,12 @@ def desired(db, api, row, p):
         if len(candidates) != 1:
             raise Review('Keine eindeutige Position innerhalb dieser Ausgabe')
         chosen = candidates[0]
+        if 'edition' in p and (
+            chosen.get('hasFile') is not False
+            or chosen.get('trackFileId')
+            or chosen.get('albumReleaseId', release['id']) != release['id']
+        ):
+            raise Review('Titelposition inzwischen belegt oder geändert.')
         if (
             abs(row['proof']['samples'] / row['proof']['rate'] * 1000 - chosen['duration'])
             > db.config['tolerance_ms']
@@ -617,7 +708,13 @@ def desired(db, api, row, p):
             musicbrainz_trackid=chosen['foreignRecordingId'],
             musicbrainz_releasetrackid=chosen['foreignTrackId'],
         )
-        if any(tags.get(k) and tags[k] != v for k, v in desired.items() if k.startswith('musicbrainz_')):
+        if edition_change:
+            if (not p.get('edition') or not tags.get('musicbrainz_trackid')
+                    or tags['musicbrainz_trackid']!=desired['musicbrainz_trackid']
+                    or not tags.get('musicbrainz_albumid') or not tags.get('musicbrainz_releasetrackid')
+                    or tags['musicbrainz_albumid']==desired['musicbrainz_albumid']):
+                raise Review('Ausgabewechsel ohne identische Aufnahme gesperrt')
+        elif any(tags.get(k) and tags[k] != v for k, v in desired.items() if k.startswith('musicbrainz_')):
             raise Review('MusicBrainz-Zuordnung widerspricht der gewählten Ausgabe')
     if any(
         not isinstance(v, str) or not v.strip() or len(v) > 400 or not v.isprintable()
@@ -627,7 +724,7 @@ def desired(db, api, row, p):
     return {k: v for k, v in desired.items() if v != row['proof']['tags'].get(k)}
 
 
-def proposal(db, api, ctx, p):
+def proposal(db, api, ctx, p, *, groups=None,edition_change=False):
     ids = p.get('ids')
     if (
         not isinstance(ids, list)
@@ -641,8 +738,8 @@ def proposal(db, api, ctx, p):
         row = db.get('audio-entry:' + ident)
         if not row or row.get('derived') or row.get('parent'):
             raise Review('Ursprüngliche Kopie auswählen oder vorherige Bearbeitung zurücknehmen')
-        verify_row(db, api, ctx, row)
-        updates = desired(db, api, row, p)
+        verify_row(db, api, ctx, row, groups=groups)
+        updates = desired(db, api, row, p,edition_change=edition_change)
         if updates:
             changes.append(
                 dict(
@@ -658,8 +755,8 @@ def proposal(db, api, ctx, p):
     return {'changes': changes, 'revision': digest([db.config, changes])}
 
 
-def approve(db, api, ctx, p):
-    current = proposal(db, api, ctx, p)
+def approve(db, api, ctx, p, *, groups=None):
+    current = proposal(db, api, ctx, p, groups=groups)
     if current['revision'] != p.get('revision'):
         raise Review('Vorschau nicht mehr aktuell')
     tasks = db.get('batch', [])
@@ -685,8 +782,8 @@ def approve(db, api, ctx, p):
     return dict(added=len(tasks) - start)
 
 
-def apply(db, api, ctx, p):
-    preview = proposal(db, api, ctx, p)
+def apply(db, api, ctx, p, *, edition_change=False):
+    preview = proposal(db, api, ctx, p,edition_change=edition_change)
     if not p.get('revision') or p['revision'] != preview['revision']:
         raise Review('Auswahl geändert, Vorschau neu erstellen')
     results = []
@@ -696,11 +793,17 @@ def apply(db, api, ctx, p):
         copy = meta.create(db, row['name'], row['size'])
         path = meta.path_of(copy)
         try:
-            if copy_checked(meta.stage(), Path(row['id']) / old.name, path) != row['hash']:
+            if copy_checked(meta.stage(), meta.relative_entry(row) / old.name, path) != row['hash']:
                 raise Review('Ursprüngliche Arbeitskopie geändert')
             tags = change['after']
             options = dict(db.config, tags=True, cover=False, gain=False, lyrics=False, convert=False)
-            edit_copy(
+            writer = None
+            if p.get('album'):
+                import discovery25_beets
+
+                release = tags.get('musicbrainz_albumid') or row['proof']['tags'].get('musicbrainz_albumid')
+                writer = discovery25_beets.select(db, release, row['hash'], edition_change=edition_change)
+            edits = edit_copy(
                 path,
                 dict(file=path.name, tags=tags),
                 options,
@@ -709,6 +812,7 @@ def apply(db, api, ctx, p):
                 Path(),
                 {},
                 overwrite=True,
+                writer=writer,
             )
             after = verify_copy(path)
             if after['pcm'] != row['proof']['pcm'] or any(after['tags'].get(k) != v for k, v in tags.items()):
@@ -725,6 +829,8 @@ def apply(db, api, ctx, p):
             )
             if row.get('batch'):
                 copy['batch'] = row['batch']
+            if edits.get('writer'):
+                copy['writer'] = edits['writer']
             verify_row(db, api, ctx, row)
         except Exception:
             if path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1:
@@ -757,7 +863,11 @@ def handle(db, api, ctx, action, p):
     if action == 'profile':
         configure(db, p)
     elif action == 'scan':
-        return inspect_folder(db, api, ctx, p['name'])
+        return inspect_folder(db, api, ctx, p['name'],preview=p.get('preview') is True)
+    elif action == 'report':
+        from imports24_matching import report
+
+        return report(db,p.get('name'))
     elif action == 'unmapped':
         return unmapped(db, api, ctx, p)
     elif action == 'dismiss':

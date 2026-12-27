@@ -107,7 +107,7 @@ Der Speicherverlauf entsteht beim Abruf der Speicherprüfung. Jeder gemeldete Da
 
 ## Prüfnachweise und Abgrenzung
 
-Die neuen Adapter sind eigene Implementierungen gegen Dienstschnittstellen. Die Funktionsvorbilder [Powarr](https://github.com/ConniptionFit/powarr), [Tubifarry](https://github.com/TypNull/Tubifarry) und [arr-mcp](https://github.com/bardesss/arr-mcp) werden in diesen Modulen über ihre fachlichen Anwendungsfälle abgebildet. Aus diesen Projekten wurden hier keine Dateien übernommen.
+Die Bibliothekspflege verwendet jetzt auch die [übernommenen Funktionen von Powarr und Tubifarry](DISCOVERY23.md). Die [Werkzeuge](AI22.md#mcp-betreiben) verwenden den lokal eingebundenen Code von arr-mcp. Die [Quellenübersicht](ORIGINALMODULE.md) erklärt die Unterschiede zur ursprünglichen Beta 22.
 
 | Prüffall | Automatisierter Nachweis |
 | --- | --- |

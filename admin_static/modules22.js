@@ -8,7 +8,7 @@
   const go=(p,page)=>{const a=make(p,'a',names[page]+' öffnen →');a.href='#'+page;};
   const error=(p,e)=>make(p,'p',e.message||'Modul nicht erreichbar.','notice error').setAttribute('role','alert');
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  const callFor=module=>async(action,payload={})=>{
+  const callFor=module=>async(action,payload={},progress)=>{
     if(!state.authenticated)throw new Error('Bitte neu anmelden.');
     const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
     try{await api('/api/modules',{id,module,action,payload});}
@@ -18,42 +18,44 @@
       if(!state.authenticated)throw new Error('Sitzung beendet.');
       let data;
       try{data=await api('/api/modules/'+id);}catch(e){if(e.network)continue;throw e;}
+      if(data.state==='running'&&typeof progress==='function'&&typeof data.draft==='string')progress(data.draft);
       if(data.state==='done'&&data.result)return data.result;
       if(data.state==='error')throw new Error(data.result?.error||'Die Anfrage ist fehlgeschlagen.');
       if(!['queued','running'].includes(data.state))break;
     }
     throw new Error('Ergebnis noch offen. Auftrag '+id.slice(0,10)+' im Protokoll prüfen.');
   };
-  function assistant(parent,page){
-    const tasks={books:'books.match',audiobooks:'audiobooks.match',podcasts:'podcasts.match',deliveries:'podcasts.delivery',events:'admin.diagnose',reviews:'admin.review'};
-    const task=tasks[page];if(!task)return;
-    const d=make(parent,'details','','panel');
-    make(d,'summary','KI-Vorschlag anfordern');
-    const field=make(d,'textarea');
-    field.placeholder='Titel oder konkrete Frage ohne Zugangsdaten';
-    field.setAttribute('aria-label','Aufgabe für die KI');
-    field.maxLength=1000;
-    const button=make(d,'button','Datenvorschau','secondary');
-    const out=make(d,'div');
-    button.onclick=async()=>{
-      const call=callFor('ai22'), data={task,data:{title:pages[page][0],context:field.value}};
-      out.replaceChildren();
-      try{
-        const projection=await call('preview',data);
-        data.preview_id=projection.preview_id;
-        make(out,'pre',JSON.stringify({system:projection.system,data:projection.data},null,2));
-        if(data.data.context.trim()&&!projection.data?.context){
-          make(out,'p','Deine Eingabe fehlt in der Vorschau. Bitte in den KI-Aufgaben die Datenart Diagnose freigeben.','notice');
-          return;
-        }
-        const start=make(out,'button','Mit freigegebenem Profil prüfen','primary');
-        start.onclick=async()=>{
-          start.disabled=true;
-          try{const r=await call('run',data);make(out,'p',r.reason||'Kein Vorschlag.');}catch(e){error(out,e);}
-        };
-      }catch(e){error(out,e);}
-    };
+  const pending=(globalThis.location?.hash||'').match(/^#decision25=([a-zA-Z0-9_-]{80,210})$/);
+  if(pending){
+    sessionStorage.setItem('pendingImport',pending[1]);
+    history.replaceState(null,'','#music22');
   }
+  window.BADecision25=async()=>{
+    const token=globalThis.sessionStorage?.getItem('pendingImport');
+    if(!token||!state.authenticated)return;
+    sessionStorage.removeItem('pendingImport');
+    const d=make(document.body,'dialog','','panel');
+    const close=make(d,'button','Schließen','secondary');
+    close.onclick=()=>d.close();
+    d.onclose=()=>d.remove();
+    d.showModal();
+    const h=make(d,'h2','Vorschlag wird geprüft …'), send=more=>callFor('music22')('notification25',{...more,token});
+    try {
+      const current=await send({});
+      if(!d.open)return;
+      const accept=current.decision==='accept';
+      h.textContent=accept?'Import bestätigen':'Vorschlag ablehnen';
+      make(d,'p',current.service+' · '+current.title);
+      make(d,'p',current.candidate);
+      for(const row of current.preview?.files||[])make(d,'p',row.file+' → '+row.targets.join(', '));
+      const button=make(d,'button',accept?'Geprüften Import freigeben':'Nur den Vorschlag ablehnen','primary');
+      button.onclick=async()=>{
+        button.disabled=true;
+        try{const result=await send({confirm:true,key:current.preview?.key});button.remove();make(d,'p',result.outcome);}
+        catch(e){error(d,e);}
+      };
+    }catch(e){h.textContent='Keine Änderung';error(d,e);}
+  };
   window.BAsetMcpCount=n=>{
     if(!state.authenticated)return;
     window.BAmcpCount=n;
@@ -165,10 +167,12 @@
   }
   window.BAreset=()=>{
     generation++;
+    window.BAassist?.reset();
     window.BAmcpCount=0;
     for(const page of [...Object.keys(names),...extra])$(Object.hasOwn(names,page)?'page-'+page:'extra-'+page)?.replaceChildren();
   };
   window.BAopen=async page=>{
+    const focusTask=window.BAassist?.page(page,callFor('ai22'));
     const mod=Object.hasOwn(names,page);
     const el=$(mod?'page-'+page:'extra-'+page);
     const id=++generation;
@@ -180,11 +184,10 @@
       if(mod){
         const wait=make(host,'p','Lade '+names[page]+' …','help');
         const mount=make(host,'div');
-        await window['BA'+page](mount,callFor(page));
+        await window['BA'+page](mount,callFor(page),focusTask);
         wait.remove();
       }else{
         const requests=['overview','reviews'].includes(page)?mcpQueue(host,page,id):null;
-        assistant(host,page);
         if(['overview','events','reviews','activity'].includes(page))await Promise.all([requests,overview(host,page)]);
       }
     }catch(e){if(id===generation)error(host,e);}

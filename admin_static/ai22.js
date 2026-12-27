@@ -1,5 +1,5 @@
 /* GUI only. Provider credentials and MCP tokens are never put in local storage. */
-window.BAai22 = async function (root, call) {
+window.BAai22 = async function (root, call, focusTask) {
   'use strict';
   let state, tab = 'tasks', area = 'music', selected = '', editing = '', serial = 0;
   const e = (p, tag, text='', cls='') => {
@@ -64,12 +64,19 @@ window.BAai22 = async function (root, call) {
   const selections={inherit:'Bereich übernehmen',own:'Eigene Auswahl',off:'KI aus'};
   const title={
     'music.match':'Ausgabe und Tracks','music.metadata':'Tags und Titelliste','music.gaps':'Kataloglücken',
+    'music.second':'Unabhängige Zweitmeinung','music.discard':'Doppelte Arbeitskopien aussondern',
+    'music.importarr':'Importarr · Fehlgeschlagene Zuordnung',
     'music.recommend':'Empfehlungen','music.playlist':'Playlist-Text','music.cleanup':'Aufräumvorschläge',
     'series.match':'Zuordnung und Alias','series.chapters':'Kapitelgruppen','books.match':'Ausgaben und Autoren',
     'audiobooks.match':'Kapitel und Fortschritt','podcasts.match':'Identität und Länge','podcasts.delivery':'Zustellung',
     'maintenance.summary':'Nachtlauf und Berichte','maintenance.schedule':'Zeitfenster',
-    'admin.diagnose':'Fehler und Verbindungen','admin.review':'Freigaben'
+    'admin.diagnose':'Fehlermuster im Protokoll','admin.review':'Freigaben',
+    'admin.overview':'Handlungsbedarf','admin.activity':'Medienzugriffe',
+    'admin.connections':'Verbindungsstatus','admin.folders':'Ordnerprofile','admin.schedule':'Zeitpläne'
   };
+  for(const name of ['Sonarr','Radarr','Lidarr','Readarr','Whisparr'])
+    for(const base of ['music.match','music.second','music.cleanup'])
+      title[base+'.'+name.toLowerCase()]=name+' · '+title[base];
   function checks(p, items, values=[]) {
     const g=grid(p);
     const all=Object.entries(items).map(([k,label])=>[k,field(g,label,values.includes(k),'checkbox')]);
@@ -77,10 +84,23 @@ window.BAai22 = async function (root, call) {
   }
   function models(p, profile, value) {
     const input=field(p,'Modell oder Deployment-ID',value);
+    // Presets from Powarr frontend/src/pages/Integrations/integration-cards/OllamaCard.tsx.
+    const presets=['qwen2.5:3b','llama3.2:3b','llama3.2:1b','phi3.5','qwen2.5:7b','mistral'];
+    const picker=select(p,'Kompakte Ollama-Modelle',{'':'Modellvorlage wählen'},'');
+    picker.onchange=()=>{
+      if(input.disabled||!picker.value)return;
+      input.value=picker.value;
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      picker.value='';
+    };
     const list=e(p,'datalist');
     list.id='models22-'+(++serial);
     input.setAttribute('list',list.id);
     input.update=(prof)=>{
+      picker.parentNode.hidden=prof?.provider!=='Ollama';
+      picker.replaceChildren();
+      e(picker,'option','Modellvorlage wählen').value='';
+      for(const model of presets)e(picker,'option',model+((prof?.models||[]).includes(model)?'':' · Installation prüfen')).value=model;
       list.replaceChildren();
       for(const model of prof?.models||[]) e(list,'option').value=model;
     };
@@ -139,15 +159,20 @@ window.BAai22 = async function (root, call) {
     const limits=grid(box);
     const wait=field(limits,'Zeitlimit je Versuch (s)',v.timeout??30,'number');
     const context=field(limits,'Kontext (Tokens)',v.context??8192,'number');
+    const keep=field(limits,'Ollama im Speicher halten (Minuten, 0 zum Entladen)',v.keep_alive_minutes??2,'number');
+    keep.min=0;keep.max=1440;
+    const toggle=()=>keep.parentNode.hidden=provider.value!=='Ollama';
+    provider.addEventListener('change',toggle);toggle();
     const rate=field(limits,'Höchstpreis pro Million Tokens',v.rate??0,'number');
     const daily=field(limits,'Tageslimit ab 0 Uhr UTC',v.daily??0,'number');
     help(box,'Gleiche Währung für beide Felder verwenden. Bei 0 gilt kein Kostenlimit. Der Höchstpreis gilt für Eingabe und Ausgabe. Bei fehlenden Verbrauchsdaten wird die reservierte Obergrenze angerechnet.');
     const kinds=checks(box,fields,v.fields||['metadata']);
+    help(box,'Für Fallanalysen in den bisherigen Modulen die Datenart „Diagnose, Hinweise und Status“ auswählen. Danach musst du den Zugriff je Aufgabe freigeben.');
     const bar=actions(box);
     button(bar,'Verbindung speichern',async()=>{
       const result=await call('profile',{id:v.id,provider:provider.value,name:name.value,url:url.value,
         key:key.value,clear:clear.checked,local:local.checked,timeout:+wait.value,context:+context.value,
-        daily:+daily.value,rate:+rate.value,fields:kinds()});
+        daily:+daily.value,rate:+rate.value,fields:kinds(),keep_alive_minutes:+keep.value});
       key.value=''; editing=result.id; await reload();
     },true);
     if(!v.id) return;
@@ -210,14 +235,31 @@ window.BAai22 = async function (root, call) {
     });
     table(p,['Aufgabe','Auswahl','Verbindung und Modell','Datenfreigabe','Modus',''],names.map(k=>{
       const o=state.tasks[k];
-      return [title[k],selections[o.selection], display(o.effective),granted(o.grants,o.effective)?'Ja':'Aus',
+      const base=k.split('.').slice(0,2).join('.'),shared=k!==base&&o.selection==='inherit';
+      return [title[k],shared?'Wie '+title[base]:selections[o.selection], display(o.effective),granted(shared?state.tasks[base].grants:o.grants,o.effective)?'Ja':'Aus',
         modes[o.mode], td=>button(td,'Einstellen',()=>{selected=k; draw();})];
     }));
     if(!selected) return;
     const task=selected, o=state.tasks[task];
+    if(task==='music.discard'&&state.discard){
+      const d=state.discard, box=panel(root,'Löschberechtigung für doppelte Arbeitskopien');
+      help(box,'Nur geprüfte, ungebundene Kopien auf der NVMe sind zugelassen. Eine identische aktive Kopie bleibt erhalten. Die Wartung prüft die Dateien erneut. Originale, Bibliotheken und Hörstände bleiben unberührt.');
+      const row=grid(box);
+      const level=select(row,'Berechtigung',{off:'Aus',trash:'In den Papierkorb verschieben',purge:'Zusätzlich nach Ablauf der Aufbewahrung endgültig löschen'},d.mode);
+      const limit=field(row,'Höchstens so viele Aktionen in 24 Stunden',d.limit,'number');
+      const interval=field(row,'Prüfintervall in Minuten',d.interval,'number');
+      if(d.stale||!d.ready)help(box,'Inaktiv. Zuerst unten das Modell, begrenzte Automatik und die Freigabe für Metadaten und Diagnose speichern. Bei Änderungen erneut freigeben.');
+      const confirmation=field(box,'Zur Freigabe PAPIERKORB oder ENDGÜLTIG LÖSCHEN eingeben');
+      button(actions(box),'Berechtigung speichern',async()=>{
+        await call('discard',{revision:d.revision,mode:level.value,interval:Number(interval.value),limit:Number(limit.value),confirmation:confirmation.value});await reload();
+      });
+      table(box,['Zeit','Vorgang','Ergebnis','Arbeitskopie'],d.history.map(r=>[date(r.at),r.action,r.status,r.id]));
+    }
     const box=panel(root,title[task]);
     const settings=grid(box);
-    const source=select(settings,'Vererbung',selections,o.selection);
+    const scoped=task.split('.').length===3;
+    const source=select(settings,'Vererbung',scoped?{...selections,inherit:'Gesamte übergeordnete Aufgabe übernehmen'}:selections,o.selection);
+    if(scoped) help(box,'Bei Vererbung gelten alle Einstellungen und Freigaben der übergeordneten Aufgabe. Für abweichende Regeln „Eigene Auswahl“ wählen.');
     const mode=select(settings,'Entscheidung',modes,o.mode);
     help(box,'Die KI kann nur vorhandene Kandidaten vorschlagen. Ausnahmen bleiben prüfpflichtig. Konten, Hörstände und Dateien werden durch den KI-Test nie geändert.');
     const chooser=e(box,'div');
@@ -241,6 +283,8 @@ window.BAai22 = async function (root, call) {
     const second=target(box,'Unabhängige zweite Meinung',o.second,o.grants);
     e(box,'h4','Erlaubte Daten für die markierten Ziele');
     const kinds=checks(box,fields,o.fields);
+    const casePage=window.BAassist?.pageFor(task);
+    if(casePage) help(box,'Für die Fallanalyse „Diagnose, Hinweise und Status“ erlauben. Titel und Dienstangaben sind separat wählbar. Bei Zeitplänen die Dienstangaben für den Vergleich der Uhrzeiten aktivieren. Zusätzliche Werkzeuge bleiben bei Fallanalysen aus.');
     help(box,'Bei einem Ausfall werden nur freigegebene und getestete Ziele versucht. Eine fehlende oder abweichende Zweitmeinung führt zur manuellen Prüfung.');
     const instruction=field(box,'Anweisung · Version '+o.revision,o.instruction,'textarea');
     const controls=grid(box);
@@ -283,7 +327,8 @@ window.BAai22 = async function (root, call) {
       run.disabled=false;
     }
     button(bar2,'Beispiel anzeigen',()=>preview(true));
-    button(bar2,'Aktuelle Daten anzeigen',()=>preview(false));
+    if(casePage) button(bar2,'Zur Fallanalyse · '+pages[casePage][0],()=>navigate(casePage));
+    else button(bar2,'Aktuelle Daten anzeigen',()=>preview(false));
     const run=button(bar2,'Mit diesen Daten testen',async()=>{
       const r=await call('run',{task,data:payload,preview_id});
       help(output,(r.provider?r.provider+' · '+r.model+' · ':'')+r.reason);
@@ -295,6 +340,7 @@ window.BAai22 = async function (root, call) {
 
   function mcp(){
     const m=state.mcp;
+    if(window.BAarr23)window.BAarr23(root,call,reload,m);
     const box=panel(root,'MCP-Werkzeuge');
     const choices=grid(box);
     const internal=field(choices,'Interne Werkzeuge aktiv',m.internal,'checkbox');
@@ -309,24 +355,58 @@ window.BAai22 = async function (root, call) {
       const r=await call('mcp.'+action,{...options,revision:m.revision}); await reload(); return r;
     };
     button(actions(box),'Werkzeuge speichern',()=>save('configure',{internal:internal.checked,external:external.checked,allowed:internalTools()}),true);
+    const auth=e(box,'details');
+    e(auth,'summary','OAuth und vertrauenswürdige Proxys');
+    help(auth,'Ein externer OAuth-Client kann ausgewählte Abfragen lesen. Aussteller und Schlüsseldienst müssen auf demselben HTTPS-Host liegen. Benutzer, Client und Berechtigung müssen genau passen.');
+    const opt=m.oauth||{},inputs=grid(auth);
+    const use=field(inputs,'OAuth aktiv',!!opt.issuer,'checkbox');
+    const form={};
+    for(const [k,text] of Object.entries({name:'Kontoname',issuer:'Aussteller',jwks_uri:'JWKS-Adresse',subject:'Benutzerkennung (sub)',client:'Client-ID',audience:'Zielgruppe (aud)',scope:'Berechtigung (scope)'}))
+      form[k]=field(inputs,text,opt[k]||'');
+    const grants=checks(auth,readable,opt.allowed||[]);
+    button(auth,'OAuth speichern',()=>save('oauth',{enabled:use.checked,allowed:grants(),...Object.fromEntries(Object.entries(form).map(([k,f])=>[k,f.value.trim()]))}));
+    const hosts=field(auth,'MCP-Hostnamen mit optionalem Port, durch Kommas getrennt',(m.transport?.hosts||[]).join(', '));
+    const proxies=field(auth,'Vertrauenswürdige Proxy-IP-Adressen oder CIDR-Netze',(m.transport?.proxies||[]).join(', '));
+    const urlToken=field(auth,'MCP-Schlüssel in der URL für ältere Clients erlauben',!!m.transport?.url_token,'checkbox');
+    const confirmed=field(auth,'HTTPS-Proxy und feste Hosts eingerichtet, URLs aus Zugriffsprotokollen entfernt',false,'checkbox');
+    help(auth,'Standardmäßig aus. Nur mit eingetragenem HTTPS-Proxy und ohne OAuth nutzbar. URLs können im Verlauf oder in Protokollen gespeichert werden.');
+    button(auth,'Netzwerkregeln speichern',()=>save('transport',{hosts:hosts.value,proxies:proxies.value,url_token:urlToken.checked,confirmed:confirmed.checked}));
+    help(box,'Lokaler Lesezugriff über die Standardein- und -ausgabe im Container mit python /app/mcp_stdio24.py und BA_MCP_TOKEN. Der externe Zugang muss freigegeben sein. Der lokale Modus erlaubt keine Änderungen.');
     if(m.internal&&m.allowed.length){
       const choice=select(box,'Diagnose',Object.fromEntries(m.allowed.map(k=>[k,labels[k]||k])),m.allowed[0]);
       const result=e(box,'pre');
       button(box,'Diagnose testen',async()=>{result.textContent=JSON.stringify((await call('mcp.test',{tool:choice.value})).result,null,2);});
     }
     const accounts=panel(root,'Externe Zugänge');
-    table(accounts,['Konto','Freigegebene Werkzeuge',''],m.accounts.map(a=>[a.name,a.allowed.join(', '),
+    table(accounts,['Konto','Gültig bis','Freigegebene Werkzeuge','Einzelaktionen',''],m.accounts.map(a=>[a.name,a.expires?date(a.expires)+(a.expires*1000<Date.now()?' (abgelaufen)':a.expires*1000-Date.now()<604800000?' (läuft bald ab)':''):'Unbefristet',a.allowed.join(', '),(a.actions||[]).join(', ')||'Aus',
       td=>button(td,'Zugriff widerrufen',()=>save('remove',{name:a.name}))]));
     const token=e(accounts,'div');token.id='ai22-token';
     const name=field(accounts,'Neuer Kontoname');
+    const days=field(accounts,'Gültigkeit in Tagen (0 für unbefristeten Lesezugriff)',30,'number');
     const allowed=checks(accounts,labels);
+    const extra=e(accounts,'details');
+    e(extra,'summary','Optionale Einzelaktionen und Löschberechtigung');
+    help(extra,'Für jede Aktion muss ein Administrator das genaue Ziel und die Wirkung in den Medienwerkzeugen freigeben. Die KI kann diesen einen Auftrag innerhalb von zwei Minuten ausführen. Dafür ist ein Ablaufdatum erforderlich.');
+    const once=field(extra,'Bestätigte Einzelaktionen für dieses Konto zulassen',false,'checkbox');
+    const mutations=checks(extra,Object.fromEntries((m.mutations||[]).filter(k=>!m.deletions.includes(k)).map(k=>[k,k])));
+    const deletion=field(extra,'Auch Löschaktionen zulassen',false,'checkbox');
+    const deletes=checks(extra,Object.fromEntries((m.deletions||[]).map(k=>[k,k])));
+    const proof=field(extra,'Für Löschaktionen LÖSCHEN eingeben');
     button(actions(accounts),'Zugang erstellen',async()=>{
-      const r=await save('add',{name:name.value,allowed:allowed()});
+      const r=await save('add',{name:name.value,allowed:allowed(),days:Number(days.value),allow_once:once.checked,
+        actions:[...mutations(),...deletes()],deletion:deletion.checked,confirm_delete:proof.value});
       const box=root.querySelector('#ai22-token');
       if(!box) return;
       help(box,'Einmalige Anzeige. Token jetzt im Assistenten speichern.');
       const secret=field(box,'Bearer-Token',r.token,'password'); secret.readOnly=true;
       button(box,'Anzeigen',()=>{secret.type='text';secret.select();});
+      const endpoint=field(box,'MCP-Adresse hinter TLS', 'https://'+(window.location?.hostname||'localhost')+':'+m.port+'/mcp');
+      button(box,'Client-Konfiguration kopieren',async()=>{
+        const url=new URL(endpoint.value);
+        if(url.protocol!=='https:'||url.password||url.username||url.search||url.hash)throw Error('HTTPS-Adresse ohne Zugangsdaten angeben.');
+        await navigator.clipboard.writeText(JSON.stringify({mcpServers:{books:{url:url.href,headers:{Authorization:'Bearer '+r.token}}}},null,2));
+        help(box,'Konfiguration mit geheimem Token kopiert. Zwischenablage nach dem Einfügen leeren.');
+      });
       button(box,'Schließen',()=>box.replaceChildren());
     });
     const proposals=panel(root,'Vorschläge prüfen');
@@ -345,7 +425,7 @@ window.BAai22 = async function (root, call) {
     const labels={accepted:'Bestätigt',declined:'Verworfen',verified:'Zuordnung geprüft',pending:'Offen'};
     for(const r of state.reviews){
       const row=e(box,'article','','record');
-      e(row,'h4',title[r.task]+' · '+(r.title||'Ohne Titel'));
+      e(row,'h4',title[r.task]+(r.title?' · '+r.title:''));
       help(row,date(r.at)+' · '+r.provider+' · '+r.model+' · '+labels[r.state]+(r.stale?' · Veraltet':''));
       if(r.candidate) e(row,'strong',r.candidate+' · '+Math.round(r.confidence*100)+' %');
       e(row,'p',r.reason);
@@ -381,6 +461,11 @@ window.BAai22 = async function (root, call) {
   }
   async function reload(){state=await call('state');draw();}
   state=await call('state');
+  if(focusTask && Object.hasOwn(state.tasks,focusTask)){
+    selected=focusTask;
+    area=focusTask.split('.')[0];
+  }
   if(!Object.keys(state.profiles).length) tab='profiles';
+  if(window.BAopenMediaTools23)tab='mcp';
   draw();
 };

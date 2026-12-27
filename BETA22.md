@@ -1,4 +1,6 @@
-# Books & Audio 0.1.0-beta.22
+# Books & Audio 0.1.0-beta.22 · Stand der früheren Veröffentlichung
+
+Die folgende Beschreibung gilt für den damaligen Stand. Den aktuellen Abgleich mit den Originalquellen findest du in [Integration der neun Projekte](ORIGINALMODULE.md).
 
 ## Was sich beim Wechsel ändert
 

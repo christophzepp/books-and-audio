@@ -1,5 +1,7 @@
 # PinePods, Audiobookshelf und Floppy
 
+Den Trackingdienst kannst du im neuen Quellstand [direkt in Books & Audio übernehmen](TRACKING26.md). Der folgende getrennte Betrieb bleibt möglich. Für dasselbe Konto darf immer nur eine Instanz aktiv sein.
+
 PinePods ist die bevorzugte Hörplattform. In Books & Audio lässt sich die primäre Podcastquelle unter **Podcasts → Einstellungen** auswählen. Bei echten Konflikten gewinnt deren geänderter Stand. Ein neues Weiterhören in der Backup-App wird trotzdem übernommen. Fehlende Daten werden nicht als Zurücksetzen gewertet.
 
 Audiobookshelf lädt die Dateien und stellt sie Jellyfin bereit. Bei derselben Audiofassung werden Sekunden und Abschlussstatus übertragen. Bei bestätigten unterschiedlichen Fassungen überträgt Books & Audio nur angefangen/abgeschlossen. Es skaliert keine Hörpositionen zwischen Werbe- oder Premiumfassungen. Folgenkennungen, bestätigte Adresswechsel und Audiofassungen bleiben getrennte Prüfungen. BookOrbit bleibt bis zu einer geprüften originalen Podcast-Schnittstelle inaktiv.

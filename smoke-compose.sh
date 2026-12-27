@@ -46,6 +46,10 @@ start_stack() {
 }
 if [ "${CI:-}" = true ] || command -v node >/dev/null 2>&1; then
   node --test test_*.cjs
+  node test_livetv26_gui.js
+  if node -e "require.resolve('jsdom')" >/dev/null 2>&1; then
+    node --test services-ui26.cjs dav-ui26.cjs
+  fi
   for file in admin_static/*.js; do node --check "$file"; done
 fi
 start_stack
@@ -53,6 +57,10 @@ docker compose exec -T books-audio python -c 'from zoneinfo import ZoneInfo; imp
 check_web / 'Books &amp; Audio'
 docker compose exec -T books-audio python -c 'import json; assert json.load(open("/state/control/status.json"))["paused"] is True'
 check_web /maintenance22.js BAmaintenance22
+check_web /services26.js BAservices26
+check_web /dav26.js BAdav26
+check_web /livetv26.js BAlivetv26
+docker compose exec -T books-audio python -c 'import cardcal26, cardcal26_engine.worker, dav26, dav26_engine.transport, livetv26, tracking26, runtime22, shutil; assert shutil.which("vdirsyncer"); assert not {"tracking26", "cardcal26", "dav26", "livetv26"} & runtime22.commands().keys()'
 for attempt in $(seq 1 20); do
   if docker compose exec -T books-audio python -c 'import json; assert json.load(open("/state/series-status/status.json"))["status"] == "disabled"'; then
     break

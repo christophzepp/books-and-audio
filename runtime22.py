@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from operations22 import MODULES, Operations, READS
+from operations22 import MODULES, Operations, READS, service_processes
 from maintenance22 import DEFAULTS, media_allowed, host
 
 STOP = threading.Event()
@@ -59,6 +59,10 @@ def context(ops):
     def invoke(task,payload):
         from ai22 import invoke as run
         return run(task,payload,ctx)
+    def scoped(task,payload,service):
+        from ai22 import invoke as run
+        return run(task,payload,ctx,service=service)
+    ctx['ai_scoped']=scoped
     def allow(night=False):
         if pressure()["busy"] or not media_allowed(ctx,night):
             return False
@@ -107,7 +111,10 @@ def execute(ops,peer,mod,ctx):
                     con.execute("UPDATE jobs SET state='queued',lease=NULL WHERE id=? AND state='running'",(job,))
                 STOP.wait(1)
                 return False
-            response=mod.handle(action,payload,dict(ctx,job_id=job))
+            import rationale25
+            stream = peer == 'music22' and action in rationale25.ACTIONS
+            with rationale25.observe(ops, job) if stream else contextlib.nullcontext():
+                response=mod.handle(action,payload,dict(ctx,job_id=job))
         ops.finish(job,response)
     except ValueError as exc:
         # Only controlled validation errors cross the boundary.
@@ -126,10 +133,13 @@ def execute(ops,peer,mod,ctx):
 
 
 def worker(peer):
+    if peer=="music22":
+        import beets_runtime25
+        beets_runtime25.initialize()
     ops=Operations()
     ctx=context(ops)
     mod=importlib.import_module(peer)
-    deadline=gc=heartbeat=0
+    deadline=gc=heartbeat=backup=0
     proven=False
     while not STOP.is_set():
         if time.monotonic()>=heartbeat:
@@ -143,7 +153,15 @@ def worker(peer):
                     import mcp22
                     mcp22.tick(ctx)
                     interval=4
+                    if time.monotonic()>=gc:
+                        gc=time.monotonic()+60
+                        import arr_archive24
+                        arr_archive24.tick(ctx)
                 elif peer=="maintenance22":
+                    if time.monotonic()>=backup:
+                        import backup25
+                        backup=time.monotonic()+60
+                        backup25.tick(ops)
                     interval=ops.get("schedule",DEFAULTS)["interval"]
                     if time.monotonic()>=gc:
                         ops.prune()
@@ -169,13 +187,20 @@ def worker(peer):
 
 def commands():
     root=Path(os.environ.get("BA22_CONFIG","/installation/current"))
-    return {"sync":["sync.py","--state",os.getenv("BA22_STATE","/state"),"--config",str(root/"config.json"),"--credentials",str(root/"credentials.enc"),
+    cmd={"sync":["sync.py","--state",os.getenv("BA22_STATE","/state"),"--config",str(root/"config.json"),"--credentials",str(root/"credentials.enc"),
                     "--key",str(root/"secret.key"),"--apply","--loop"],
             "web":["admin_web.py"], **{n:["runtime22.py","--worker",n] for n in MODULES}}
+    for module in service_processes():
+        cmd[module] = [module + ".py"]
+    if os.getenv("BA_HEADLESS")=="1":
+        cmd.pop("web")
+    return cmd
 
 
 def health():
     for name in ("sync","admin_web"):
+        if name=="admin_web" and "web" not in commands():
+            continue
         cmd=[sys.executable,name+".py","--health"]
         if name=="sync":
             cmd.extend(["--state",os.getenv("BA22_STATE","/state")])
@@ -189,12 +214,21 @@ def health():
         beat=ops.get("heartbeat."+name,{})
         if beat.get("pid")!=processes.get("pids",{}).get(name) or not 0<=time.time()-beat.get("at",0)<900:
             return 1
+    for module, label in service_processes().items():
+        if not importlib.import_module(module).healthy(ops, processes.get("pids", {}).get(module)):
+            return 1
+        ops.notify(module + ".exit", label + " · Prozessprüfung erfolgreich", "recovered")
     for name in ("sync","web"):
+        if name not in commands():
+            continue
         ops.notify(name+".exit",name+" · Funktionsprüfung erfolgreich","recovered")
     return 0
 
 
 def supervise():
+    if os.getenv("BA_TRACKING")=="1":
+        # Reuse the same ledger for the existing delivery and alias views.
+        os.environ.setdefault("TRACKING_DELIVERY_DB","/tracking/state/relay.sqlite")
     ops=Operations()
     live={}
     retry={}
@@ -210,7 +244,11 @@ def supervise():
                     ops.notify(name+".exit",name+" beendet (Status "+str(code)+")","critical")
                     next_record=0
                 if name not in live and time.monotonic()>=retry.get(name,0):
-                    live[name]=subprocess.Popen([sys.executable,*args],start_new_session=True)
+                    extra={}
+                    if name=="music22":
+                        import beets_runtime25
+                        extra=beets_runtime25.identity()
+                    live[name]=subprocess.Popen([sys.executable,*args],start_new_session=True,**extra)
                     next_record=0
             if time.monotonic()>=next_record:
                 ops.put("processes",{"at":time.time(),"live":sorted(live),"pids":{k:p.pid for k,p in live.items()},"restarts":failures,"memory":pressure()})

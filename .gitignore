@@ -3,6 +3,12 @@ config/
 state/
 admin-state/
 private/
+# Local mounts used by the optional integrated services
+/private-tasks/
+/secrets/
+/tracking/
+/channels.json
+/sync.json
 .env
 .env.*
 __pycache__/
@@ -20,3 +26,6 @@ setup-token
 credentials.json
 config.json
 compose.override.yaml
+!third_party/arr-mcp/src/config/
+!third_party/arr-mcp/src/config/*.ts
+node_modules/

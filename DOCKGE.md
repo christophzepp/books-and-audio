@@ -1,5 +1,7 @@
 # Books & Audio mit Dockge installieren
 
+**Ab Beta 23** lassen sich Floppy-Tracking, Aufgaben, Kalender, Kontakte und LiveTV im gemeinsamen Container betreiben. [Anleitung zur Übernahme](DIENSTE26.md). Das unten verlinkte Standardprofil aktiviert diese Dienste nicht automatisch.
+
 [Compose-Datei zum Kopieren](https://raw.githubusercontent.com/christophzepp/books-and-audio/main/compose.dockge.yaml) · [Docker-Image bei GitHub](https://github.com/users/christophzepp/packages/container/package/books-and-audio)
 
 1. Lege in Dockge einen neuen Stack an, beispielsweise `books-and-audio-beta`. Füge den Inhalt der verlinkten Datei in das Feld **compose.yaml** ein.
@@ -23,7 +25,7 @@ Die neue Instanz beginnt mit leerer Bibliothek und pausierter Synchronisation. D
 
 In Dockge beim bestehenden Stack **Update/Aktualisieren** wählen. Docker lädt den aktuellen Tag `ghcr.io/christophzepp/books-and-audio:beta` und ersetzt die Container. Konto, Schlüssel, Verbindungen und Fortschrittsdaten liegen in den fünf persistenten Volumes des Stacks. Verwende bei Updates denselben Stacknamen. Bei einem Update bleiben der vorhandene Schlüssel und die gewählte Sync-Pause erhalten.
 
-Über die Kommandozeile entsprechen dem `docker compose pull` und anschließend `docker compose up -d`. Wenn du bei einer bestimmten Version bleiben möchtest, setze in Dockge `BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.22`. Jeder Container-Release enthält die dazugehörige Compose-Datei.
+Über die Kommandozeile entsprechen dem `docker compose pull` und anschließend `docker compose up -d`. Wenn du bei einer bestimmten Version bleiben möchtest, setze in Dockge `BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.23`. Jeder Container-Release enthält die dazugehörige Compose-Datei.
 
 ## Eigene Bibliotheken anbinden
 

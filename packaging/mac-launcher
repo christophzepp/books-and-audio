@@ -1,0 +1,9 @@
+#!/bin/sh
+# Adaptation of the Cleanuparr macOS bundle layout. Start within the user's Terminal.
+set -eu
+cd -P -- "$(dirname -- "$0")/../Resources/books-audio/packaging"
+choice=$(/usr/bin/osascript -e 'button returned of (display dialog "Wie möchtest du Books & Audio starten?" buttons {"Abbrechen", "Docker", "Direkt"} default button "Direkt" cancel button "Abbrechen" with title "Books & Audio")') || exit 0
+case "$choice" in
+    Direkt) exec /usr/bin/open -a Terminal "$PWD/Native.command" ;;
+    Docker) exec /usr/bin/open -a Terminal "$PWD/Start.command" ;;
+esac
