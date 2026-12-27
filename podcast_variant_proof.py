@@ -537,6 +537,9 @@ class VariantProof:
             # instead of trying the same unavailable service for every title.
             from podcast_sync import service_unavailable
             if service_unavailable(exc):raise
+            from pinepods_client import EpisodeUnavailable
+            if isinstance(exc,EpisodeUnavailable):
+                mapping['_address_missing']=exc.reason
             if attempted and source_fingerprint is not None:
                 try:return self._failed_attempt(key,cached,source_fingerprint,'variant_proof_requires_review',apply)
                 except Exception:pass

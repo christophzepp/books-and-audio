@@ -36,7 +36,8 @@ class AddressApprovalTests(unittest.TestCase):
                          native_source=dict(user_id=2,api_key_file='/unused'))
         self.relay=self.restart()
         self.addCleanup(patch.stopall)
-        patch.dict('os.environ',TRACKING_ALIAS_DIR=str(self.exchange),TRACKING_GUID_PROOF_FILE=str(self.proof)).start()
+        patch.dict('os.environ',TRACKING_ALIAS_DIR=str(self.exchange),TRACKING_GUID_PROOF_FILE=str(self.proof),
+                   TRACKING_AUTO_ADDRESS='0').start()
         first=self.poll()
         self.set_source(True)
         self.empty=self.poll(first['timestamp'])
@@ -97,6 +98,149 @@ class AddressApprovalTests(unittest.TestCase):
             self.assertIn(self.old,db.execute('SELECT payload FROM native_tracking_events WHERE event_id=?',(self.event,)).fetchone()[0])
         self.assertEqual(self.review()['state'],'waiting')
         self.assertEqual(self.review(proposal['token'])['state'],'approved')
+
+    @patch.dict('os.environ',TRACKING_AUTO_ADDRESS='1')
+    def test_scoped_host_proof_rotates_once_and_preserves_origin_and_ack(self):
+        self.assertEqual(self.proof_from(),1)
+        with self.relay.db() as db:
+            original = db.execute('SELECT payload FROM native_tracking_events WHERE event_id=?',(self.event,)).fetchone()[0]
+        self.new='https://cdn.example/another-path.mp3?sig=secret'
+        self.rss.rows[0]['episode']=self.new
+        offered=self.poll(self.empty['timestamp'])
+        self.assertEqual(len(offered['actions']),1)
+        action=offered['actions'][0]
+        self.assertEqual((action['guid'],action['url'],action['episode']),(self.guid,self.guid,self.new))
+        for field in ('timestamp','action','position','total','podcast','device'):
+            self.assertEqual(action[field],json.loads(original)[field])
+        self.assertFalse(list(self.exchange.iterdir()))
+        self.relay=self.restart()
+        self.assertEqual(self.poll(),offered)
+        self.assertEqual(self.poll(offered['timestamp'])['actions'],[])
+        with self.relay.db() as db:
+            self.assertEqual(db.execute('SELECT payload FROM native_tracking_events WHERE event_id=?',(self.event,)).fetchone()[0],original)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM native_address_approvals').fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM native_outbox').fetchone()[0],0)
+            proofs=db.execute('SELECT event_id,guid_hash,source_hash,target_hash FROM native_address_auto_proofs').fetchall()
+            self.assertEqual(proofs,[(self.event,alias.digest(self.guid),alias.lookup_key(FEED,self.old),alias.lookup_key(FEED,self.new))])
+
+    @patch.dict('os.environ',TRACKING_AUTO_ADDRESS='1')
+    def test_native_url_can_rotate_while_original_event_waits_for_rss(self):
+        first=self.old
+        self.assertEqual(self.proof_from(),1)
+        cursor=self.empty
+        for current in ('https://audio.example/b','https://audio.example/c'):
+            self.old=current
+            self.set_source(True)
+            cursor=self.poll(cursor['timestamp'])
+            self.assertFalse(cursor['actions'])  # proof for the previous address
+            self.assertEqual(self.proof_from(),1)
+        self.assertEqual(self.review()['state'],'waiting')
+        # Neither the original nor the current address may belong to another item.
+        self.rss.rows.append(dict(episode=first,guid='other'))
+        cursor=self.poll(cursor['timestamp'])
+        self.assertFalse(cursor['actions'])
+        self.rss.rows.pop()
+        self.source.rows.append(native('2:3:5',episode=first))
+        cursor=self.poll(cursor['timestamp'])
+        self.assertFalse(cursor['actions'])
+        self.source.rows.pop()
+        self.set_source(True,total=500)
+        cursor=self.poll(cursor['timestamp'])
+        self.assertFalse(cursor['actions'])
+        self.set_source(True)
+        self.relay=self.restart()
+        offered=self.poll(cursor['timestamp'])
+        self.assertEqual([x['episode'] for x in offered['actions']],[self.new])
+        self.assertEqual(self.poll(offered['timestamp'])['actions'],[])
+        with self.relay.db() as db:
+            row=db.execute('SELECT payload FROM native_tracking_events WHERE event_id=?',(self.event,)).fetchone()
+            self.assertEqual(json.loads(row[0])['episode'],first)
+            proof=db.execute('SELECT source_hash FROM native_address_auto_proofs WHERE event_id=?',(self.event,)).fetchone()
+            self.assertEqual(proof[0],alias.lookup_key(FEED,self.old))
+            self.assertFalse(db.execute('SELECT * FROM native_outbox').fetchall())
+
+    def test_manual_approval_never_survives_native_rotation(self):
+        self.proof_from()
+        token=self.review()['token']
+        self.assertEqual(self.review(token)['state'],'approved')
+        self.old='https://audio.example/b'
+        self.set_source(True)
+        cursor=self.poll(self.empty['timestamp'])
+        self.assertFalse(cursor['actions'])
+        self.assertEqual(self.proof_from(),1)
+        cursor=self.poll(cursor['timestamp'])
+        self.assertFalse(cursor['actions'])
+        self.assertEqual(self.review(token)['state'],'stale')
+        with patch.dict('os.environ',TRACKING_AUTO_ADDRESS='1'):
+            self.assertFalse(self.poll(cursor['timestamp'])['actions'])
+
+    @patch.dict('os.environ',TRACKING_AUTO_ADDRESS='1')
+    def test_automatic_requires_current_matching_proof_for_this_account_and_event(self):
+        cursor=self.poll(self.empty['timestamp'])
+        self.assertEqual(cursor['actions'],[])
+        for key,value in [('scope','other'),('observed_at',self.now+100),('observed_at',BASE)]:
+            self.proof_from()
+            data=json.loads(self.proof.read_text())
+            data[key]=value
+            self.proof.write_text(json.dumps(data))
+            cursor=self.poll(cursor['timestamp'])
+            self.assertEqual(cursor['actions'],[])
+        self.proof_from(old=self.new)
+        cursor=self.poll(cursor['timestamp'])
+        self.assertEqual(cursor['actions'],[])
+        self.proof_from()
+        self.now+=alias.MAX_AGE+1
+        cursor=self.poll(cursor['timestamp'])
+        self.assertEqual(cursor['actions'],[])
+        self.proof_from()
+        self.set_source(False)
+        self.assertEqual(self.poll(cursor['timestamp'])['actions'],[])
+        with self.relay.db() as db:
+            self.assertFalse(db.execute('SELECT * FROM native_address_approvals').fetchall())
+
+    @patch.dict('os.environ',TRACKING_AUTO_ADDRESS='1')
+    def test_automatic_rejects_competing_guid_source_target_and_rss_rows(self):
+        self.proof_from()
+        cursor=self.empty
+        for edits in [dict(episode=self.new),dict(episode=self.old),dict(guid=self.guid)]:
+            self.source.rows.append(native('2:3:5',**edits))
+            cursor=self.poll(cursor['timestamp'])
+            self.assertEqual(cursor['actions'],[])
+            self.source.rows.pop()
+        for row in [dict(episode=self.new,guid='other'),dict(episode='https://cdn.example/other',guid=self.guid)]:
+            self.rss.rows.append(row)
+            cursor=self.poll(cursor['timestamp'])
+            self.assertEqual(cursor['actions'],[])
+            self.rss.rows.pop()
+        data=json.loads(self.proof.read_text())
+        data['rows']['2:3:5']=dict(data['rows'][self.ident],source=alias.lookup_key(FEED,'https://cdn.example/other'))
+        self.proof.write_text(json.dumps(data))
+        cursor=self.poll(cursor['timestamp'])
+        self.assertEqual(cursor['actions'],[])
+        self.proof_from()
+        self.source.rows[0]['guid']='conflicting-native-guid'
+        cursor=self.poll(cursor['timestamp'])
+        self.assertEqual(cursor['actions'],[])
+        self.set_source(True,total=500)
+        self.assertEqual(self.poll(cursor['timestamp'])['actions'],[])
+        with self.relay.db() as db:
+            self.assertFalse(db.execute('SELECT * FROM native_address_approvals').fetchall())
+
+    @patch.dict('os.environ',TRACKING_AUTO_ADDRESS='1')
+    def test_automatic_preserves_explicit_choices(self):
+        self.proof_from()
+        self.resolver.aliases=[dict(feed=FEED,old=self.old,new='https://other.example/file')]
+        cursor=self.poll(self.empty['timestamp'])
+        self.assertEqual(cursor['actions'],[])
+        self.resolver.aliases.clear()
+        self.review(self.review()['token'])
+        self.rss.rows[0]['episode']=self.new+'&v=2'
+        cursor=self.poll(cursor['timestamp'])
+        self.assertEqual(cursor['actions'],[])
+        self.rss.rows[0]['episode']=self.new
+        self.assertEqual(len(self.poll(cursor['timestamp'])['actions']),1)
+        with self.relay.db() as db:
+            self.assertFalse(db.execute('SELECT * FROM native_address_auto_proofs').fetchall())
 
     def test_change_after_approval_does_not_redirect_to_another_target(self):
         self.proof_from()

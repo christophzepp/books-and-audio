@@ -17,7 +17,7 @@ Die drei Funktionen laufen als eigene Prozesse im gemeinsamen Books-&-Audio-Cont
 2. Für den Hauptstack das veröffentlichte Image der Beta 27 oder ein eigenes Image aus diesem Quellstand verwenden. Den Entwurf und die Ergänzung in einer geschützten Arbeitskopie prüfen. Die folgenden Befehle zeigen den Aufbau für das mitgelieferte Standardprofil. Sie ersetzen keine individuelle Migration und starten keine Container.
 
    ```sh
-   BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.27 \
+   BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.28 \
      docker compose -f compose.dockge.yaml -f compose.services26.yaml config --quiet
    ```
 

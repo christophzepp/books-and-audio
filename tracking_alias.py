@@ -26,6 +26,9 @@ def ensure_schema(db):
         event_id TEXT PRIMARY KEY, evidence TEXT NOT NULL, checked_at INTEGER NOT NULL)''')
     db.execute('''CREATE TABLE IF NOT EXISTS native_address_approvals (
         event_id TEXT PRIMARY KEY, token TEXT NOT NULL, approved_at INTEGER NOT NULL)''')
+    db.execute('''CREATE TABLE IF NOT EXISTS native_address_auto_proofs (
+        event_id TEXT PRIMARY KEY, observed_at INTEGER NOT NULL, guid_hash TEXT NOT NULL,
+        source_hash TEXT NOT NULL, target_hash TEXT NOT NULL)''')
     db.execute('''CREATE TRIGGER IF NOT EXISTS clear_address_candidate AFTER DELETE ON native_outbox
         BEGIN DELETE FROM native_address_candidates WHERE event_id=OLD.event_id; END''')
 
@@ -60,7 +63,7 @@ def account_scope(db):
     return digest(scope[:2])
 
 
-def expectation(db, episode_id, event_id):
+def expectation(db, episode_id, event_id, *, current_url=None):
     row = db.execute('''SELECT e.payload,s.snapshot,s.scan_number,e.generation,s.generation,e.sequence,s.sequence
         FROM native_outbox o JOIN native_tracking_events e ON e.event_id=o.event_id
         JOIN native_tracking_episodes s ON s.id=e.episode_id
@@ -72,7 +75,8 @@ def expectation(db, episode_id, event_id):
     event, src = json.loads(row[0]), json.loads(row[1])
     if (src['id'] != episode_id or event['_tracking_episode_id'] != episode_id
             or event['_tracking_event_id'] != event_id or src['podcast'] != event['podcast']
-            or src['episode'] != event['episode'] or src['completed'] != event['_tracking_completed']
+            or src['episode'] != (current_url if current_url is not None else event['episode'])
+            or src['completed'] != event['_tracking_completed']
             or not src['completed'] and (src['position'],src['total']) != (event['position'],event['total'])):
         return None
     return event, src
@@ -118,19 +122,75 @@ def matches_request(directory, event_id, token):
 
 
 class AddressReviewPoll:
-    def __init__(self, resolver, now):
+    def __init__(self, resolver, now, *, current=None):
         self.resolver, self.now = resolver, now
+        self.current = current
+        self.automatic = os.getenv('TRACKING_AUTO_ADDRESS') == '1'
         self.proof = None
         self.directory = os.getenv('TRACKING_ALIAS_DIR', '/tracking-alias')
         self.proof_file = os.getenv('TRACKING_GUID_PROOF_FILE', '/tracking-proof/pinepods-guids.json')
+
+    def _auto_allowed(self, db, event, src, new, guid, external_guid):
+        """Only for this unacknowledged event and this scan's unique publisher identity."""
+        if not self.automatic or not external_guid or external_guid != digest(guid):
+            return False
+        ident, event_id = src['id'], event['_tracking_event_id']
+        feed, old = src['podcast'], src['episode']
+        if not self.current or ident not in self.current:
+            return False
+        uid, pod, _ = ident.split(':')
+        pinned = json.loads(_state(db, 'native_scope'))[2]
+        if int(uid) <= 1 or (pinned is not None and pinned != int(uid)):
+            return False
+        # A stale or broken explicit approval must never fall through to automatic.
+        try:
+            (Path(self.directory)/(event_id+'.json')).lstat()
+            return False
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        captured, snapshot = db.execute(
+            'SELECT observed_at,snapshot FROM native_tracking_events WHERE event_id=?', (event_id,)
+        ).fetchone()
+        if self.proof['observed_at'] < captured:
+            return False
+        previous = json.loads(snapshot)
+        fields = ('id','podcast','completed','position','total')
+        # A pending event can outlive several URL changes. Bind its original
+        # snapshot to the immutable payload, and the proof to today's scan.
+        if (previous['episode'] != event['episode'] or previous.get('guid') != event.get('guid')
+                or any(previous[k] != src[k] for k in fields)
+                or any(self.current[ident].get(k) != src.get(k) for k in (*fields,'episode','guid'))):
+            return False
+        sources = {old, event['episode']}
+        entries = self.resolver.cache[feed]
+        if (sources.intersection(getattr(entries, 'ambiguous_urls', ()))
+                or any(p['episode'] in sources and p['episode'] != new for p in entries)):
+            return False
+        if any(a.get('feed') == feed and (a.get('old') in sources or a.get('new') == new)
+               for a in getattr(self.resolver,'aliases', ())):
+            return False
+        # Native GUIDs are feed-local. Also reject an enclosure already in use
+        # by a second local episode, even when that row lacks a publisher GUID.
+        if any(key != ident and row['podcast'] == feed
+               and (row['episode'] in sources or row['episode'] == new or row.get('guid') == guid)
+               for key, row in self.current.items()):
+            return False
+        return not any(key != ident and key.startswith(f'{uid}:{pod}:')
+                       and isinstance(row, dict) and row.get('guid') == external_guid
+                       for key, row in self.proof['rows'].items())
 
     def consider(self, db, event, wire):
         """Called only for an unresolved identity against the RSS already fetched in this poll."""
         event_id, ident = event['_tracking_event_id'], event['_tracking_episode_id']
         if not HEX.fullmatch(event_id) or not NATIVE.fullmatch(ident):
             return None
-        original = expectation(db, ident, event_id)
-        if not original:
+        rotated = wire['episode'] != event['episode']
+        if rotated and not self.automatic:
+            return None
+        original = expectation(db, ident, event_id, current_url=wire['episode'])
+        if not original or original[0] != event:
             return None
         account = account_scope(db)
         if self.proof is None:
@@ -161,11 +221,17 @@ class AddressReviewPoll:
         db.execute('INSERT OR REPLACE INTO native_address_candidates VALUES(?,?,?)',
                    (event_id, json.dumps(evidence), self.now))
         token = digest(evidence)
-        if required != evidence['guid'] or not matches_request(self.directory, event_id, token):
+        if required != evidence['guid']:
             return None
         prior = db.execute('SELECT token FROM native_address_approvals WHERE event_id=?', (event_id,)).fetchone()
         if prior and prior[0] != token:
             return None
+        # A manual approval never carries across a change in the source URL.
+        if rotated or not matches_request(self.directory, event_id, token):
+            if not self._auto_allowed(db, event, original[1], new, guid, external_guid):
+                return None
+            db.execute('INSERT OR IGNORE INTO native_address_auto_proofs VALUES(?,?,?,?,?)',
+                       (event_id, self.proof['observed_at'], external_guid, evidence['source'], lookup_key(feed,new)))
         db.execute('INSERT OR IGNORE INTO native_address_approvals VALUES(?,?,?)', (event_id, token, self.now))
         return dict(wire, episode=new, guid=guid, url=guid)
 

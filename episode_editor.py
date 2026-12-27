@@ -45,7 +45,7 @@ def candidate(pine,m,previous=None):
                 native_user_id=user,native_podcast_id=pod['podcastid'])
 
 
-def route_proof(c,m,route,*,refresh=True,force_source=False,authorize=False):
+def route_proof(c,m,route,*,refresh=True,force_source=False,authorize=False,validating_move=False):
     """Recheck local file, personal owner, exact native route and retired action namespace."""
     if ((m['feed_url'],m['enclosure_url'])!=(route['feed_url'],route['enclosure_url'])
             and 'old_actions' not in route):
@@ -55,7 +55,9 @@ def route_proof(c,m,route,*,refresh=True,force_source=False,authorize=False):
     n=c.pine.inspect_episode_metadata(dest['feed_url'],dest['enclosure_url'],m['duration'])
     identity=native_binding(n,dest,c.pine.identity)
     if (any(identity[k]!=route[k] for k in ('native_episode_id','native_user_id','native_podcast_id'))
-            or n['metadata'].get('episodetitle')!=m['title']):
+            or ('verified_guid' not in route and n['metadata'].get('episodetitle')!=m['title'])
+            or 'verified_guid' in route and (not m.get('abs_guid') or fingerprint(m['abs_guid'])!=route['verified_guid']
+                or n['metadata'].get('episodeguid',m['abs_guid'])!=m['abs_guid'])):
         m['_structural_conflict'] = 'variant_identity_changed'
         raise ReviewError('Der persönliche PinePods-Eintrag passt nicht mehr zur Folge.')
     source=VariantProof(c.b).source_snapshot(m,allow_cached=not refresh and not force_source,identity=identity,require_cached=authorize and not refresh and not force_source)
@@ -64,8 +66,13 @@ def route_proof(c,m,route,*,refresh=True,force_source=False,authorize=False):
         if d == 0:
             m['_structural_conflict'] = 'duration_mismatch'
         raise ReviewError('PinePods meldet keine verwendbare Laufzeit.')
-    if 'old_actions' in route and source_history_evidence(m,c.pine.actions(m['feed_url'])['actions'])!=route['old_actions']:
-        raise ReviewError('Unter der früheren Audio-Adresse hat sich der Hörstand geändert. Bitte erneut prüfen.')
+    if 'old_actions' in route or c.b.load('_pine_move:'+m['id']):
+        from pine_moves import check_retired
+        actions=c.pine.actions(m['feed_url'])['actions']
+        if 'old_actions' in route and source_history_evidence(m,actions)!=route['old_actions']:
+            raise ReviewError('Unter der früheren Audio-Adresse hat sich der Hörstand geändert. Bitte erneut prüfen.')
+        if not validating_move:
+            check_retired(c.b,m,actions,route)
     binding=fingerprint([source,identity]);version=fingerprint([binding,d])
     result=dict(ready=True,fresh=refresh,validated_at=c.b.clock(),source_fingerprint=binding,proof_fingerprint=version,
                 evidence_sha256=version,own_duration=d,source_snapshot=source,native_identity=identity,

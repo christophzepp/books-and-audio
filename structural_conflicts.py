@@ -9,6 +9,16 @@ CATALOG_REASONS = {'feed_missing', 'feed_ambiguous', 'episode_missing', 'episode
 SOURCE_REASONS = {'source_identity_ambiguous', 'source_identity_missing'}
 
 
+def pending_edit(bridge, key, core, status):
+    from podcast_status_sync import state_key
+    meta = '_pine_metadata:' + key
+    return (any(core.get(k) for k in ('pending', 'candidate', 'manual_choice'))
+            or any(status.get(k) for k in ('pending', 'candidate', 'reviewed_source'))
+            or bridge.load(meta).get('stage') == 'intent'
+            or bridge.db.execute("SELECT 1 FROM operations WHERE book IN (?,?,?) AND status='pending' LIMIT 1",
+                                 (key, state_key(key), meta)).fetchone())
+
+
 class PodcastConflicts:
     def __init__(self, coordinator, apply):
         self.c = coordinator
@@ -28,13 +38,7 @@ class PodcastConflicts:
                 self.b.db.execute('DELETE FROM state WHERE id=?', (PREFIX + key,))
 
     def pending(self, key, core, status):
-        from podcast_status_sync import state_key
-        meta = '_pine_metadata:' + key
-        return (any(core.get(k) for k in ('pending', 'candidate', 'manual_choice'))
-                or any(status.get(k) for k in ('pending', 'candidate', 'reviewed_source'))
-                or self.b.load(meta).get('stage') == 'intent'
-                or self.b.db.execute("SELECT 1 FROM operations WHERE book IN (?,?,?) AND status='pending' LIMIT 1",
-                                     (key, state_key(key), meta)).fetchone())
+        return pending_edit(self.b,key,core,status)
 
     def signature(self, mapping, reason):
         """Use the current cycle's personal service observations. Fail open to actual checks on uncertainty."""

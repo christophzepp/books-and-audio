@@ -245,10 +245,10 @@ class Relay:
         self.set(db, 'native_inventory_scan', scan_number)
         db.commit()
         if hasattr(self.resolver, 'begin_poll'): self.resolver.begin_poll()
-        address_review = AddressReviewPoll(self.resolver, now)
         output, fingerprints, blocked = [], [], []
         cursor = max(now, ack + 1)
         current = {row['id']: row for row in snapshots}
+        address_review = AddressReviewPoll(self.resolver, now, current=current)
         for event, successor in tracking_outbox.candidates(db):
             ident = event['_tracking_event_id']
             if not event['_tracking_completed'] and successor != ident:

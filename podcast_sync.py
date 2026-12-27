@@ -626,6 +626,9 @@ class PodcastCoordinator:
                 # an observational facade escape into a later live write guard.
                 resolver = ReviewedFeeds(self.b, self.pine)
             feed = resolver.resolve(mapping)
+            if self.b.load('_pine_move:'+mapping['id']):
+                from pine_moves import check_retired
+                check_retired(self.b,mapping,self.pine.actions(feed)['actions'],mapping)
             return {'feed_url':feed,'enclosure_url':mapping['enclosure_url'],
                     'duration':mapping['duration'],'alias_fingerprint':None}
         candidate=candidate_route(record,mapping,abs_guid=mapping.get('abs_guid'),account=self.pine.identity)
@@ -633,9 +636,12 @@ class PodcastCoordinator:
         # actions there are a conflict to review, never silently ignored.
         actions=self.pine.actions(mapping['feed_url'])
         verify_source_history(record,actions['actions'])
+        from pine_moves import check_retired
+        check_retired(self.b,mapping,actions['actions'],candidate)
         try:
             native=self.pine.inspect_episode_metadata(candidate['feed_url'],candidate['enclosure_url'],mapping['duration'])
-        except EpisodeUnavailable:
+        except EpisodeUnavailable as exc:
+            mapping['_address_missing']=exc.reason
             raise AliasError('Reviewed PinePods alias native identity is unavailable') from None
         route=resolve_alias(record,mapping,abs_guid=mapping.get('abs_guid'),account=self.pine.identity,native=native)
         mapping['_pine_route']=route
@@ -1224,7 +1230,12 @@ class PodcastCoordinator:
             mappings, issues = self.mappings()
             from observation_snapshot import PineObservation
             if isinstance(self.pine, PineObservation):
-                self.pine.plan_catalog(mappings)
+                targets = list(mappings)
+                for key, raw in self.b.db.execute("SELECT id,value FROM state WHERE id GLOB '_pine_alias:*' OR id GLOB '_pine_transition:*'"):
+                    data = json.loads(raw)
+                    route = (data.get('target') or data.get('route')) if isinstance(data,dict) else None
+                    if isinstance(route,dict):targets.append(route)
+                self.pine.plan_catalog(targets)
         if apply and self.pine:
             from pine_metadata_repair import metadata_probe_order
             mappings = metadata_probe_order(self.b, mappings)
@@ -1269,13 +1280,21 @@ class PodcastCoordinator:
                 reason='An unavailable podcast episode has an unresolved PinePods metadata correction'))
         delivery_keys = {m['id']: fingerprint([m['feed_url'], m['enclosure_url']]) for m in mappings
                          if all(isinstance(m.get(key), str) and m[key] for key in ('feed_url', 'enclosure_url'))}
+        from pine_moves import Moves, enabled as moves_enabled
+        moves = Moves(self,mappings) if apply and self.pine and moves_enabled() else None
+        if moves:
+            for removed in moves.queued.keys() - listed:
+                moves.discard(removed)
         for index,mapping in enumerate(mappings):
             if getattr(self.b,"serve_preview",None):self.b.serve_preview()
             row = dict(id=mapping['id'], title=mapping['title'], show=mapping['show'], duration=mapping['duration'],
                        participants=['abs','jf'] + (['pinepods','gpodder'] if self.pine else []),
                        pine_status='joining' if self.pine else 'disabled',reviewed_route=self.b.load('_pine_transition:'+mapping['id']).get('mode')=='personal_route')
-            cached = conflicts.remembered(mapping)
+            ready = moves and moves.evidence(mapping['id'])
+            cached = None if ready else conflicts.remembered(mapping)
             if cached is not None:
+                if moves:
+                    moves.schedule(mapping, cached.get('pine_reason_code'))
                 action = cached['progress_status']
                 if action == 'blocked':
                     result['blocked'].append(dict(id=mapping['id'], title=mapping['title'], reason=cached['reason']))
@@ -1286,7 +1305,12 @@ class PodcastCoordinator:
                 continue
             try:
                 with file_checks.episode(mapping) as check:
+                    if ready and moves.resolve(mapping):
+                        conflicts.discard(mapping['id'])
+                        row['reviewed_route'] = True
                     action, states = self.handle(mapping, apply, settle)
+                if moves and mapping.get('_pine_status') == 'enrolled':
+                    moves.discard(mapping['id'])
                 if mapping.get('_pine_status') in ('joining','enrolled','disabled') and not check.deferred:
                     file_checks.complete(mapping['id'])
                 elif check.deferred:
@@ -1332,6 +1356,11 @@ class PodcastCoordinator:
                     result['waiting']+=len(mappings)-index-1
                     break
             self.pine_row(mapping, row)
+            if moves:
+                moves.schedule(mapping, mapping.get('_address_missing') or mapping.get('_pine_reason_code'))
+            active_route = mapping.get('_pine_route') or mapping.get('_variant_proof')
+            if active_route and active_route.get('feed_url') and active_route.get('enclosure_url'):
+                delivery_keys[mapping['id']] = fingerprint([active_route['feed_url'],active_route['enclosure_url']])
             conflicts.record(mapping, row)
             result['episodes'].append(row)
         for episode in result['episodes']:

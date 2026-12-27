@@ -706,8 +706,22 @@ class Administration:
                 elif bridge is None:
                     raise ValueError('Die Podcastverbindungen sind nicht verfügbar.')
                 else:
-                    with bookorbit_scope.podcast_database(bridge), bridge.db:
-                        bridge.db.execute('DELETE FROM state WHERE id=?', (PREFIX + payload['id'],))
+                    with bookorbit_scope.podcast_database(bridge):
+                        from pine_moves import Moves, enabled as moves_enabled
+                        from podcast_sync import PodcastCoordinator, guard
+                        key = payload['id']
+                        if moves_enabled() and not self.store.paused() and bridge.load('_pine_move_request:'+key):
+                            require_media('podcasts')
+                            guard(bridge)
+                            coordinator = PodcastCoordinator(bridge)
+                            if coordinator.pine:
+                                coordinator.account_guard(False)
+                                mappings, _ = coordinator.mappings()
+                                current = next((m for m in mappings if m['id']==key),None)
+                                if current:
+                                    Moves(coordinator,mappings).resolve(current)
+                        with bridge.db:
+                            bridge.db.execute('DELETE FROM state WHERE id=?', (PREFIX + key,))
                 self.store.finish(ident, result={'message': 'Für den nächsten Abgleich zur erneuten Prüfung vorgemerkt.'})
             elif kind == 'ebook.retry':
                 if (set(payload) not in (set(), {'file_id'}) or 'file_id' in payload

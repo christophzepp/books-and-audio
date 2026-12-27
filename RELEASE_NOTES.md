@@ -1,3 +1,11 @@
+## Books & Audio 0.1.0-beta.28
+
+* **Geänderte Podcast-Adressen** lassen sich anhand des persönlichen PinePods-Katalogs und einer eindeutigen Folgenkennung automatisch zuordnen. Das funktioniert auch bei mehreren aufeinanderfolgenden Wechseln.
+* **Hörstände bleiben geschützt.** Eine fehlende Meldung an der neuen Adresse setzt keinen Fortschritt zurück. Bei abweichenden Fassungen bleibt die Übertragung auf den bestätigten Status beschränkt. Automatische Dateiprüfungen folgen dem Wartungszeitfenster.
+* **Floppy** kann ausstehende Aktionen bei eindeutiger Übereinstimmung von PinePods und RSS über die neue Adresse erhalten. Widersprüche bleiben zur Prüfung offen.
+
+Beide Automatiken sind optional und benötigen aktuelle Nachweise des Hosts. [Einrichtung und Grenzen](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.28/BETA28.md) · [Dockge](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.28/DOCKGE.md) · `ghcr.io/christophzepp/books-and-audio:0.1.0-beta.28`.
+
 ## Books & Audio 0.1.0-beta.27
 
 Unter **Podcasts** kannst du rPodder und MinusPod einrichten, die Verbindungen testen und das Abrufintervall festlegen.
