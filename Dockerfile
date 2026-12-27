@@ -18,6 +18,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY *.py ./
 COPY VERSION ./
 COPY admin_static/ ./admin_static/
+COPY lidarr29_engine/ ./lidarr29_engine/
 COPY cardcal26_engine/ ./cardcal26_engine/
 COPY dav26_engine/ ./dav26_engine/
 COPY third_party/ ./third_party/

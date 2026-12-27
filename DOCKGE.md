@@ -25,7 +25,7 @@ Die neue Instanz beginnt mit leerer Bibliothek und pausierter Synchronisation. D
 
 In Dockge beim bestehenden Stack **Update/Aktualisieren** wählen. Docker lädt den aktuellen Tag `ghcr.io/christophzepp/books-and-audio:beta` und ersetzt die Container. Konto, Schlüssel, Verbindungen und Fortschrittsdaten liegen in den fünf persistenten Volumes des Stacks. Verwende bei Updates denselben Stacknamen. Bei einem Update bleiben der vorhandene Schlüssel und die gewählte Sync-Pause erhalten.
 
-Über die Kommandozeile entsprechen dem `docker compose pull` und anschließend `docker compose up -d`. Wenn du bei einer bestimmten Version bleiben möchtest, setze in Dockge `BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.28`. Jeder Container-Release enthält die dazugehörige Compose-Datei.
+Über die Kommandozeile entsprechen dem `docker compose pull` und anschließend `docker compose up -d`. Wenn du bei einer bestimmten Version bleiben möchtest, setze in Dockge `BOOKS_AUDIO_IMAGE=ghcr.io/christophzepp/books-and-audio:0.1.0-beta.29`. Jeder Container-Release enthält die dazugehörige Compose-Datei.
 
 **rPodder und MinusPod ab Beta 27** · Unter [Podcasts](BETA27.md) lassen sich beide Verbindungen unabhängig aktivieren. Vorhandene Zuordnungen bleiben erhalten.
 
@@ -57,3 +57,5 @@ Die [Anleitung für Hörspiele](SERIES22.md) beschreibt die optionalen Eingänge
 - [Musik](MUSIC22.md) mit einem eigenen schreibbaren Arbeitsordner auf SSD und einer passenden Zuordnung in Lidarr einrichten. Für den ersten Test eine unabhängige Kopie verwenden. Alte Downloads und die aktive Bibliothek nur lesbar einbinden.
 - [KI, MCP und Warteschlangen](AI22.md) sind optional. Ports für MCP und Webhooks erst nach Konfiguration der jeweiligen Zugriffsrechte veröffentlichen. Die Verwaltung im eigenen Netz belassen.
 - [Wiederherstellungsprobe](RESTORE.md) und [gPodder-Relay](TRACKING.md) behalten eigene Lebenszyklen. Die optionale Probe läuft ohne Netzwerk. Ein altes Relay beim Wechsel des Hauptdienstes nicht neu initialisieren.
+
+Für den bisherigen Tidarr-Indexer und die beiden Audio-Endpunkte gibt es eine [optionale Erweiterung mit Parallelvergleich](LIDARR29.md).

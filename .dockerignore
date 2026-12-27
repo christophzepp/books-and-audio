@@ -13,10 +13,13 @@ test_*.py
 !admin_static/*24.js
 !admin_static/*25.js
 !admin_static/*26.js
+!admin_static/lidarr29.js
 !admin_static/*27.js
 !cardcal26_engine/
 !cardcal26_engine/*.py
 !cardcal26_engine/LICENSE*
+!lidarr29_engine/
+!lidarr29_engine/*.py
 !dav26_engine/
 !dav26_engine/*.py
 !dav26_engine/LICENSE*

@@ -1,0 +1,40 @@
+# Merge with compose.dockge.yaml. Use the existing service name on a migrated stack.
+# The files below must exist before startup. See LIDARR29.md.
+services:
+  books-audio:
+    environment:
+      BA_LIDARR29: "1"
+      BA_LIDARR29_LIVE: "0"
+      BA_LIDARR29_BIND: books-audio-quellen
+      BA_LIDARR29_STUDIO_DIR: /lidarr-studio
+      BA_LIDARR29_LIDARR_KEY_FILE: /run/secrets/lidarr
+      BA_LIDARR29_TIDARR_KEY_FILE: /run/secrets/tidarr
+    volumes:
+      - type: bind
+        source: ${BA_SOURCES_ROOT:?Set BA_SOURCES_ROOT}/private/lidarr
+        target: /run/secrets/lidarr
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${BA_SOURCES_ROOT:?Set BA_SOURCES_ROOT}/private/tidarr
+        target: /run/secrets/tidarr
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${BA_SOURCES_ROOT:?Set BA_SOURCES_ROOT}/state/studio
+        target: /lidarr-studio
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${BA_COMPLETE:?Set BA_COMPLETE}
+        target: /ssd_downloads/complete
+        read_only: true
+        bind: {create_host_path: false}
+    networks:
+      default: {}
+      sources29:
+        aliases: [books-audio-quellen]
+networks:
+  sources29:
+    external: true
+    name: ${BA_SOURCES_NETWORK:-media-stack_default}

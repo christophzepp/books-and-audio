@@ -21,6 +21,7 @@ def service_processes():
             ("BA_TRACKING", "tracking26", "Tracking"),
             ("BA_CARDCAL26", "cardcal26", "Aufgaben"),
             ("BA_DAV26", "dav26", "Kalender und Kontakte"),
+            ("BA_LIDARR29", "lidarr29", "Lidarr-Quellen"),
             ("BA_LIVETV", "livetv26", "LiveTV-HD"),
         )
         if os.getenv(flag) == "1"

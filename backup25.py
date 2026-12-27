@@ -74,6 +74,12 @@ def paths(ops):
         yield name, ops.root / name
     state = Path(os.environ.get("BA22_STATE", ops.root.parent))
     yield "state.sqlite", state / "state.sqlite"
+    sources = ops.root / "lidarr29"
+    if sources.is_symlink():
+        raise ValueError("Quellenordner prüfen.")
+    for name in ("checks.sqlite", "grabs.sqlite3"):
+        if (sources / name).is_file():
+            yield "lidarr29/" + name, sources / name
     folder = state / "bookorbit-scopes"
     if folder.is_symlink():
         raise ValueError("Kontopfad prüfen.")
@@ -153,7 +159,7 @@ def export(ops):
     result = {}
     with ops.transaction(False) as con:
         for name, blob in con.execute(
-            "SELECT k,v FROM kv WHERE k IN ('backup25','schedule','arr23.config','identity25','media.api24')"
+            "SELECT k,v FROM kv WHERE k IN ('backup25','schedule','arr23.config','identity25','media.api24','lidarr29.config','lidarr29.tuning')"
         ):
             result["system/" + name] = ops.decode(blob)
     for name, query in (

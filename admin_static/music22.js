@@ -428,6 +428,7 @@ window.BAmusic22 = async function(root, call) {
     if(d.config.enabled)button(controls,'Warteschlange abrufen',async()=>render(await call('poll')));
     if(d.tested)button(controls,d.auto?'Automatik pausieren':'Automatik fortsetzen',async()=>render(await call('auto',{enabled:!d.auto})));
     button(controls,'Verlauf als CSV',async()=>file('Musikverlauf.csv','text/csv;charset=utf-8','\ufeff'+(await call('csv')).csv));
+    window.BAlidarr29?.(root);
     config(root,d);
     profiles(root);
     const suite=block(root,'panel');

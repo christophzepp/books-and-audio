@@ -396,7 +396,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 result["csrf"] = nonce
             return self.respond(200, result, cookies=[self.set_cookie(CSRF_COOKIE, nonce, max_age=self.server.auth.seconds25 if session else CSRF_SECONDS)])
         static = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
-        for name in ("podcast27","services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
+        for name in ("lidarr29","podcast27","services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
                      "media_context22","admin_context22","context22","arr23","care23","imports23","discovery23","helpers23"):
             static["/"+name+".js"]=(name+".js","text/javascript; charset=utf-8")
         if self.command == "GET" and path in static:
@@ -495,7 +495,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             except ValueError as exc:
                 raise WebError(409,str(exc)) from None
             return self.respond(200,result)
-        service = re.fullmatch(r"/api/(tracking26|cardcal26|dav26|livetv26)/([a-z][a-z0-9_-]{0,40})", path)
+        service = re.fullmatch(r"/api/(tracking26|cardcal26|dav26|livetv26|lidarr29)/([a-z][a-z0-9_-]{0,40})", path)
         if service:
             if not ops:
                 raise WebError(503, "Für diesen Dienst ist der gemeinsame Books & Audio-Prozess erforderlich.")
@@ -504,6 +504,9 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 if name == "tracking26":
                     import tracking26
                     result = tracking26.handle(action, payload, ops, self.server.store)
+                elif name == "lidarr29":
+                    import lidarr29
+                    result = lidarr29.handle(action, payload, ops)
                 elif name == "cardcal26":
                     import cardcal26
                     result = cardcal26.handle(action, payload, ops)
