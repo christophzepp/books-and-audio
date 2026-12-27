@@ -5,7 +5,13 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM python:3.13-slim-trixie
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg rsgain tzdata beets python3-pylast libarchive13t64 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg rsgain tzdata libarchive13t64 && rm -rf /var/lib/apt/lists/*
+# Use the same Beets and MediaFile APIs as the isolated tag and library workers.
+# Append the tool directory so the main service keeps its own interpreter.
+RUN python -m venv /opt/ba-beets \
+    && /opt/ba-beets/bin/pip install --no-cache-dir 'beets==2.15.0' 'mediafile==0.18.0' 'pylast>=5,<7' \
+    && /opt/ba-beets/bin/python3 -I -c "import beets, pylast; from beets.library import Item, Library; from mediafile import MediaFile; assert beets.__version__ == '2.15.0'"
+ENV PATH="${PATH}:/opt/ba-beets/bin"
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
