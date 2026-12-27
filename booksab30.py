@@ -604,30 +604,37 @@ def _regular_slots(mode, rows, profile, upstream, category):
     if not rows:
         return []
     owned = {r["job"].lower(): r for r in rows}
-    args = {"mode": mode, "start": "0", "limit": "0", "output": "json",
+    args = {"mode": mode, "output": "json",
             "category": profile.get("sab_category", profile["category"])}
-    slots = []
-    # Some versions ignore the nzo_ids or category filters. Always filter
-    # responses again, and never relay arbitrary fields or upstream config.
-    seen = set()
-    # The active queue is small even for clients with years of history.
-    # Read it once, independent of the number of inherited IDs.
-    batch_size = len(rows) if mode == "queue" else 80
-    for offset in range(0, len(rows), batch_size):
-        batch = rows[offset:offset + batch_size]
-        if len(batch) <= 80:
-            args["nzo_ids"] = ",".join(r["job"] for r in batch)
-        answer = upstream("sab", args.copy(), b"", "")
-        entries = answer.get(mode, {}).get("slots")
+    if len(rows) <= 80:
+        args["nzo_ids"] = ",".join(r["job"] for r in rows)
+    # SAB defaults to a short page even for limit=0. Large installations
+    # should poll by category, not once per group of historical job IDs.
+    # Some versions ignore filters. Recheck ownership and category locally.
+    slots, seen = [], set()
+    offset = 0
+    expected = None
+    while True:
+        response = upstream("sab", dict(args, start=str(offset), limit="500"), b"", "")
+        page = response.get(mode, {})
+        entries = page.get("slots")
         _check(isinstance(entries, list), "Invalid SAB response", 502)
+        total = str(page.get("noofslots", len(entries)))
+        _check(re.fullmatch(r"[0-9]{1,6}", total) and int(total) <= 100000, "Invalid SAB size", 502)
+        if expected is None:
+            expected = int(total)
+        _check(expected == int(total) and offset + len(entries) <= expected
+               and (entries or expected == 0), "Incomplete SAB response", 502)
         for source in entries:
+            _check(isinstance(source, dict), "Invalid SAB item", 502)
             key = str(source.get("nzo_id", "")).lower()
-            if key not in owned or key in seen:
+            _check(key and key not in seen, "SAB page changed during read", 502)
+            seen.add(key)
+            if key not in owned:
                 continue
             row = owned[key]
             if str(source.get("category") or source.get("cat") or "").casefold() != args["category"].casefold():
                 continue
-            seen.add(key)
             status = source.get("status")
             _check(isinstance(status, str) and re.fullmatch(r"[a-zA-Z _-]{1,48}", status),
                    "Invalid SAB status", 502)
@@ -648,6 +655,9 @@ def _regular_slots(mode, rows, profile, upstream, category):
                            "Unexpected SAB download path", 502)
                     slot["storage"] = str(_safe_path(profile.get("sab_path", str(root))) / path.relative_to(root))
             slots.append((row["submitted"], slot))
+        offset += len(entries)
+        if offset == expected:
+            break
     return slots
 
 

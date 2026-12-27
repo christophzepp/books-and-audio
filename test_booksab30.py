@@ -381,6 +381,25 @@ class Adapter(unittest.TestCase):
         self.assertEqual([x["nzo_id"] for x in self.slots("queue")], ["SAB969"])
         self.assertEqual(sum(call[0]=="sab" for call in self.actions), 1)
 
+    def test_real_sab_page_limits_and_truncation(self):
+        ids = ["SAB"+str(i) for i in range(917)]
+        sab.seed_sab(self.state, "listenarr", ids)
+        entries = [{"nzo_id":i, "category":"listenarr", "status":"Failed"} for i in ids[:513]]
+        entries += [{"nzo_id":"other","category":"listenarr","status":"Failed"}]
+        requests = []
+        def page(service, args, body, mime):
+            start = int(args["start"])
+            requests.append(start)
+            self.assertGreater(int(args["limit"]), 0)
+            return {"history":{"noofslots":len(entries), "slots":entries[start:start+20]}}
+        self.upstream = page
+        result = self.slots("history")
+        self.assertEqual(len(result), 513)
+        self.assertEqual(requests, list(range(0, 514, 20)))
+        for last in ([], entries[:1]):
+            self.upstream = lambda *a: {"history":{"noofslots":514, "slots":last}}
+            with self.assertRaises(sab.Fault): self.slots("history")
+
     def test_scope_and_non_mutating_config(self):
         self.assertEqual(self.request("get_cats")["categories"], ["listenarr-tidarr", "listenarr"])
         self.assertEqual(self.request("get_config")["config"]["misc"]["complete_dir"], "/downloads/tidarr")
