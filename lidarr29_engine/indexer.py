@@ -82,6 +82,8 @@ class Backend:
             data = res.read(limit + 1)
             if len(data) > limit:
                 raise Problem(503, "Upstream response exceeded limit")
+            if res.length not in (0, None):
+                raise Problem(503, "Incomplete upstream response")
             return data
         except (OSError, http.client.HTTPException):
             raise Problem(503, "Upstream unavailable") from None

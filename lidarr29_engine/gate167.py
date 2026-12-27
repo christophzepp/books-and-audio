@@ -187,7 +187,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 check(not 300<=code<400)
                 check(answer.getheader('Content-Encoding','identity')=='identity')
                 body=answer.read(67108865)
-                check(len(body)<=67108864)
+                check(len(body)<=67108864 and answer.length in (0,None))
                 kind=answer.getheader('Content-Type','application/json')
                 check(not re.search(r'[\r\n]',kind))
             finally:conn.close()

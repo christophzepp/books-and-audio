@@ -1,6 +1,6 @@
 # Books & Audio
 
-**v0.1.0-beta.29** · [Lidarr-Quellen und Audioprüfung](LIDARR29.md) · [Geänderte Audioadressen automatisch zuordnen](BETA28.md) · [rPodder und MinusPod](BETA27.md) · [Podcast-Proxy mit PinePods nutzen](BETA26.md) · [Parallelbetrieb mit Nextcloud](BETA25.md) · [Floppy-Lesebelege](BETA24.md) · [Umstieg auf Beta 23](BETA23.md)
+**v0.1.1-beta.29** · [Lidarr-Quellen und Audioprüfung](LIDARR29.md) · [Geänderte Audioadressen automatisch zuordnen](BETA28.md) · [rPodder und MinusPod](BETA27.md) · [Podcast-Proxy mit PinePods nutzen](BETA26.md) · [Parallelbetrieb mit Nextcloud](BETA25.md) · [Floppy-Lesebelege](BETA24.md) · [Umstieg auf Beta 23](BETA23.md)
 
 [Tracking, CardAndCalSyncer und LiveTV-HD übernehmen](DIENSTE26.md) · [Optionale Dockge-Ergänzung](compose.services26.yaml)
 

@@ -96,6 +96,9 @@ def _native(method, path, headers, body=None, *, guard):
         data = res.read(MAX_SAB_RESPONSE + 1)
         if len(data) > MAX_SAB_RESPONSE:
             return _error(502, b'{"status":false,"error":"Tidarr response exceeds limit"}')
+        # A bounded read can return a valid JSON prefix on premature EOF.
+        if res.length not in (0, None):
+            return _error(502, b'{"status":false,"error":"Incomplete Tidarr response"}')
         return res.status, response_headers, data
     except (OSError, http.client.HTTPException):
         return _error(502, b'{"status":false,"error":"Tidarr unavailable"}')

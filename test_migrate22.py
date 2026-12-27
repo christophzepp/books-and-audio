@@ -53,6 +53,14 @@ class Migration(unittest.TestCase):
             with self.assertRaisesRegex(m.Refuse,'Offizielles Image'):
                 m.build(sample(),image=image+'.'+version)
 
+    def test_beta29_patch_preserves_previous_pins(self):
+        for version in ('0.1.0-beta.28', '0.1.0-beta.29', '0.1.1-beta.29', 'beta'):
+            ref='ghcr.io/christophzepp/books-and-audio:'+version
+            self.assertEqual(m.build(sample(),image=ref)[0]['services'][WORKER]['image'],ref)
+        for version in ('0.1.1-beta.28', '0.1.2-beta.29', '0.1.0-beta.21'):
+            with self.assertRaisesRegex(m.Refuse,'Offizielles Image'):
+                m.build(sample(),image='ghcr.io/christophzepp/books-and-audio:'+version)
+
     def test_candidate_live_layout_preserves_state_and_separate_rights(self):
         original=self.source.read_bytes()
         m.prepare(self.source,self.out,host_bridge='/run/books-audio-host')

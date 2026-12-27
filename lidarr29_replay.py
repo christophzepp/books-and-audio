@@ -67,6 +67,7 @@ def request(module, gate, port, mode, rows):
 
     class LocalResponse:
         status = 200
+        length = 0
 
         def request(self, method, uri, body, headers):
             calls.append((method, uri, body))
