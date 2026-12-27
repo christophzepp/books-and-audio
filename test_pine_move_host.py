@@ -53,6 +53,7 @@ class ProofTests(unittest.TestCase):
             ATTACH DATABASE ':memory:' AS public;
             CREATE TABLE public.Users(userid INTEGER PRIMARY KEY, username TEXT);
             CREATE TABLE public.Podcasts(podcastid INTEGER PRIMARY KEY, userid INTEGER, feedurl TEXT);
+            CREATE TABLE public.DownloadedEpisodes(userid INTEGER, episodeid INTEGER);
             CREATE TABLE public.Episodes(episodeid INTEGER PRIMARY KEY, podcastid INTEGER,
                                          episodeurl TEXT, episodeguid TEXT);
         """)
@@ -92,6 +93,16 @@ class ProofTests(unittest.TestCase):
         expected = {digest(ROW): PROOF, digest(other): dict(
             PROOF, episode_id=12, source=digest([FEED + '2', MEDIA + '2']))}
         self.assertEqual(self.verify(ROW, other, wrong_user), expected)
+
+    def test_do_not_offer_local_downloads_as_streams(self):
+        new = dict(ROW,episode_id=None)
+        self.pg.execute('INSERT INTO public.DownloadedEpisodes VALUES(3,11)')
+        self.assertIn(digest(new),self.verify(new))
+        self.pg.execute('INSERT INTO public.DownloadedEpisodes VALUES(2,11)')
+        self.assertEqual(self.verify(new),{})
+        self.assertEqual(self.verify(ROW),{})
+        self.pg.execute('DELETE FROM public.DownloadedEpisodes WHERE userid=2')
+        self.assertIn(digest(ROW),self.verify(ROW))
 
     def test_missing_id_is_not_permission_to_ignore_pinned_ids(self):
         new = dict(ROW, episode_id=None)

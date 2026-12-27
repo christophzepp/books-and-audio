@@ -116,7 +116,9 @@ def query_db(container, items, upstream, pine_user, *, run=subprocess.run):
         FROM catalog c JOIN wanted w ON c.userid=w.uid AND c.podcastid=w.pid AND c.feed=w.feed
             AND encode(sha256(convert_to(CAST(to_json(c.episodeguid) AS text),'UTF8')),'hex')=w.guid
         WHERE (w.eid=0 OR w.eid=c.episodeid) AND c.guid_count=1 AND c.url_count=1
-          AND c.episodeguid<>'' AND c.episodeurl<>''"""
+          AND c.episodeguid<>'' AND c.episodeurl<>''
+          AND NOT EXISTS (SELECT 1 FROM public."DownloadedEpisodes" d
+                          WHERE d.userid=c.userid AND d.episodeid=c.episodeid)"""
     proc = run(['docker', 'exec', '-i', '-e',
                 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=15000',
                 container, 'sh', '-ec',
