@@ -234,8 +234,10 @@ def joined_networks(services,participants):
 def build(model,image=IMAGE,*,include_series=False,merge_networks=False,host_bridge=None,memory='1024m'):
     validate(model)
     secret_guard(model)
-    if not re.fullmatch(r'ghcr\.io/christophzepp/books-and-audio(?::(?:0\.1\.0-)?beta(?:\.(?:22|23|24|25|26|27))?|@sha256:[0-9a-f]{64})',image):
-        raise Refuse('Offizielles Image der Beta 22, 23, 24, 25, 26 oder 27, laufenden Beta-Tag oder bestätigten GHCR-Digest verwenden.')
+    latest = int(IMAGE.rsplit('.',1)[1])
+    tag = re.fullmatch(r'ghcr\.io/christophzepp/books-and-audio(?::(?:0\.1\.0-)?beta(?:\.([1-9][0-9]{1,5}))?|@sha256:[0-9a-f]{64})',image)
+    if not tag or tag[1] and not 22<=int(tag[1])<=latest:
+        raise Refuse(f'Offizielles Image der Beta 22 bis {latest}, laufenden Beta-Tag oder bestätigten GHCR-Digest verwenden.')
     if not re.fullmatch('[1-9][0-9]{2,4}m',memory) or not 512<=int(memory[:-1])<=32768:
         raise Refuse('Gemeinsames Speicherlimit in MiB prüfen.')
     result=copy.deepcopy(model)

@@ -46,6 +46,13 @@ class Migration(unittest.TestCase):
         self.out=self.root/'review'
         self.source.write_text(yaml.safe_dump(sample()))
 
+    def test_current_migration_image_and_bounds(self):
+        image,number=m.IMAGE.rsplit('.',1)
+        self.assertEqual(m.IMAGE.split(':')[-1],Path(m.__file__).with_name('VERSION').read_text().strip())
+        for version in ('21',str(int(number)+1),'0'+number):
+            with self.assertRaisesRegex(m.Refuse,'Offizielles Image'):
+                m.build(sample(),image=image+'.'+version)
+
     def test_candidate_live_layout_preserves_state_and_separate_rights(self):
         original=self.source.read_bytes()
         m.prepare(self.source,self.out,host_bridge='/run/books-audio-host')
