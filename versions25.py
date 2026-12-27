@@ -26,7 +26,7 @@ def inventory(base):
     for f in base.glob("*.py"):
         if not f.name.startswith("test_"):
             add(f)
-    for name in ("admin_static", "third_party", "cardcal26_engine", "dav26_engine"):
+    for name in ("admin_static", "third_party", "cardcal26_engine", "dav26_engine", "lidarr29_engine"):
         for f in (base / name).rglob("*"):
             if set(f.parts) & {"__pycache__", "node_modules"} or f.suffix == ".pyc":
                 continue

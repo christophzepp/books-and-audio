@@ -173,6 +173,10 @@
   };
   window.BAopen=async page=>{
     const focusTask=window.BAassist?.page(page,callFor('ai22'));
+    // Drop unsaved access keys and private searches when leaving a library.
+    for(const library of ['books','audiobooks']){
+      if(page!==library)$('extra-'+library)?.replaceChildren();
+    }
     const mod=Object.hasOwn(names,page);
     const el=$(mod?'page-'+page:'extra-'+page);
     const id=++generation;
@@ -187,6 +191,7 @@
         await window['BA'+page](mount,callFor(page),focusTask);
         wait.remove();
       }else{
+        if(page==='books'||page==='audiobooks')window.BAbookgui30?.(host,()=>generation===id&&state.authenticated);
         const requests=['overview','reviews'].includes(page)?mcpQueue(host,page,id):null;
         if(['overview','events','reviews','activity'].includes(page))await Promise.all([requests,overview(host,page)]);
       }

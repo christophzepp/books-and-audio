@@ -189,6 +189,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body=answer.read(67108865)
                 check(len(body)<=67108864 and answer.length in (0,None))
                 kind=answer.getheader('Content-Type','application/json')
+                scoped=(backend.hostname=='127.0.0.1' and answer.getheader('X-BA-Book-Scope')=='filtered')
                 check(not re.search(r'[\r\n]',kind))
             finally:conn.close()
             if code//100!=2:
@@ -196,6 +197,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             if code//100==2 and mode in ('history','queue'):
                 obj=json.loads(body)
+                if port==8081 and not scoped and os.getenv('BA_BOOK30')=='1':
+                    # The normal local indexer has filtered the page already.
+                    # During a mixed-version restart apply the same check here,
+                    # before any file inventory or audio decoding.
+                    from booksab30 import without_books
+                    without_books(obj[mode])
                 if mode=='history' and 'history' in obj:
                     obj['history']=self.server.gate.filter(port,obj['history'])
                     body=json.dumps(obj,ensure_ascii=True,separators=(',',':')).encode('ascii')

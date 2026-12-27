@@ -1,0 +1,16 @@
+# Ergänzung zu compose.dockge.yaml und compose.sources29.yaml
+# Bei einer Übernahme den vorhandenen Dienstnamen und seine Netze beibehalten.
+services:
+  books-audio:
+    environment:
+      BA_BOOK30: "1"
+      BA_BOOK30_LIVE: "0"
+      BA_BOOK30_HOST: books-audio-quellen
+      BA_BOOK30_BIND: ba30-books
+    networks:
+      books30:
+        aliases: [books-audio-quellen, ba30-books]
+networks:
+  books30:
+    external: true
+    name: ${BA_BOOKS_NETWORK:-media-stack_bookpilot}

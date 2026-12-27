@@ -396,7 +396,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 result["csrf"] = nonce
             return self.respond(200, result, cookies=[self.set_cookie(CSRF_COOKIE, nonce, max_age=self.server.auth.seconds25 if session else CSRF_SECONDS)])
         static = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
-        for name in ("lidarr29","podcast27","services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
+        for name in ("bookgui30","lidarr29","podcast27","services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
                      "media_context22","admin_context22","context22","arr23","care23","imports23","discovery23","helpers23"):
             static["/"+name+".js"]=(name+".js","text/javascript; charset=utf-8")
         if self.command == "GET" and path in static:
@@ -404,6 +404,11 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             return self.respond(200, (self.server.static / filename).read_bytes(), content_type=content_type)
         if self.command == "GET":
             self.require_session(session)
+            if path == "/api/book-sources30":
+                if not ops:
+                    raise WebError(503,"Gemeinsamer Modulbetrieb ist deaktiviert.")
+                import booksources30
+                return self.respond(200,booksources30.state(ops))
             if path.startswith('/api/care-audio/'):
                 import care24_media
                 return care24_media.stream(self, path, getattr(self.server, 'operations', None))
@@ -495,7 +500,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             except ValueError as exc:
                 raise WebError(409,str(exc)) from None
             return self.respond(200,result)
-        service = re.fullmatch(r"/api/(tracking26|cardcal26|dav26|livetv26|lidarr29)/([a-z][a-z0-9_-]{0,40})", path)
+        service = re.fullmatch(r"/api/(tracking26|cardcal26|dav26|livetv26|lidarr29|book-sources30)/([a-z][a-z0-9_-]{0,40})", path)
         if service:
             if not ops:
                 raise WebError(503, "Für diesen Dienst ist der gemeinsame Books & Audio-Prozess erforderlich.")
@@ -504,6 +509,9 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 if name == "tracking26":
                     import tracking26
                     result = tracking26.handle(action, payload, ops, self.server.store)
+                elif name == "book-sources30":
+                    import booksources30
+                    result = booksources30.handle(action, payload, ops)
                 elif name == "lidarr29":
                     import lidarr29
                     result = lidarr29.handle(action, payload, ops)

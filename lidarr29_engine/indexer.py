@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .edition import FixedEditions
-from .sab_history import SAB_PATH, forward_sab, unavailable_ids
+from .sab_history import DESCRIPTOR, SAB_PATH, forward_sab, unavailable_ids
 
 NS = "http://www.newzbin.com/DTD/2010/feeds/attributes/"
 ET.register_namespace("newznab", NS)
@@ -327,6 +327,9 @@ def filter_feed(feed, metadata, params, blocked, native, banned_titles=frozenset
     channel = root.find("channel")
     if channel is None:
         raise Problem(503, "Invalid Tidarr feed")
+    if os.getenv("BA_BOOK30") == "1":
+        from booksab30 import owned_ids, shared_state
+        blocked = blocked | {job.removeprefix("tidarr_nzo_") for job in owned_ids(shared_state())}
     seen = set()
     kept = []
     memo = {}
@@ -702,6 +705,32 @@ def comparison_feed(feed, key):
     return xml_bytes(root)
 
 
+def scoped_sab(method, query, headers, body, guard, mode):
+    """Keep the internal audio relay and the direct listener equally scoped."""
+    if os.getenv("BA_BOOK30") != "1":
+        return forward_sab(method, query, headers, body, guard=guard)
+    from booksab30 import Fault, album_mutex, owned_ids, shared_state, without_books
+    if method == "POST":
+        markers = DESCRIPTOR.findall(body)
+        if len(markers) != 1:
+            raise Problem(400, "Invalid Tidarr descriptor")
+        album = markers[0][0].decode("ascii")
+        try:
+            with album_mutex(shared_state(), album):
+                if "tidarr_nzo_" + album in owned_ids(shared_state()):
+                    raise Problem(409, "Spoken release is reserved")
+                return forward_sab(method, query, headers, body, guard=guard)
+        except Fault as exc:
+            raise Problem(exc.status, "Submission deferred") from None
+    code, extra, data = forward_sab(method, query, headers, body, guard=guard)
+    if code == 200 and mode in ("history", "queue"):
+        page = json.loads(data)
+        without_books(page[mode])
+        extra["X-BA-Book-Scope"] = "filtered"
+        data = json.dumps(page, separators=(",", ":")).encode()
+    return code, extra, data
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
 
@@ -750,8 +779,8 @@ class Handler(BaseHTTPRequestHandler):
                     request_body = self.rfile.read(length)
                     if len(request_body) != length:
                         raise Problem(400, "Incomplete NZB upload")
-                code, extra_headers, body = forward_sab(self.command, u.query, self.headers, request_body,
-                                                        guard=self.server.search.guard)
+                code, extra_headers, body = scoped_sab(self.command, u.query, self.headers, request_body,
+                                                      self.server.search.guard, fields.get("mode", [""])[0].lower())
                 lowered = {k.lower(): v for k, v in extra_headers.items()}
                 mime = lowered.pop("content-type", "application/json")
                 retry = lowered.pop("retry-after", 0)
