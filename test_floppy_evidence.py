@@ -110,6 +110,23 @@ class FloppyEvidenceTests(unittest.TestCase):
             self.snapshot=snapshot
             self.assertEqual(self.report(),'unverified')
 
+    def test_changed_duration_requires_original_verified_completion_and_exact_seconds(self):
+        match=self.evidence['delivery_match']
+        self.evidence['source']['total']=135
+        match.update(delivered_completion=100,wire_total=100)
+        self.assertEqual(self.report(),'unverified')
+        self.evidence['event']['stage']='acknowledged'
+        self.assertEqual(self.report(),'verified')
+        for key, value in [('delivered_completion',99),('wire_total',99),('wire_position',99),
+                           ('wire_timestamp','different')]:
+            with self.subTest(key=key):
+                old=match[key]
+                match[key]=value
+                self.assertEqual(self.report(),'unverified')
+                match[key]=old
+        self.entry['seconds']=135
+        self.assertEqual(self.report(),'unverified')
+
     def test_unfinished_wire_position_respects_stock_floppy_completion_boundary(self):
         self.evidence['source'].update(completed=False,position=98)
         self.evidence['delivery_match']['wire_position']=94

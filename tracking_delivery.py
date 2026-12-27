@@ -132,7 +132,7 @@ def episode_record(db, *, episode_id=None, lookup_hash=None):
     latest_scan = _state(db, 'native_inventory_scan')
     source.update(observed_at=observed_at, present_in_last_scan=(
         scan_number == latest_scan if latest_scan is not None else None))
-    latest = db.execute('''SELECT event_id,observed_at,payload FROM native_tracking_events
+    latest = db.execute('''SELECT event_id,observed_at,payload,snapshot FROM native_tracking_events
         WHERE episode_id=? AND generation=? AND sequence=? AND kind='play' ''',
         (ident, generation, sequence)).fetchone()
     event = dict(stage='no_event' if generation else 'baseline', ready_at=None,
@@ -143,8 +143,9 @@ def episode_record(db, *, episode_id=None, lookup_hash=None):
     match = dict(lookup_hash=identity, unique=multiplicity == 1, wire_hash=None, wire_guid_hash=None,
                  wire_unique=False, wire_guid_unique=False, wire_timestamp=None, wire_position=None, wire_total=None)
     if latest:
-        event_id, ready_at, payload = latest
-        event.update(stage='ready', ready_at=ready_at, action_timestamp=json.loads(payload)['timestamp'])
+        event_id, ready_at, payload, original = latest
+        action = json.loads(payload)
+        event.update(stage='ready', ready_at=ready_at, action_timestamp=action['timestamp'])
         receipt = db.execute('SELECT cursor,offered_at,acknowledged_at,wire_hash,wire_guid_hash,'
                              'wire_timestamp,wire_position,wire_total FROM native_delivery_receipts '
                              'WHERE event_id=?', (event_id,)).fetchone()
@@ -163,6 +164,17 @@ def episode_record(db, *, episode_id=None, lookup_hash=None):
                     (receipt[4], ident)).fetchone() is None
             match.update(wire_hash=receipt[3], wire_guid_hash=receipt[4], wire_unique=other is None,
                          wire_timestamp=receipt[5], wire_position=receipt[6], wire_total=receipt[7])
+            # A feed may revise a duration after delivery. Only the same
+            # completed play with its original receipt can establish that fact.
+            then = json.loads(original)
+            if (source['completed'] is True and then.get('completed') is True
+                    and source['total'] != then.get('total')
+                    and action.get('_tracking_completed') is True
+                    and action.get('_tracking_episode_id') == ident and action.get('_tracking_event_id') == event_id
+                    and all(then.get(k) == snapshot.get(k) for k in ('podcast','episode','guid','position','updated_at'))
+                    and receipt[5] == action['timestamp']
+                    and receipt[6] == receipt[7] == action.get('position') == action.get('total') == then['total']):
+                match['delivered_completion'] = receipt[7]
         if event['acknowledged_at'] is None and db.execute(
                 'SELECT 1 FROM seen WHERE hash=?', ('native:' + event_id,)).fetchone():
             # An older binary may have confirmed this event before the

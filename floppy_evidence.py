@@ -102,6 +102,14 @@ def attach_floppy_evidence(data, path, *, upstream, username, floppy_user, relay
         position = source['position']
         if not all(number(value) for value in (total, position)) or total <= 0 or position < 0:
             return public
+        if completed and 'delivered_completion' in match:
+            delivered = match['delivered_completion']
+            if (not number(delivered) or delivered <= 0 or not match.get('wire_hash')
+                    or event['stage'] != 'acknowledged'
+                    or match.get('wire_timestamp') != event.get('action_timestamp')
+                    or not (match.get('wire_position') == match.get('wire_total') == delivered)):
+                return public
+            total = delivered
         expected = int(total if completed else min(position, total - 6))
         if expected <= 0 or type(entry['seconds']) is not int or entry['seconds'] != expected:
             return public

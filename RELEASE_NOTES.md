@@ -1,5 +1,7 @@
 ## Books & Audio 0.1.0-beta.24
 
+Bei nachträglich geänderter Laufzeit prüft Books & Audio einen bereits bestätigten Abschluss anhand der damals gesendeten Sekunden. Dafür müssen Folge, Hörposition, Zeitpunkt und Empfangsbestätigung weiterhin übereinstimmen.
+
 **Floppy-Lesebelege** können eine bereits zugestellte Folge auch bei abweichender Audio-Adresse über ihre eindeutige Kennung (GUID) im selben Feed bestätigen. Konto, Importposition, Hörzeitpunkt und Hörstand in Sekunden werden unabhängig geprüft. Bei Mehrdeutigkeit bleibt die Zustellung offen. Die Prüfung verändert weder Freigaben noch den Hörverlauf.
 
 Nach dem [Dockge-Update](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.24/DOCKGE.md) auf `ghcr.io/christophzepp/books-and-audio:0.1.0-beta.24` den [Floppy-Lesebeleg](https://github.com/christophzepp/books-and-audio/blob/v0.1.0-beta.24/TRACKING.md#floppy-lesebeleg) über den bestehenden Host-Helfer aktualisieren oder den nächsten geplanten Export abwarten. Alte Exporte bleiben lesbar. Ein erneuter Import ist nicht erforderlich.

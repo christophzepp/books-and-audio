@@ -6,6 +6,8 @@ Wenn Floppy nach der Zustellung eine andere Audio-Adresse gespeichert hat, konnt
 
 Bei mehrdeutigen Kennungen bleibt die Prüfung offen. Der Lesebeleg gibt keine Adressänderung frei und verändert den Hörverlauf nicht.
 
+Ändert ein Feed nachträglich die Laufzeit, prüft Books & Audio einen bereits bestätigten Abschluss anhand der damals gesendeten Sekunden. Dafür müssen Folge, Hörposition, Zeitpunkt und Empfangsbestätigung weiterhin übereinstimmen.
+
 ## Update von Beta 23
 
 Aktualisiere den bestehenden Stack über [Dockge](DOCKGE.md) auf `ghcr.io/christophzepp/books-and-audio:0.1.0-beta.24` oder über den Tag `beta`. Behalte die bestehenden Pfade, Schlüssel und Importpositionen bei.

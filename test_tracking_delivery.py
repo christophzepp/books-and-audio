@@ -31,6 +31,30 @@ class EpisodeDeliveryTests(unittest.TestCase):
     def detail(self, **scope):
         return read_episode_delivery(self.path, episode_id=self.ident, **scope)
 
+    def test_receipt_proves_old_duration_only_for_same_completed_listen(self):
+        baseline = self.poll()
+        self.item.update(position=602, completed=True, updated_at=self.clock)
+        cursor = self.poll(baseline)
+        self.assertNotIn('delivered_completion', self.detail()['delivery_match'])
+        self.item.update(total=633)
+        cursor = self.poll(cursor)
+        record = self.detail()
+        self.assertEqual(record['event']['stage'], 'acknowledged')
+        self.assertEqual(record['source']['total'], 633)
+        self.assertEqual(record['delivery_match']['delivered_completion'], 600)
+        for key, value in [('episode','https://new.test/file'), ('guid','new-guid'),
+                           ('position',620), ('updated_at', self.clock-1)]:
+            with self.subTest(key=key):
+                old = self.item[key]
+                self.item[key] = value
+                cursor = self.poll(cursor)
+                self.assertNotIn('delivered_completion', self.detail()['delivery_match'])
+                self.item[key] = old
+        with self.relay.db() as db:
+            db.execute('UPDATE native_delivery_receipts SET wire_total=700')
+        self.poll(cursor)
+        self.assertNotIn('delivered_completion', self.detail()['delivery_match'])
+
     def test_baseline_and_retries_ack_during_outage_restarts_and_reset(self):
         baseline = self.poll()
         self.assertEqual(self.detail()['event']['stage'], 'baseline')
