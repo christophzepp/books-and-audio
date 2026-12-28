@@ -57,6 +57,7 @@ docker compose exec -T books-audio python -c 'from zoneinfo import ZoneInfo; imp
 check_web / 'Books &amp; Audio'
 docker compose exec -T books-audio python -c 'import json; assert json.load(open("/state/control/status.json"))["paused"] is True'
 check_web /maintenance22.js BAmaintenance22
+check_web /ntfy35.js BAntfy35
 check_web /services26.js BAservices26
 check_web /dav26.js BAdav26
 check_web /livetv26.js BAlivetv26

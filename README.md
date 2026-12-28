@@ -1,5 +1,13 @@
 # Books & Audio
 
+**v0.1.1-beta.35** · [ntfy einrichten](NTFY35.md) · [Hostprüfungen](HOST-NTFY35.md) · [Releases, Sicherungen und Downloads](RELEASES35.md)
+
+Die neue ntfy-Verwaltung startet ausgeschaltet. Im Modus **Nur beobachten** lassen sich die Ergebnisse vor dem Wechsel mit vorhandenen Meldungen vergleichen. Lokale Systemprüfungen setzen die einzeln freigegebene Hostbrücke voraus. Bestehende Meldungswege und Abonnements bleiben erhalten.
+
+**Serverstart ohne Installer** · [Fertiges Image mit Compose](compose.dockge.yaml) · [Lokaler Build aus dem Quellcode](INSTALLATIONSFREI31.md) · [Stand der 43 Funktionen](INTEGRATION31.html) · [Nachprüfung der 18 Punkte](INTEGRATION32.html) · [Testbetrieb der 17 Punkte](TESTBETRIEB33.md)
+
+Für eine neue Instanz aus dem Quellcode im Projektordner `docker compose -p books-audio -f compose.server.yaml up -d --build` ausführen. Docker Compose v2 genügt. Die bisherige `compose.yaml` im Git-Repository bleibt für ältere Installationen erhalten. Im separaten Server-ZIP ist der neue Build die Standarddatei.
+
 **v0.1.1-beta.30** · [Tidarr für Hörbücher und Hörspiele](BETA30.md) · [Lidarr-Quellen und Audioprüfung](LIDARR29.md) · [Geänderte Audioadressen automatisch zuordnen](BETA28.md) · [rPodder und MinusPod](BETA27.md) · [Podcast-Proxy mit PinePods nutzen](BETA26.md) · [Parallelbetrieb mit Nextcloud](BETA25.md) · [Floppy-Lesebelege](BETA24.md) · [Umstieg auf Beta 23](BETA23.md)
 
 [Tracking, CardAndCalSyncer und LiveTV-HD übernehmen](DIENSTE26.md) · [Optionale Dockge-Ergänzung](compose.services26.yaml)

@@ -433,7 +433,8 @@ def search_tick(db, api, ctx, now):
         ):
             db.put(key, dict(state, state='skipped'))
             continue
-        if any(r.get('albumId') == album['id'] for r in api.queue()):
+        import music_blocks32
+        if album['id'] in music_blocks32.reserved(db) or any(r.get('albumId') == album['id'] for r in api.queue()):
             continue
         # Share the daily per-album budget with the existing defect replacement mechanism.
         budget = 'budget:' + digest([cfg['url'], cfg['category'], album['id']])

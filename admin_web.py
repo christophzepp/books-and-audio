@@ -332,6 +332,8 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
         cfg25=identity25.read(ops)
         self.server.auth.seconds25=cfg25["minutes"]*60
         self.addr25,self.trusted25=identity25.peer(self,cfg25)
+        if self.command=="GET" and parsed.path in ("/tidal31/callback","/youtube32/callback","/deezer33/callback") and not parsed.scheme and not parsed.netloc:
+            return self.respond(200,b'<!DOCTYPE html><html lang="de"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Books &amp; Audio</title><script src="/catalogue33.js" defer></script><body>Bitte die vollst&auml;ndige Adresse dieses Fensters in Books &amp; Audio unter Musik und Katalogzug&auml;nge einf&uuml;gen. Die Adresse nicht weitergeben. Danach dieses Fenster schlie&szlig;en.</body></html>',content_type="text/html; charset=utf-8")
         if self.command=="GET" and parsed.path==identity25.CALLBACK and not parsed.scheme and not parsed.netloc:
             return self.respond(200,b'<!DOCTYPE html><html lang="de"><meta charset="utf-8"><title>Anmeldung</title><script src="/callback25.js" defer></script><body>Anmeldung wird gepr&uuml;ft.</body></html>',content_type="text/html; charset=utf-8")
         base=os.getenv("BA_HEALTH_BASE_PATH",os.getenv("BASE_PATH","")).rstrip("/")
@@ -366,6 +368,11 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
         cookies = self.cookies()
         token = cookies.get(COOKIE, "")
         session = self.server.auth.session(token)
+        local32 = identity25.loopback_enabled(cfg25,self)
+        if session and session.get("loopback32") and (
+                not local32 or host.lower() != session["loopback32"]):
+            raise WebError(403, "Diese Sitzung ist an den lokalen Anschluss gebunden.")
+        exclusive = cfg25["only"] or local32
         if path=="/api/integrity" and self.command=="GET":
             import versions25
             self.require_session(session)
@@ -382,7 +389,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             return activity25.stream(self,session,token)
         if ops and path=="/media" and self.command in ("GET","POST"):
             import forms25
-            self.policy25=cfg25
+            self.policy25=dict(cfg25,only=exclusive)
             return forms25.render(self,session,cookies)
         if self.command == "GET" and path == "/api/session":
             nonce = session["csrf"] if session else self.server.auth.nonce()
@@ -390,13 +397,13 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             if result["initialized"] and ops:
                 options=identity25.offers(cfg25,self)
                 if options: result["providers"]=options
-                if cfg25["only"]: result["exclusive"]=True
+                if exclusive: result["exclusive"]=True
                 if session and cfg25["banner"]: result["support"]=True
             if session:
                 result["csrf"] = nonce
             return self.respond(200, result, cookies=[self.set_cookie(CSRF_COOKIE, nonce, max_age=self.server.auth.seconds25 if session else CSRF_SECONDS)])
         static = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
-        for name in ("bookgui30","lidarr29","podcast27","services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
+        for name in ("ntfy35","catalogue33","ownmedia31","mcp31","arr31","beets31","providers31","bookgui30","lidarr29","podcast27","services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
                      "media_context22","admin_context22","context22","arr23","care23","imports23","discovery23","helpers23"):
             static["/"+name+".js"]=(name+".js","text/javascript; charset=utf-8")
         if self.command == "GET" and path in static:
@@ -479,7 +486,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
         if ops and path in ("/api/identity/start","/api/identity/finish","/api/identity/link"):
             return identity25.dispatch(self,path,payload,session)
         if path in {"/api/setup", "/api/login"}:
-            if cfg25["only"] and path=="/api/login": raise WebError(403,"Bitte über den Identitätsdienst anmelden.")
+            if exclusive and path=="/api/login": raise WebError(403,"Bitte den freigegebenen Anmeldeweg verwenden.")
             method = self.server.auth.setup if path == "/api/setup" else self.server.auth.login
             try:
                 token, csrf = method(payload, self.addr25, cookies.get(CSRF_COOKIE))
@@ -543,7 +550,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             return self.respond(200,result)
         if path=="/api/account":
             return self.respond(200,admin_account24.manage(self.server.auth,session,self.addr25,payload,
-                                getattr(self.server,'operations',None)))
+                                ops,loopback_available=identity25.isolated(self)))
         if path=="/api/modules":
             if not getattr(self.server,"operations",None):
                 raise WebError(503,"Gemeinsamer Modulbetrieb ist deaktiviert.")

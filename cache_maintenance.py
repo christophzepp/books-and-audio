@@ -23,6 +23,28 @@ def _stamp(info):
     return info.st_mtime_ns, info.st_ctime_ns
 
 
+def _mark_change(directory, before):
+    """Distinguish writers even if all renames share one kernel timestamp.
+
+    Only touch the already-open private cache directory, inside its lock
+    and before its normal fsync. Normal filesystem updates restore mtime
+    to the clock tick, invalidating the marker even for external changes.
+    """
+    info = os.fstat(directory)
+    mtime = info.st_mtime_ns
+    if info.st_ctime_ns == before.st_ctime_ns:
+        mtime = min(mtime, before.st_mtime_ns)
+    try:
+        os.utime(directory, ns=(info.st_atime_ns, mtime - 1))
+    except (NotImplementedError, OSError, TypeError, OverflowError):
+        return None
+    stamp = _stamp(os.fstat(directory))
+    # Filesystems with insufficient timestamp precision must rescan.
+    if stamp[0] == stamp[1] or stamp == _stamp(before):
+        return None
+    return stamp
+
+
 class Catalog:
     def __init__(self, directory, max_bytes, max_entries, pinned):
         self.directory = directory
@@ -49,7 +71,7 @@ class Catalog:
         self.rows[name] = row
         self.used += row[0]
         if name not in self.limits[2]:
-            heapq.heappush(self.heap, (row[1], name, row[2]))
+            heapq.heappush(self.heap, (row[1], row[2], name))
 
     def record(self, name):
         if not re.fullmatch(r'[0-9a-f]{64}\.json', name):
@@ -74,11 +96,11 @@ class Catalog:
                 self.heap, deferred = deferred, []
                 heapq.heapify(self.heap)
                 current = None
-            modified, name, serial = heapq.heappop(self.heap)
+            modified, serial, name = heapq.heappop(self.heap)
             row = self.rows.get(name)
             if row is None or (row[1], row[2]) != (modified, serial): continue
             if name == current:
-                deferred.append((modified, name, serial))
+                deferred.append((modified, serial, name))
                 continue
             try: os.unlink(name, dir_fd=self.directory)
             except FileNotFoundError: pass
@@ -86,7 +108,7 @@ class Catalog:
         for item in deferred: heapq.heappush(self.heap, item)
         # Repeated replacement of one key must not grow stale heap entries forever.
         if len(self.heap) > 2 * len(self.rows) + 64:
-            self.heap = [(row[1], name, row[2]) for name, row in self.rows.items() if name not in pinned]
+            self.heap = [(row[1], row[2], name) for name, row in self.rows.items() if name not in pinned]
             heapq.heapify(self.heap)
 
 
@@ -108,8 +130,9 @@ def mutation(directory, *, max_bytes, max_entries, pinned=()):
         catalog.directory = directory
         catalog.changed = False
         yield catalog
-        if catalog.changed: os.fsync(directory)
-        catalog.stamp = _stamp(os.fstat(directory))
+        if catalog.changed:
+            catalog.stamp = _mark_change(directory, info)
+            os.fsync(directory)
         _catalogs.pop(identity, None)
         _catalogs[identity] = catalog
         while len(_catalogs) > MAX_CATALOGS or sum(len(c.rows) for c in _catalogs.values()) > MAX_CATALOG_ENTRIES:

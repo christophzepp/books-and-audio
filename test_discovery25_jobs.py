@@ -222,7 +222,10 @@ class Scheduled(Case):
         result = self.command("samples", **args, consent=True)
         self.assertNotIn(valid, str(result))
         self.assertNotIn("test-key", str(result))
-        self.assertIn("/api/care-audio/radio/preview/", str(result))
+        self.assertIn("https://open.spotify.com/track/"+("A"*22), str(result))
+        self.assertNotIn("/api/care-audio/radio/preview/", str(result))
+        with music22.database(self.ctx) as db:
+            self.assertNotIn(valid,str(db.get(clips.CACHE)))
         self.assertEqual(self.command("samples", **args, consent=True), result)
         mock.assert_called_once()
         with (

@@ -138,6 +138,7 @@ def _handoff_check(db,cfg,ctx,key):
         raise Review('Kein eindeutiger aktueller Musikauftrag zur Übergabe')
     item,row=matches[0],job['row']
     api=music22.Lidarr(config,ctx)
+    music22.blocks.check(db,row,api=api)
     try:
         version=api.get('system/status')
         if version.get('appName')!='Lidarr' or not str(version.get('version','')).startswith('3.'):

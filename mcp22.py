@@ -1,4 +1,5 @@
 """Opt-in MCP. Changes require an individually delegated immutable action."""
+import pgmodules31
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -11,6 +12,7 @@ import threading
 import time
 import mcp_actions24 as actions24
 import mcp_access24 as access24
+import mcp31
 
 from ai22 import AIError, _clean, _json, database, load, save
 
@@ -132,7 +134,7 @@ def _server_scope(ctx,service):
     try:
         if service=='lidarr':
             import music22
-            if (Path(ctx['root'])/'music.sqlite').is_file():
+            if pgmodules31.present(Path(ctx['root'])/'music.sqlite'):
                 with music22.database(ctx,write=False) as db:
                     return _scope(db.config.get('url'),db.config.get('secret'))
         else:
@@ -176,7 +178,7 @@ def _record(conn, actor, action, result):
 
 def state(conn, ctx):
     cfg = load(conn, 'mcp', DEFAULT)
-    return {**cfg, 'accounts': [{k: v for k, v in a.items() if k != 'digest'} for a in cfg['accounts']],
+    return {**cfg, 'grants31':mcp31.public(ctx,cfg['revision']), 'accounts': [{k: v for k, v in a.items() if k != 'digest'} for a in cfg['accounts']],
             'mutations':sorted(actions24.arr23.MUTATIONS),'deletions':sorted(actions24.DELETIONS),
             'catalog': {k: dict(label=v[0], readonly=callable(v[1])) for k, v in catalog(ctx).items()},
             'events': load(conn, 'mcp-audit', [])[:40], 'requests': load(conn, 'mcp-review', []),
@@ -196,9 +198,11 @@ def _selection(tools, chosen):
 
 def handle(action, payload, ctx):
     tools = catalog(ctx) if action != 'review' else {}
+    if action == 'oauthTest31':
+        return access24.probe(ctx, payload)
     if action == 'test':
         return {'result': diagnostic(payload.get('tool'), ctx)}
-    with database(ctx) as conn:
+    with actions24.arr23.GUARD, database(ctx) as conn:
         conn.execute('BEGIN IMMEDIATE')
         cfg = load(conn, 'mcp', dict(DEFAULT, accounts=[]))
         if action=='summary':
@@ -377,7 +381,7 @@ def dispatch(request, account, ctx):
         except Exception:
             return err(-32602,'Entry unavailable')
     elif method == 'tools/list':
-        result = {'tools': []}
+        result = {'tools': mcp31.tools(ctx,account)}
         grant=actions24.granted(ctx, account)
         if grant:
             result['tools'].append(actions24.describe(grant))
@@ -393,6 +397,8 @@ def dispatch(request, account, ctx):
                 result['tools'][-1]['_meta']=callback.view
     elif method == 'tools/call':
         name, args = params.get('name'), params.get('arguments', {})
+        if isinstance(name,str) and isinstance(args,dict) and name in account.get('actions',[]):
+            return {**answer,'result':mcp31.respond(ctx,account,name,args)}
         if name==actions24.TOOL and isinstance(args,dict) and account.get('actions'):
             try:
                 outcome=actions24.execute(ctx,account,args)
@@ -444,13 +450,22 @@ class Endpoint(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/event-stream' if stream else 'application/json')
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('Content-Length', str(len(data)))
+        challenge = getattr(self, 'challenge31', '')
         if status == 401:
-            self.send_header('WWW-Authenticate', 'Bearer')
+            self.send_header('WWW-Authenticate', 'Bearer' + challenge)
+        elif status == 403 and getattr(self, 'insufficient31', False):
+            self.send_header('WWW-Authenticate', 'Bearer error="insufficient_scope"'+
+                             (',' + challenge if challenge else ''))
         self.end_headers()
         if data:
             self.wfile.write(data)
 
     def do_GET(self):
+        if self.path in ('/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp'):
+            with database(self.server.ctx) as conn:
+                cfg = load(conn,'mcp',DEFAULT)
+            value = access24.metadata(cfg,self.headers,self.client_address[0])
+            return self.respond(200,value) if value else self.respond(404)
         self.respond(405)
 
     def do_POST(self):
@@ -465,6 +480,9 @@ class Endpoint(BaseHTTPRequestHandler):
             cfg=load(conn,'mcp',DEFAULT)
         if not access24.allowed(self.headers,self.client_address[0],cfg.get('transport',{})):
             return self.respond(403)
+        document = access24.metadata(cfg,self.headers,self.client_address[0])
+        if document:
+            self.challenge31 = ' resource_metadata="' + document['resource'][:-4] + '/.well-known/oauth-protected-resource/mcp"'
         headers=self.headers.get_all('Authorization',[])
         auth=headers[0] if len(headers)==1 else ''
         token=auth[7:] if auth.startswith('Bearer ') else ''
@@ -476,6 +494,9 @@ class Endpoint(BaseHTTPRequestHandler):
             account=authenticate(token,self.server.ctx) or access24.verify(self.server.ctx,token)
         except ConnectionError:
             return self.respond(503)
+        except PermissionError:
+            self.insufficient31 = True
+            return self.respond(403)
         if not account:
             return self.respond(401)
         if self.headers.get_content_type() != 'application/json':
@@ -494,6 +515,9 @@ class Endpoint(BaseHTTPRequestHandler):
 def tick(ctx):
     """AI worker only. Docker port remains unpublished unless the host explicitly exposes it."""
     global _server
+    if ctx.get('ops'):
+        import inventory31
+        inventory31.refresh(ctx['ops'])
     with _guard, database(ctx) as conn:
         external = load(conn, 'mcp', DEFAULT)['external']
         if external and not _server:

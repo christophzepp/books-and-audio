@@ -5,6 +5,7 @@ import re
 import time
 
 import discovery23_lists as lists
+from providers31 import scope_profile
 import discovery25_spotify as spotify
 import discovery24_metadata as metadata
 
@@ -62,6 +63,8 @@ def configure(db, ctx, p):
         raise Review('Unbekannte Quelle')
     config = db.get('discovery', {})
     previous = config.get(key, {})
+    if 'profile_revision' in p and p['profile_revision'] != digest([key, scope_profile(previous)]):
+        raise Review('Diese Quelle wurde inzwischen geändert. Gespeicherten Stand neu laden.')
     if p.get('forget') is True:
         config.pop(key, None)
     else:
@@ -90,12 +93,26 @@ def configure(db, ctx, p):
                 any(previous.get(k,default)!=extra.get(k,default) for k,default in [('user',''),('auth','api'),('client','')])):
             raise Review('Beim Anmeldewechsel das Geheimnis erneut eingeben')
         config[key] = dict(url=endpoint,scope=scope,secret=ctx['seal'](secret) if secret else previous.get('secret'),**extra)
+    if key=='web' and key in config and previous.get('session31') and config.get(key,{}).get('url')==previous.get('url') and not secret:
+        config[key]['session31']=previous['session31']
+    if key=='youtube':
+        if key in config and previous.get("google32") and not secret:
+            config[key]["google32"]=previous["google32"]
+        if previous!=config.get(key):
+            db.put("youtube32.pending",{})
+            if ctx.get("ops"):
+                ctx["ops"].put("youtube32.cache",{})
+    if key=='streamrip' and previous!=config.get(key):
+        db.put('tidal31.pending',{})
+        db.put('deezer33.pending',{})
     if key in metadata.CATALOGUES and previous!=config.get(key):
         metadata.flush(db,key,ctx,previous)
     db.put('discovery', config)
     if previous and config.get(key)!=previous:
         watches=db.get(lists.WATCH,{})
-        lists.persist(db,{k:v for k,v in watches.items() if v['source']!=key})
+        retained={k:v for k,v in watches.items() if v['source']!=key}
+        if len(retained)!=len(watches):
+            lists.persist(db,retained)
         if db.get('suggestions',{}).get('source')==key:
             db.put('suggestions',{})
 
@@ -107,6 +124,7 @@ def profiles(db):
                                   hint=hint,modes={'default':hint,**MODES.get(key,{})},
                                   scopeLabel=label,scope=saved.get(key,{}).get('scope',''),
                                   configured=key in saved,secret=bool(saved.get(key,{}).get('secret')),
+                                  profile_revision=digest([key, scope_profile(saved.get(key, {}))]),
                                   options=lists.streams.public(saved.get(key,{}))|{k:v for k,v in saved.get(key,{}).items() if k in ('include','monitored','auth','user','client','read_timeout',*spotify.DEFAULT,*metadata.FIELDS)})
                         for key,(title,fixed,hint,label) in SOURCES.items()},
             'enabled':db.config['enabled'],'recommendations':db.config['recommendations'],
@@ -131,6 +149,10 @@ def feed(key, cfg, ctx, query, limit, mode='default', period='overall'):
             params=metadata.page(key,cfg,params)
         timeout=cfg.get('read_timeout',20)
         options={'read_timeout':timeout} if timeout!=20 else {}
+        if key=='web' and route=='/search':
+            import providers31
+            if cfg.get('session31') or providers31.pause(ctx,cfg):
+                return providers31.catalogue(cfg,ctx,params,headers)
         return request(base+route, params or {}, headers, body,**options)
     def item(title, artist='', album='', ident='', kind='track'):
         return dict(title=' '.join(str(title or '').split())[:240],
@@ -268,6 +290,12 @@ def feed(key, cfg, ctx, query, limit, mode='default', period='overall'):
         if not SAFE.fullmatch(query):
             raise Review('Playlist-ID ohne URL eingeben')
         params=dict(part='snippet',playlistId=query,key=token,maxResults=limit)
+        if cfg.get('google32'):
+            import youtube32
+            if 'media_allowed' in ctx and not ctx["media_allowed"]():
+                raise Review('Medienfenster abgelaufen')
+            headers['Authorization']='Bearer '+youtube32.authorization(cfg,ctx)
+            params.pop("key")
         for row in read('/youtube/v3/playlistItems',params)['items']:
             snippet=row['snippet']
             if snippet.get('videoOwnerChannelTitle') and snippet.get('resourceId',{}).get('videoId'):
@@ -369,6 +397,9 @@ def feed(key, cfg, ctx, query, limit, mode='default', period='overall'):
 
 def fetch(db, ctx, p):
     source = p.get('source')
+    if source=='streamrip' and p.get('mode') in ('tidal_album','tidal_track'):
+        import providers31
+        providers31.refresh(db,ctx)
     cfg = db.get('discovery',{}).get(source)
     if not cfg or source not in SOURCES:
         raise Review('Quelle zuerst einrichten')
@@ -389,7 +420,7 @@ def fetch(db, ctx, p):
         if len(rows)>=limit:
             break
     batch = digest([rows, cfg, db.config, time.time_ns()])
-    db.put('suggestions',dict(source=source,batch=batch,rows=rows,stamp=time.time(),config=digest([cfg, db.config]),
+    db.put('suggestions',dict(source=source,batch=batch,rows=rows,stamp=time.time(),config=digest([scope_profile(cfg), db.config]),
                               search=query if source=='slskd' and p.get('mode')=='responses' else ''))
     return dict(batch=batch,rows=rows)
 
@@ -398,7 +429,7 @@ def selection(db, p):
     batch = db.get('suggestions',{})
     cfg = db.get('discovery',{}).get(batch.get('source'))
     if (not cfg or batch.get('batch')!=p.get('batch') or time.time()-batch['stamp']>1800
-            or batch['config']!=digest([cfg, db.config])):
+            or batch['config']!=digest([scope_profile(cfg), db.config])):
         raise Review('Vorschläge neu abrufen')
     if batch.get('mix'):
         import discovery23_playlists as mixes
@@ -539,9 +570,13 @@ def releases(db,api,ctx,p,confirmed):
     db.put('discovery-release-preview',{})
     db.put('discovery-searches',past+[dict(stamp=now,id=record['id'])])
     allowed={i[0]:i[1] for i in indexers}
+    import music_blocks32
+    blocked=music_blocks32.active(db)
     rows=[]
     for r in api.get('release',albumId=album):
         if r.get('indexerId') not in allowed:
+            continue
+        if music_blocks32.matches(blocked, dict(r,indexer=allowed[r['indexerId']])):
             continue
         rows.append(dict(title=' '.join(str(r.get('title') or '').split())[:240],
                          indexer=allowed[r['indexerId']],quality=str(((r.get('quality') or {}).get('quality')
@@ -667,6 +702,12 @@ def capabilities(api):
 
 
 def execute(db, api, action, p, ctx):
+    if action.startswith('provider31_'):
+        import providers31
+        return providers31.handle(db,ctx,action[len('provider31_'):],p)
+    if action.startswith('arr31_'):
+        import arr31
+        return arr31.handle(db, api, ctx, action[6:], p)
     if action=='lastfm_portrait':
         from discovery25_samples import previews
         if not db.config["recommendations"]:
@@ -831,6 +872,10 @@ def execute(db, api, action, p, ctx):
 
 def transfer_tick(db, api, ctx):
     if not db.get('transfer-open', []):
+        due = db.get('arr31.due')
+        if due is not None and time.time() >= due:
+            import arr31
+            if arr31.tick(db, api, ctx): return True
         copies=db.get('copyQueueDue25')
         if copies is not None and time.time()>=copies:
             import discovery25_batch
@@ -906,7 +951,7 @@ def handle(action,payload,ctx):
         if action.startswith('care_'):
             import music_care
             return music_care.handle(action,payload,ctx)
-        with database(ctx, action!='list') as db:
+        with database(ctx, action not in ('list','provider31_state')) as db:
             return execute(db,Lidarr(db.config,ctx),action,payload,ctx)
     except Review:
         raise

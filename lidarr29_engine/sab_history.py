@@ -190,6 +190,8 @@ def _submit(path, body, pairs, headers, guard):
     if len(markers) != 1 or body.count(b'<meta type="title">Tidarr Album ') != 1:
         return _error(400, b'{"status":false,"error":"Expected one native Tidarr album descriptor"}')
     album, quality = [part.decode("ascii") for part in markers[0]]
+    if album in getattr(guard, "local_blocks", set)():
+        return _error(409, b'{"status":false,"error":"Release blocked in Books & Audio"}')
     auth = {k: v for k, v in headers.items() if k.lower() in {"authorization", "x-api-key"}}
     if "apikey" in dict(pairs):
         auth["X-Api-Key"] = dict(pairs)["apikey"]

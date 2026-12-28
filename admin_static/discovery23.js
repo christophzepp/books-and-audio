@@ -1389,7 +1389,17 @@ window.BAdiscovery23=async function(root, call) {
         for(const artist of result.artists)help(output,artist.name+' · '+artist.plays+' Wiedergaben · aktuell '+artist.current+' · Gewicht '+artist.weighted);
       });
     }
-    function recommendations(result){
+    const savedQueues=new Map(Object.entries(s.sample_queues||{})), archiveLinks=new Map();
+    function queueChanged(batch,count,stamp){
+      if(count)savedQueues.set(batch,{count,stamp});
+      else savedQueues.delete(batch);
+      const link=archiveLinks.get(batch);
+      if(link){
+        link.hidden=!count;
+        link.textContent='Gespeicherte Hörproben öffnen ('+count+')';
+      }
+    }
+    function recommendations(result,restore=false){
       output.replaceChildren();
       el(output,'strong','Ausgehend von '+result.seeds.join(', '));
       const review=bar(output);
@@ -1428,36 +1438,17 @@ window.BAdiscovery23=async function(root, call) {
       });
       const chosen=[];
       const player=block(output);
-      async function sampler(ids,provider){
-        const label=provider==='youtube'?'YouTube':'Spotify';
-        if(!ids.length)throw Error('Zuerst Künstler auswählen.');
-        if(!window.confirm('Diese Künstler bei '+label+' suchen? '+(provider==='youtube'?'Der eingebettete Player wird erst beim Öffnen des Videos geladen.':'Freigegebene Vorschaubilder und Hörproben beim Anbieter abrufen.')))return;
-        const data=await send('samples',{ids,provider,batch:result.batch,consent:true});
-        player.replaceChildren();
-        const clips=[];
-        for(const sample of data.samples){
-          const line=row(player);
-          el(line,'strong',sample.artist);
-          if(sample.picture){const img=el(line,'img');img.src=sample.picture;img.alt=sample.artist;img.width=80;}
-          help(line,sample.title||(sample.failed?'Anbieter nicht erreichbar':'Keine bestätigte Hörprobe verfügbar'));
-          if(sample.preview){
-            const audio=el(line,'audio');audio.controls=true;audio.preload='none';audio.src=sample.preview;
-            const source=el(line,'a','Titel bei Spotify');source.href='https://open.spotify.com/track/'+sample.track;source.rel='noopener noreferrer';source.target='_blank';
-            clips.push(audio);
-          }
-          if(sample.video)button(line,'YouTube-Video öffnen',async()=>{
-            if(!window.confirm('Jetzt den eingebetteten Player von YouTube laden? Dabei erhält YouTube deine IP-Adresse und die Domain der aufrufenden Seite.'))return;
-            player.querySelectorAll('iframe').forEach(frame=>frame.remove());
-            const frame=el(line,'iframe');frame.title=sample.title;frame.referrerPolicy='strict-origin';
-            frame.src='https://www.youtube-nocookie.com/embed/'+sample.video;
-          });
+      const sampler=window.BAsamples31({
+        player,send,batch:result.batch,el,field,fields,help,row,button,bar,
+        saved:savedQueues.get(result.batch),queueChanged,
+        mark:ids=>{
+          const selected=new Set(ids);
+          const matches=chosen.filter(([,id])=>selected.has(id));
+          if(matches.length!==selected.size)throw Error('Empfehlungen neu laden.');
+          for(const [f,id] of chosen)f.checked=selected.has(id);
+          return matches.filter(([,,has])=>!has).length;
         }
-        if(clips.length>1){
-          for(let i=0;i<clips.length-1;i++)clips[i].onended=()=>clips[i+1].play().catch(()=>{});
-          button(player,'Hörproben nacheinander abspielen',async()=>clips[0].play());
-        }
-        player.scrollIntoView?.({block:'start'});
-      }
+      });
       for(const [category,label] of Object.entries({close:'Vertraut',branching:'Neue Richtung',wildcard:'Überraschung'})){
         const matches=result.rows.filter(x=>x.bucket===category);
         if(!matches.length)continue;
@@ -1465,8 +1456,7 @@ window.BAdiscovery23=async function(root, call) {
         for(const rec of matches){
           const card=row(output);
           chosen.push([field(card,rec.artist,false),rec.id,!!rec.mbid]);
-          for(const [src,name] of [['spotify','Spotify-Hörprobe'],['youtube','Musikvideo suchen']])
-            button(card,name,()=>sampler([rec.id],src));
+          button(card,'Hörprobe und Links prüfen',()=>sampler([rec.id]));
           help(card,[rec.seeds.join(', '),rec.sources.join(' + '),rec.tags.join(', '),(rec.moods||[]).join(', '),rec.latest,'Wert '+rec.score].filter(Boolean).join(' · '));
           const why=details(card,'Warum diese Empfehlung?');
           if(rec.shared?.length)help(why,'Gemeinsame Merkmale · '+rec.shared.join(', '));
@@ -1479,7 +1469,7 @@ window.BAdiscovery23=async function(root, call) {
         }
       }
       if(!result.rows.length)help(output,'Keine passenden Empfehlungen gefunden.');
-      if(chosen.length)button(output,'Hörproben der Auswahl',()=>sampler(chosen.filter(([f])=>f.checked).map(([,id])=>id),'spotify'));
+      if(chosen.length)button(output,'Hörproben der Auswahl',()=>sampler(chosen.filter(([f])=>f.checked).map(([,id])=>id)));
       if(chosen.length)button(output,'Sammelaufnahme prüfen',async()=>{
         if(chosen.some(([f,,has])=>f.checked&&!has))throw Error('Für jede Aufnahme eine MusicBrainz-ID voraussetzen.');
         const p={ids:chosen.filter(([f])=>f.checked).map(([,id])=>id),batch:result.batch};
@@ -1489,6 +1479,7 @@ window.BAdiscovery23=async function(root, call) {
           output.replaceChildren();help(output,result.added+' Künstler aufgenommen.');
         }
       });
+      if(restore)return sampler.restore();
     }
     button(actions,'Empfehlungen ermitteln',async()=>recommendations(await send('discover',{consent:allow.checked})));
     const runs=details(studioBody,'Frühere Empfehlungen und Aufnahmen');
@@ -1511,7 +1502,14 @@ window.BAdiscovery23=async function(root, call) {
       const record=await send('stats');
       help(runs,record.added+' von '+record.proposed+' im Archiv vorgeschlagenen Künstlern per Sammelauswahl aufgenommen · '+record.pending+' offene Aufnahmen.');
     });
-    for(const rec of s.archive)button(runs,new Date(rec.at*1000).toLocaleString('de-DE')+' · '+rec.seeds.join(', '),async()=>recommendations(rec));
+    for(const rec of s.archive){
+      const line=bar(runs);
+      button(line,new Date(rec.at*1000).toLocaleString('de-DE')+' · '+rec.seeds.join(', '),async()=>recommendations(rec));
+      const link=button(line,'Gespeicherte Hörproben öffnen',()=>recommendations(rec,true));
+      archiveLinks.set(rec.batch,link);
+      const queue=savedQueues.get(rec.batch);
+      queueChanged(rec.batch,queue?.count||0,queue?.stamp);
+    }
     for(const a of s.additions)help(runs,[a.artist,a.status,'Ähnlich wie '+a.seeds.join(', '),a.score,new Date(a.at*1000).toLocaleString('de-DE')].join(' · '));
     const sync=details(studioBody,'Qdrant · Vollständiger Abgleich der Künstlerdaten');
     help(sync,'Prüft vorhandene Punkte gegen Lidarr. Erfasst Überwachung, Bibliotheksstatus, Genres und Stimmung. Die Vorschau liest Metadaten, speichert Änderungen verschlüsselt und ist eine Stunde gültig. Ohne Freigabe bleibt Qdrant unverändert. Vektoren werden weder erstellt noch gelöscht.');
@@ -1783,4 +1781,149 @@ window.BAdiscovery23=async function(root, call) {
     });
   }
   button(converter,'Regeln und Exporte laden',async()=>exports(await go('tubi_state')));
+};
+
+/* Powarr AD-18. Never send an external URL to the media player. */
+window.BAsamples31=function({player,send,batch,el,field,fields,help,row,button,bar,saved,queueChanged,mark}){
+  const opts=fields(player), choices={local:'Eigene Aufnahmen',spotify:'Spotify',youtube:'YouTube'};
+  const flags=Object.entries(choices).map(([k,label])=>[k,field(opts,label,k==='local')]);
+  const first=field(opts,'Bevorzugte Quelle','local',choices);
+  help(player,'Wähle bis zu zehn Künstler. Hörproben spielen bis zu 30 Sekunden aus geprüften lokalen Aufnahmen. Externe Dienste liefern nach Bestätigung nur Titel und Links.');
+  const body=el(player,'div');
+  let stop=()=>{},pending=false,stamp=saved?.stamp||'';
+  async function load(params){
+    if(pending)throw Error('Die Hörproben werden noch geladen.');
+    pending=true;
+    stop();
+    let data;
+    try{
+      const latest=params.restore&&!params.ids&&!params.choose33;
+      data=await send('samples',{...params,batch,...(latest?{}:{queue_stamp:stamp})});
+    }finally{pending=false;}
+    stamp=data.queue_stamp||'';
+    queueChanged?.(batch,data.samples.length,stamp);
+    if(body.isConnected===false)return;
+    stop();
+    body.replaceChildren();
+    if(!data.samples.length){help(body,'Warteschlange geleert.');return;}
+    flags.forEach(([k,f])=>{f.checked=data.providers.includes(k);});
+    first.value=data.providers[0];
+    const slots=[], ids=data.samples.map(s=>s.id);
+    const controls=bar(body), now=help(body,'');
+    now.setAttribute('aria-live','polite');
+    let active=null,index=-1,watch;
+    stop=()=>{
+      watch?.disconnect();
+      window.removeEventListener?.('pagehide',stop);
+      if(active){
+        active.onended=active.ontimeupdate=active.onerror=null;
+        active.pause();active.removeAttribute('src');active.remove();active=null;
+      }
+    };
+    const labels={hit:'Treffer',missing:'Kein Treffer',failed:'Abfrage fehlgeschlagen',
+      unconfigured:'Nicht eingerichtet',expired:'Metadaten abgelaufen'};
+    async function play(i){
+      if(pending||body.isConnected===false)return;
+      stop();
+      index=i;
+      const item=slots[i];
+      if(!item){index=-1;now.textContent='Warteschlange beendet.';return;}
+      const audio=active=el(body,'audio');
+      if(window.MutationObserver&&body.ownerDocument){
+        watch=new window.MutationObserver(()=>{if(!body.isConnected)stop();});
+        watch.observe(body.ownerDocument,{childList:true,subtree:true});
+      }
+      window.addEventListener?.('pagehide',stop);
+      audio.preload='none';
+      audio.controls=true;
+      audio.setAttribute('aria-label',item.title);
+      now.textContent=(i+1)+' / '+slots.length+' · '+item.title;
+      const next=()=>{if(audio===active)play(i+1);};
+      audio.onended=next;
+      audio.onerror=()=>{if(audio===active){help(item.line,'Aufnahme nicht mehr verfügbar.');next();}};
+      audio.ontimeupdate=()=>{if(audio.currentTime>=30)next();};
+      audio.src=item.url;
+      try{await audio.play();}
+      catch(error){if(active===audio)now.textContent='Wiedergabe im Audioplayer starten oder zum nächsten Titel wechseln.';}
+    }
+    const change=order=>load(order.length?{restore:true,ids:order}:{clear:true});
+    let available=0;
+    for(const [i,sample] of data.samples.entries()){
+      const line=row(body), artist=sample.artist;
+      el(line,'strong',(i+1)+'. '+artist);
+      if(sample.fallback)help(line,'Alternative gefunden · '+choices[sample.preferred]);
+      const played=new Set();
+      for(const item of sample.sources){
+        help(line,[choices[item.source],labels[item.status],item.title].filter(Boolean).join(' · '));
+        if(item.versions33){
+          const v=item.versions33;
+          const values={'':'Fassung auswählen'};
+          for(const m of v.versions)values[m.token]=[m.album||item.title,m.format,m.origin,m.short].join(' · ');
+          if(v.selected&&!values[v.selected])help(line,'Die gewählte Aufnahme fehlt oder hat sich geändert.');
+          if(v.total>v.versions.length)help(line,'Die ersten '+v.versions.length+' von '+v.total+' Aufnahmen stehen zur Auswahl.');
+          if(v.versions.length){
+            const pick=field(fields(line),'Eigene Fassung für '+choices[item.source],values[v.selected]?v.selected:'',values);
+            button(line,'Fassung merken',()=>{
+              if(!pick.value){help(line,'Bitte zuerst eine Aufnahme wählen.');return;}
+              return load({restore:true,choose33:{stamp:v.stamp,token:pick.value}});
+            });
+          }
+          if(v.selected)button(line,'Zuordnung lösen',()=>load({restore:true,choose33:{stamp:v.stamp,token:''}}));
+        }
+        if((item.source==='local'||item.local_match===true) && !played.has(item.preview) && /^\/api\/care-audio\/[a-f0-9]{32}$/.test(item.preview)){
+          played.add(item.preview);
+          if(item.local_match)help(line,'Passende eigene Aufnahme · 30 Sekunden');
+          const id=slots.length;
+          slots.push({url:item.preview,title:artist+' · '+item.title,line});
+          button(line,'Hörprobe abspielen',()=>play(id));
+        }
+        if((item.source==='youtube' && /^https:\/\/www\.youtube\.com\/watch\?v=[a-zA-Z0-9_-]{11}$/.test(item.href))
+              || (item.source==='spotify' && /^https:\/\/open\.spotify\.com\/track\/[A-Za-z0-9]{22}$/.test(item.href))){
+          const anchor=el(line,'a','Bei '+choices[item.source]+' öffnen');
+          anchor.href=item.href;anchor.target='_blank';anchor.rel='noopener noreferrer';
+        }
+      }
+      if(played.size)available++;
+      const buttons=bar(line);
+      for(const [delta,label] of [[-1,'Nach oben'],[1,'Nach unten']]){
+        const j=i+delta;
+        if(j>=0 && j<ids.length)button(buttons,label,()=>{
+          const order=ids.slice();[order[i],order[j]]=[order[j],order[i]];
+          return change(order);
+        });
+      }
+      button(buttons,'Aus Auswahl entfernen',()=>change(ids.filter(id=>id!==sample.id)));
+    }
+    if(slots.length){
+      now.textContent=available+' von '+ids.length+' Künstlern lokal verfügbar.';
+      button(controls,'Hörproben nacheinander abspielen',()=>play(0));
+      button(controls,'Zurück',()=>play(Math.max(0,index-1)));
+      button(controls,'Weiter',()=>play(index+1));
+      button(controls,'Stopp',()=>{stop();index=-1;now.textContent='Angehalten.';});
+    }else now.textContent='Keine lokale Hörprobe verfügbar.';
+    if(mark){
+      const feedback=help(controls,'');
+      feedback.setAttribute('role','status');
+      button(controls,'Diese Künstler im Vorschlag markieren',()=>{
+        const missing=mark(ids);
+        feedback.textContent=ids.length+' markiert. '+(missing?missing+' ohne MusicBrainz-ID. ':'')+
+          'Für Lidarr die Sammelaufnahme getrennt prüfen.';
+      });
+    }
+    button(controls,'Warteschlange leeren',()=>change([]));
+    player.scrollIntoView?.({block:'start'});
+  }
+  const restore=()=>load({restore:true});
+  button(player,'Gespeicherte Auswahl laden',restore);
+  const select=async ids=>{
+    if(!ids.length||ids.length>10)throw Error('Bitte ein bis zehn Künstler auswählen.');
+    const providers=flags.filter(([,f])=>f.checked).map(([k])=>k);
+    if(!providers.length)throw Error('Mindestens eine Quelle auswählen.');
+    if(providers.includes(first.value))providers.unshift(...providers.splice(providers.indexOf(first.value),1));
+    const external=providers.filter(k=>k!=='local').map(k=>choices[k]);
+    if(external.length && !window.confirm('Ausgewählte Künstlernamen zur Titelsuche an '+external.join(' und ')+' übermitteln?'))return;
+    return load({ids,providers,consent:true});
+  };
+  select.restore=restore;
+  return select;
 };

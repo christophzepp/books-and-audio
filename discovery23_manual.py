@@ -1,4 +1,4 @@
-"""Manual gap fills from completed downloads. No folder fallback, deletes or automatic submits."""
+"""Manual gap fills. Package-only folder fallback and move require separate checks."""
 from datetime import datetime
 from pathlib import PurePosixPath
 import secrets
@@ -122,7 +122,7 @@ def missing_entry(get,service,cfg,parent,ident):
     return title(record)
 
 
-def plan(service,get,cfg,scope,root,entry,edits=None,deny_ext=''):
+def plan(service,get,cfg,scope,root,entry,edits=None,deny_ext='',*,package31=False):
     from discovery25_rules import suspect
     from discovery25_triage import pages
     queue = pages(get)
@@ -155,11 +155,23 @@ def plan(service,get,cfg,scope,root,entry,edits=None,deny_ext=''):
         raise Review('Zielbibliothek nicht bestätigt oder unbeobachtet')
     relative(container['path'],'/')
     # Never include seriesId/movieId or scan the known library path in this GET.
-    source = get('manualimport',downloadId=download,filterExistingFiles='true')
+    try:
+        source = get('manualimport',downloadId=download,filterExistingFiles='true')
+    except RuntimeError as err:
+        if not package31 or str(err) != 'Dienst meldet HTTP 500':
+            raise
+        source = []
+    if package31 and source == [] and output != root:
+        # Powarr BaseIntegration._fetch_manual_import. The only possible
+        # fallback is the bound queue folder, never the Arr library.
+        source = get('manualimport',folder=output,filterExistingFiles='true')
+        if any(f.get('downloadId') != download for f in source):
+            raise Review('Ordnerprüfung ohne eindeutige Download-ID')
     if not isinstance(source,list) or not 1<=len(source)<=100 or suspect(dict(files=source),deny_ext):
         raise Review('Kein eindeutiges Paket oder verdächtiges Dateiformat')
     candidates, covered = engine.partition_import_candidates(source)
-    if not 1<=len(candidates)<=20 or (service!='sonarr' and len(candidates)!=1):
+    if not 1<=len(candidates)<=20 or (service!='sonarr' and len(candidates)!=1
+                                     and not (package31 and service=='readarr')):
         raise Review('Keine eindeutige Lücke oder Paket mit zu vielen Dateien')
     ids, files, evidence, display = set(), [], [], []
     if edits is None:
@@ -235,7 +247,7 @@ def log(db,item):
     db.put('manualLog23',records[:100])
 
 
-def dispatch(db,ctx,p,send,*,inspect_only=False,direct=None):
+def dispatch(db,ctx,p,send,*,inspect_only=False,direct=None,package31=False,move31=False):
     service = p['service']
     route(service)
     cfg, scope = _profile(ctx,service)
@@ -246,7 +258,12 @@ def dispatch(db,ctx,p,send,*,inspect_only=False,direct=None):
     get = identity(ctx,service,cfg)
     from discovery25_rules import get as policy
     body,summary,proof,key,ids,download = plan(service,get,cfg,scope,entry['root'],current,p.get('edits'),
-                                             policy(db,service,scope)['deny_ext'])
+                                             policy(db,service,scope)['deny_ext'], package31=package31)
+    if move31:
+        from arr31 import movement
+        evidence = movement(db, ctx, get, service, scope, current, download, body, summary)
+        body['importMode'] = 'move'
+        proof = digest([proof, 'move', evidence])
     if db.get('manualSent23:'+key):
         raise Review('Paket bereits eingereicht. Verlauf prüfen.')
     if profile_scopes(ctx).get(service)!=scope:
@@ -272,6 +289,8 @@ def dispatch(db,ctx,p,send,*,inspect_only=False,direct=None):
     stamp = int(time.time())
     item = dict(stamp=stamp,service=service,scope=scope,key=key,ids=ids,download=digest(download),entry=current,
                 status='Unbestätigt',title=summary['title'])
+    if package31:
+        item.update(mode=body['importMode'],covered=summary['covered'],partial=bool(summary['covered']))
     if direct is not None:
         direct()
     else:

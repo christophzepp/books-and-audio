@@ -325,6 +325,9 @@ def tick(ctx):
     deliver(ctx,cfg,now)
 
 def handle(action,payload,ctx):
+    if action.startswith("ntfy35_"):
+        import ntfy35
+        return ntfy35.handle(action[7:],payload,ctx)
     ops=ctx["ops"]
     cfg,now,snap,runs,checks,decisions=inspect(ctx)
     if action=="status":

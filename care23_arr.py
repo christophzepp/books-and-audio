@@ -3,6 +3,7 @@
 Each step runs under the existing music lock. No Arr runtime, progress record,
 search, download, blocklist or import is changed by a diagnostic sweep.
 """
+import pgmodules31
 from collections import Counter
 import contextlib
 import os
@@ -32,7 +33,7 @@ CATEGORY_FIELDS = dict(
 def _sources(db, ctx):
     """Revision-bound handles. Preserve the ACL and avoid duplicating API keys."""
     candidates = {}
-    if (Path(ctx['root'])/'care22.sqlite').is_file():
+    if pgmodules31.present(Path(ctx['root'])/'care22.sqlite'):
         for service, stamp in care.profile_scopes(ctx).items():
             if service in care.ARR:
                 candidates['care/' + service] = (service, 'Bibliothekspflege', stamp, None)

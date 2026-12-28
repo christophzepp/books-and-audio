@@ -15,6 +15,9 @@ test_*.py
 !admin_static/*26.js
 !admin_static/lidarr29.js
 !admin_static/bookgui30.js
+!admin_static/*31.js
+!admin_static/catalogue33.js
+!admin_static/ntfy35.js
 !admin_static/*27.js
 !cardcal26_engine/
 !cardcal26_engine/*.py

@@ -51,6 +51,7 @@ services:
       # LOG_LEVEL_OTHERS: WARNING
       BOOK_PROGRESS_ADMIN_CONTROL: "1"
       BA22_NOTIFY_HOSTS: "${BA22_NOTIFY_HOSTS:-ntfy.sh,discord.com}"
+      BA35_HTTPS_HOSTS: "${BA35_HTTPS_HOSTS:-}"
       MUSIC_WEBHOOK_KEY_FILE: "${MUSIC_WEBHOOK_KEY_FILE:-}"
       SERIES_STATE: /state/series-status
       SERIES_SETTINGS: /state/series-control/settings.json

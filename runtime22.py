@@ -139,6 +139,9 @@ def worker(peer):
     ops=Operations()
     ctx=context(ops)
     mod=importlib.import_module(peer)
+    if peer=="maintenance22":
+        import ntfy35
+        threading.Thread(target=ntfy35.run, args=(ctx,STOP), daemon=True, name="ntfy-monitor").start()
     deadline=gc=heartbeat=backup=0
     proven=False
     while not STOP.is_set():

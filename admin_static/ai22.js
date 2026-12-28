@@ -364,7 +364,8 @@ window.BAai22 = async function (root, call, focusTask) {
     for(const [k,text] of Object.entries({name:'Kontoname',issuer:'Aussteller',jwks_uri:'JWKS-Adresse',subject:'Benutzerkennung (sub)',client:'Client-ID',audience:'Zielgruppe (aud)',scope:'Berechtigung (scope)'}))
       form[k]=field(inputs,text,opt[k]||'');
     const grants=checks(auth,readable,opt.allowed||[]);
-    button(auth,'OAuth speichern',()=>save('oauth',{enabled:use.checked,allowed:grants(),...Object.fromEntries(Object.entries(form).map(([k,f])=>[k,f.value.trim()]))}));
+    const rights31=window.BAmcp31?.oauth({m,auth,form,inputs,e,field,help,button,checks,call});
+    button(auth,'OAuth speichern',()=>save('oauth',{...rights31?.(),enabled:use.checked,allowed:grants(),...Object.fromEntries(Object.entries(form).map(([k,f])=>[k,f.value.trim()]))}));
     const hosts=field(auth,'MCP-Hostnamen mit optionalem Port, durch Kommas getrennt',(m.transport?.hosts||[]).join(', '));
     const proxies=field(auth,'Vertrauenswürdige Proxy-IP-Adressen oder CIDR-Netze',(m.transport?.proxies||[]).join(', '));
     const urlToken=field(auth,'MCP-Schlüssel in der URL für ältere Clients erlauben',!!m.transport?.url_token,'checkbox');
@@ -378,6 +379,7 @@ window.BAai22 = async function (root, call, focusTask) {
       button(box,'Diagnose testen',async()=>{result.textContent=JSON.stringify((await call('mcp.test',{tool:choice.value})).result,null,2);});
     }
     const accounts=panel(root,'Externe Zugänge');
+    window.BAmcp31?.active({m,accounts,button,help,call,reload});
     table(accounts,['Konto','Gültig bis','Freigegebene Werkzeuge','Einzelaktionen',''],m.accounts.map(a=>[a.name,a.expires?date(a.expires)+(a.expires*1000<Date.now()?' (abgelaufen)':a.expires*1000-Date.now()<604800000?' (läuft bald ab)':''):'Unbefristet',a.allowed.join(', '),(a.actions||[]).join(', ')||'Aus',
       td=>button(td,'Zugriff widerrufen',()=>save('remove',{name:a.name}))]));
     const token=e(accounts,'div');token.id='ai22-token';

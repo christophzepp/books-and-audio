@@ -332,6 +332,8 @@ def validate(db, api, ctx, task, *, groups=None):
     check_window(ctx)
     cfg = db.config
     file = task['file']
+    import music_blocks32
+    music_blocks32.guard_path(db, file.get('path'))
     if guard(cfg,file.get('path')):
         raise Review('Geschützte Quelldatei.')
     if task['config'] != digest(cfg):

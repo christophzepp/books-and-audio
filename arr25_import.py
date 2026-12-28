@@ -158,6 +158,8 @@ def _gate(db, ctx, cfg, service, job):
         or job.get("plan", {}).get("policy_block")
     ):
         raise Review("Geprüfter Eingang, gültige Schreibfreigabe und Testimport erforderlich.")
+    import music_blocks32
+    music_blocks32.check(db, job["row"], ctx=ctx)
     album_open(db, job["row"]["albumId"])
 
 

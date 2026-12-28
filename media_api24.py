@@ -44,6 +44,10 @@ def authorize(handler, ops):
     ):
         raise WebError(401, "API-Schlüssel erforderlich.")
     hashed = hashlib.sha256(headers[0].encode()).hexdigest()
+    import management31
+    named = management31.identify(ops,hashed)
+    if named:
+        return named
     for role, stored in ops.get(ACCESS, {}).items():
         if role in ROLES and hmac.compare_digest(hashed, stored):
             return role
@@ -86,6 +90,20 @@ def handle(handler, parsed):
         if not path.startswith("/api/v1/") or method not in ("GET", "POST", "PUT", "DELETE"):
             raise WebError(404, "Unbekannte Route.")
         data = handler.body() if method in ("PUT", "POST") else {}
+        if path == "/api/v1/key" or path.startswith("/api/v1/key/"):
+            import management31
+            if role != "manage":
+                raise WebError(403, "Verwaltungsrecht erforderlich.")
+            if path == "/api/v1/key" and method == "GET":
+                payload = {"change":"list"}
+            elif path == "/api/v1/key" and method == "POST" and set(data)=={"name","days","role"}:
+                payload = dict(data,change="add")
+            elif path.startswith("/api/v1/key/") and method == "DELETE":
+                payload = dict(change="remove",name=path[12:])
+            else:
+                raise ValueError
+            result,tag=management31.modify(ops,payload,handler.headers.get("If-Match"),True)
+            return handler.respond(201 if method=="POST" else 200,result,etag=tag)
         code, result, etag = dispatch(ops, method, path[7:], args, data, handler.headers.get("If-Match"))
         return handler.respond(code, result, etag=etag)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
@@ -241,7 +259,7 @@ def dispatch(ops, method, path, q, p, expected=None):
             key=call("mcp.add",revision=version,name=p["name"],days=days,allowed=allowed,**grants)["token"]
             return 201,dict(token=key,name=p["name"],tier=p["tier"],expired=False,
                 fingerprint=hashlib.sha256(key.encode()).hexdigest()[:8],plaintextOnDisk=False,
-                expires=time.strftime("%Y-%m-%d",time.gmtime(time.time()+days*86400)) if days else None),None
+                expires=time.strftime("%Y-%m-%d",time.gmtime(time.time()+days*86400)) if days else None),'"'+digest(["mcp",version+1])+'"'
         raise WebError(403, "MCP-Schreibrechte und Netzwerkregeln über die Oberfläche ändern.")
     cfg = call("arr.state")
     rev = cfg["revision"]

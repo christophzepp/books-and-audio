@@ -1,5 +1,7 @@
 """NVMe-backed recovery of failed Lidarr imports. Writes require a verified trial."""
 
+import pgmodules31
+import music_blocks32 as blocks
 import contextlib
 import csv
 import fcntl
@@ -143,7 +145,7 @@ def database(ctx, write=True):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Review('Eine Musikprüfung läuft bereits') from None
-        with contextlib.closing(sqlite3.connect(path / 'music.sqlite', isolation_level=None)) as con:
+        with contextlib.closing(pgmodules31.open_db(path / 'music.sqlite', isolation_level=None)) as con:
             yield Store(con)
 
 
@@ -265,6 +267,7 @@ def poll(db, api, now):
     if status.get('appName') != 'Lidarr' or not str(status.get('version', '')).startswith('3.'):
         raise Review('Lidarr-Version nicht für diese API geprüft')
     rows = api.queue()
+    locks = blocks.active(db)
     keys = set()
     for source in rows:
         if source.get('downloadClient') != cfg['client'] or not source.get('downloadId'):
@@ -302,7 +305,9 @@ def poll(db, api, now):
         job.pop('plan', None)
         job.pop('input_snapshot', None)
         job.pop('input_files', None)
-        if ready(cfg, row):
+        if blocks.matches(locks, row):
+            db.save(job, 'stopped', blocks.REASON)
+        elif ready(cfg, row):
             db.save(job, 'new', 'Abschluss gemeldet, Dateiprüfung im Medienfenster vorgemerkt')
         elif row['status'] != 'completed' and now - job['progress'] > cfg['stalled']:
             db.save(job, 'review', 'Kein Fortschritt im eingestellten Zeitraum')
@@ -453,6 +458,7 @@ def process(db, api, ctx, job):
     if job.get('config') != digest(cfg):
         raise Review('Regeln geändert, neue Prüfung erforderlich')
     require_window(ctx)
+    blocks.check(db, row, api=api)
     folder = folder_of(row, cfg)
     album_info = api.album(row)
     summary = api.snapshot(album_info)
@@ -674,6 +680,7 @@ def tick(ctx):
 
 def overview(db, payload):
     cfg = db.config
+    locks = blocks.active(db)
     page = payload.get('page', 1)
     if type(page) is not int or not 1 <= page <= 10000:
         raise Review('Ungültige Seite')
@@ -689,7 +696,8 @@ def overview(db, payload):
                 download=job['row']['downloadId'],
                 reason=job['reason'],
                 updated=job['updated'],
-                locked=bool(job.get('work') or job.get('block_requested') or job.get('undo_for')),
+                locked=bool(job.get('work') or job.get('block_requested') or job.get('undo_for')
+                            or blocks.matches(locks, job['row'])),
                 revision=plan.get('revision'),
                 actions=len(plan.get('actions', [])),
                 missing=len(plan.get('missing', [])),
@@ -762,6 +770,8 @@ def approve_import(db, job, action, payload):
         or payload.get('revision') != job['plan']['revision']
     ):
         raise Review('Aktuelle Vorschau, bestätigter Prüfweg und Zugang zu SABnzbd erforderlich')
+    if blocks.matches(blocks.active(db), job['row']):
+        raise Review(blocks.REASON)
     if action == 'trial':
         if db.get('tested') == digest(cfg) or next(db.jobs("status='trial'", limit=1), None):
             raise Review('Ein Test ist bereits vorgemerkt oder abgeschlossen')
@@ -916,6 +926,7 @@ def _handle(action, payload, ctx):
         if action == 'ai':
             return ask(db, api, ctx, job, payload.get('task'), payload)
         if action in ('trial', 'approve'):
+            blocks.check(db, job['row'], api=api)
             approve_import(db,job,action,payload)
         elif action == 'stop' and job['status'] not in (*PENDING, *FINAL):
             db.save(job, 'stopped', 'Angehalten, Quelldaten bleiben erhalten')
@@ -944,6 +955,7 @@ def _handle(action, payload, ctx):
             and not job.get('undo_for')
             and not job.get('block_requested')
         ):
+            blocks.check(db, job['row'], api=api)
             job.update(attempts=0)
             job.pop('plan', None)
             db.save(job, 'new', 'Erneute Prüfung vorgemerkt')

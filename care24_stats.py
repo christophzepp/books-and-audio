@@ -2,6 +2,7 @@
 No live queries, no credentials or paths in the output.
 """
 
+import pgmodules31
 from collections import Counter
 import datetime as dt
 import sqlite3
@@ -61,11 +62,11 @@ def capture(ops):
     from music_audio import digest
 
     path = ops.root / "music.sqlite"
-    if not path.exists():
+    if not pgmodules31.present(path):
         return [], [], [], 0
-    if not path.is_file() or path.is_symlink():
+    if not pgmodules31.present(path) or path.is_symlink():
         raise ValueError("Lokaler Speicher nicht verfügbar.")
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+    db = pgmodules31.open_db(path, read=True, timeout=2)
     try:
         db.execute("BEGIN")
 
@@ -143,8 +144,8 @@ def summarize(ops, p, series=False):
     # Separate scheduled execution from explicit UI submissions, including test runs.
     import care26_jobs
     store=ops.root/'music.sqlite'
-    if store.is_file() and not store.is_symlink():
-        db=sqlite3.connect(store.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)
+    if pgmodules31.present(store) and not store.is_symlink():
+        db=pgmodules31.open_db(store, read=True, timeout=2)
         try:
             db.execute("BEGIN")
             scheduled=care26_jobs.summary(db,start,now)

@@ -1,0 +1,23 @@
+# Isolierter Testcontainer. Keine Datenverzeichnisse aus einem laufenden Stack einbinden.
+services:
+  probe:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    network_mode: none
+    user: "1000:1000"
+    read_only: true
+    init: true
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 72
+    environment:
+      HOME: /tmp
+      BEETSDIR: /tmp/beets
+    entrypoint: [python, /app/lab33.py]
+    command: [check]

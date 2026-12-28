@@ -6,6 +6,7 @@ Tubifarry-LICENSE.txt. Compatible source responses adapted for catalog-only use.
 """
 
 import re
+import time
 from itertools import islice
 
 from discovery25_rip import _items
@@ -103,7 +104,7 @@ def validate(key, p, previous, ctx):
         if not re.fullmatch("[A-Z]{2}", cfg["region"]) or not re.fullmatch("[a-zA-Z0-9_-]*", cfg["app_id"]):
             raise Review("Ländercode oder App-ID ungültig")
         tokens = {}
-        for svc in ("qobuz", "tidal", "soundcloud"):
+        for svc in ("qobuz", "tidal", "soundcloud", "deezer"):
             val = text(p.get(svc + "_access", ""), 4096, True)
             if val:
                 if not re.fullmatch(r"[\x21-\x7e]+", val):
@@ -116,6 +117,12 @@ def validate(key, p, previous, ctx):
             ):
                 tokens[svc] = previous["tokens"][svc]
         cfg["tokens"] = tokens
+        if previous.get("deezer32") and tokens.get("deezer"):
+            if tokens["deezer"]!=previous.get("tokens",{}).get("deezer"):
+                raise Review("Geprüften Deezer-Zugang unter Katalogzugänge erneuern")
+            cfg["deezer32"]=previous["deezer32"]
+        if previous.get("oauth31") and tokens.get("tidal") and tokens["tidal"] == previous.get("tokens",{}).get("tidal"):
+            cfg["oauth31"] = previous["oauth31"]
     elif key == "lucida":
         from discovery23_lists import MODES as modes
 
@@ -186,7 +193,14 @@ def feed(cfg, ctx, q, mode, limit, item):
     albums = kind == "album"
     params = {"q": q, "limit": count}
     if src == "deezer":
+        until=cfg.get("deezer32",{}).get("until")
+        if until and time.time()>=until:
+            raise Review("Deezer-Zugang unter Katalogzugänge erneuern")
         url = DEFAULT + "/search/" + kind
+        if access and cfg.get("deezer32",{}).get("oauth"):
+            params["access_token"]=access
+        elif access:
+            headers["Authorization"]="Bearer "+access
     elif src == "qobuz":
         if not cfg.get("app_id"):
             raise Review("Qobuz-App-ID fehlt")

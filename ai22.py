@@ -1,4 +1,5 @@
 """Per-task AI policy. Advice only: application code remains responsible for every action."""
+import pgmodules31
 import hashlib
 import json
 import math
@@ -82,9 +83,10 @@ def database(ctx):
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     if path.is_symlink() or path.parent.is_symlink():
         raise AIError('field')
-    conn = sqlite3.connect(path, timeout=5)
+    conn = pgmodules31.open_db(path, timeout=5)
     try:
-        os.chmod(path, 0o600)
+        if not pgmodules31.active(path):
+            os.chmod(path, 0o600)
         conn.row_factory = sqlite3.Row
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS config (name TEXT PRIMARY KEY, data TEXT NOT NULL);

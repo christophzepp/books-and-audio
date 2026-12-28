@@ -3,6 +3,7 @@
 Only fixed routes and whitelisted projections leave this module. No arbitrary
 provider paths, raw responses, headers, URLs or local storage paths in MCP.
 """
+import pgmodules31
 import csv
 from datetime import datetime, timedelta, timezone
 import io
@@ -41,9 +42,9 @@ def database(ctx):
     if parent.is_symlink() or path.is_symlink():
         raise Review('Ungültiger Speicherort')
     parent.mkdir(parents=True,mode=0o700,exist_ok=True)
-    if not path.exists():
+    if not pgmodules31.present(path):
         path.touch(mode=0o600,exist_ok=True)
-    with closing(sqlite3.connect(path,timeout=8,isolation_level=None)) as db:
+    with closing(pgmodules31.open_db(path,timeout=8,isolation_level=None)) as db:
         db.execute('CREATE TABLE IF NOT EXISTS profiles(service TEXT PRIMARY KEY, payload TEXT)')
         db.execute('CREATE TABLE IF NOT EXISTS samples(service TEXT, signature TEXT, disk TEXT, day INTEGER, free INTEGER, total INTEGER, PRIMARY KEY(service, signature, disk, day))')
         db.execute('CREATE TABLE IF NOT EXISTS backup(service TEXT PRIMARY KEY, payload TEXT, stamp INTEGER)')

@@ -2,6 +2,7 @@
 
 from music_audio import Review, digest, inventory, relative, sha256_file
 from music_lidarr import positive, origin, request, Lidarr
+import music_blocks32 as blocks
 
 
 def matched(entries, row):
@@ -35,6 +36,7 @@ def release_offer(db,api,ctx,job):
             or not row.get('indexer') or not row.get('title') or not row.get('downloadId')):
         raise Review('Freigabe, Testimport und Herkunft der Veröffentlichung prüfen')
     require_window(ctx)
+    blocks.check(db, row, api=api)
     refresh(api,cfg,row)
     history=[e for e in api.pages('history',downloadId=row['downloadId'])
              if e.get('eventType')=='grabbed' and e.get('downloadId')==row['downloadId']]
@@ -99,6 +101,9 @@ def quarantine(db, api, ctx, job, now):
     ):
         raise Review('Arbeitskopie isoliert. Eindeutiger Freigabe- oder Herkunftsnachweis fehlt.')
     require_window(ctx)
+    blocks.check(db, row, api=api)
+    if blocks.local_policy(db, ctx, row, defect=True, api=api):
+        raise Review('Lokale Sperrregel aktiv. Defekt bis zur Importpflege isoliert.')
     refresh(api, cfg, row)
     history = list(api.pages('history', downloadId=row['downloadId']))
     if not any(
@@ -158,6 +163,8 @@ def replacement(db, ctx, job, now, *, api=None):
     ):
         raise Review('Ersatzsuche nicht freigegeben')
     album = positive(job['row']['albumId'])
+    if album in blocks.reserved(db):
+        raise Review('Ersatzsuche kann eine lokal gesperrte Veröffentlichung erneut laden.')
     release_id = job['plan']['mbid']
     group = job['plan'].get('group')
     if not group or not release_id:

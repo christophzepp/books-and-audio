@@ -27,7 +27,7 @@ import music22
 import music_metadata as meta
 import music_transfer24 as extra
 from music22 import require_window
-from music_audio import Review, digest, mounted, norm, sha256_file
+from music_audio import Review, digest, mounted, norm, sha256_file, stamp
 from music_lidarr import MissingResource, origin, positive, request
 
 STORE = "delivery25:"
@@ -37,6 +37,7 @@ ROOT = "delivery"
 SOURCES = ("dabmusic", "invidious", "youtube", "triple", "subsonic", "lucida", "spotify", "web", "streamrip")
 DEFAULT = {
     "active": False,
+    "own_active": False,
     "parallel": 1,
     "retries": 2,
     "before": 0,
@@ -95,6 +96,7 @@ def settings(p):
         or cfg["delay_low"] > cfg["delay_high"]
         or not re.fullmatch(r"[a-zA-Z0-9_-]{0,60}", cfg["folder"])
         or type(cfg["active"]) is not bool
+        or type(cfg["own_active"]) is not bool
         or type(cfg["proxy"]) is not bool
     ):
         raise Review("Verzeichnis, Format, Erlaubnis oder Wartezeit prüfen")
@@ -136,7 +138,8 @@ def origin_key(db, src):
     profile = db.get("discovery", {}).get(src)
     if not profile:
         raise Review("Musikquelle zuerst einrichten")
-    return digest([profile, db.config])
+    from providers31 import scope_profile
+    return digest([scope_profile(profile), db.config])
 
 
 def current(db, src):
@@ -150,6 +153,8 @@ def config(db, ctx, src, p):
     if digest(old) != p.get("revision") or p.get("confirm") is not True:
         raise Review("Übertragungsprofil neu laden und bestätigen")
     cfg = settings(p)
+    if cfg["own_active"] and src not in ("lucida", "streamrip", "youtube"):
+        raise Review("Eigene Katalogzuordnung für diese Quelle nicht verfügbar")
     if src != "triple" and cfg["codec"] in ("opus", "eac3"):
         raise Review("Opus und E-AC-3 als Original für TripleTriple auswählen")
     if cfg["sponsor"] and src not in ("invidious", "youtube"):
@@ -349,6 +354,10 @@ def resolve(ctx, src, row, profile, account):
             date = f"{int(released['year']):04d}-{int(released['month']):02d}-{int(released['day']):02d}"
         extra_meta["source_ext"] = str(item["suffix"]).lower()
         extra_meta["duration"] = item.get("duration")
+        if row.get("libraryProof32"):
+            import library32
+            if library32.song_proof(item)!=row["libraryProof32"]:
+                raise Review("Ausgabe, Position oder Audioqualität hat sich geändert")
     elif src == "dabmusic":
         result = request(base + "/api/track", {"trackId": ref}, headers)
         if str(result["id"]) != ref:
@@ -465,12 +474,12 @@ def resolve(ctx, src, row, profile, account):
     return desc, (url, media_params, media_headers)
 
 
-def checked(db, ctx, src):
+def checked(db, ctx, src, own=False):
     require_window(ctx)
     profile = current(db, src)
     limits = db.get("transfer-settings", {})
     if (
-        not profile["config"]["active"]
+        not profile["config"].get("own_active" if own else "active")
         or src not in limits.get("enabled", [])
         or not db.config["enabled"]
         or not db.config["recommendations"]
@@ -482,16 +491,30 @@ def checked(db, ctx, src):
 def preview(db, ctx, src, p, confirm):
     from music_discovery import selection
 
-    profile, limits, account = checked(db, ctx, src)
+    library = "library32" in p
+    if library and "own" in p:
+        raise Review("Nur eine Originalquelle pro Auftrag auswählen")
+    own = "own" in p or library
+    profile, limits, account = checked(db, ctx, src, own)
     source, rows = selection(db, p)
     if source != src or not 1 <= len(rows) <= min(20, limits["count"]):
         raise Review("Passende Einzeltitel einer Quelle innerhalb des Mengenlimits auswählen")
+    if own:
+        import ownmedia31
+        choices = None
+        if library:
+            import library32
+            choices = library32.options(db, ctx, src, rows, profile, limits, account)
+        rows, originals = ownmedia31.expand(db, src, rows, p["library32" if library else "own"],
+                                           profile, limits, account, library=choices)
     descriptors = []
     identifiers = []
-    for row in rows:
+    for i, row in enumerate(rows):
         if extra.denied(row, src, limits) or any(norm(x) in norm(row["title"]) for x in db.config["exclude"]):
             raise Review("Titel steht auf einer Ausschlussliste")
         identity = [src, account["url"], row["ref"]]
+        if own and originals[i]["catalog"]["kind"] == "album":
+            identity.append(ownmedia31.position(originals[i]))
         key = "transfer-id:" + digest(identity)
         if row.get("provider"):
             if db.get(key):
@@ -499,7 +522,15 @@ def preview(db, ctx, src, p, confirm):
             key = "transfer-id:" + digest(identity + [row["provider"]])
         if db.get(key) or key in identifiers:
             raise Review("Original bereits in einem Auftrag enthalten")
-        desc, _ = resolve(ctx, src, row, profile, account)
+        if own:
+            desc = originals[i]
+            audio_key = ("transfer-id:" + digest(["subsonic", desc["library"], desc["id"]])
+                         if library else "transfer-own:" + desc["checksum"])
+            if db.get(audio_key) or audio_key in identifiers:
+                raise Review("Eigene Aufnahme bereits in einem Auftrag enthalten")
+            identifiers.append(audio_key)
+        else:
+            desc, _ = resolve(ctx, src, row, profile, account)
         from imports25_audio import allowed
 
         if desc["output"] in ("opus", "eac3") and "." + desc["output"] not in allowed(db):
@@ -525,7 +556,7 @@ def preview(db, ctx, src, p, confirm):
             "size": size,
             "not_before": not_before,
             "folder": "/".join(meta.destination_parts(cfg.get("destination", ""))) or "Einzelimporte",
-            "host": cfg["endpoint"] or account["url"],
+            "host": "Eigene OpenSubsonic-Bibliothek" if library else "Eigene Aufnahmen" if own else cfg["endpoint"] or account["url"],
             "titles": [r["title"] for r in rows],
             "cuts": sum(len(r.get("segments", [])) for r in descriptors),
         }
@@ -545,6 +576,9 @@ def preview(db, ctx, src, p, confirm):
     job = {
         "id": ident,
         "scope": profile["scope"],
+        "own": own,
+        "library32": library,
+        **({"reservations33": identifiers} if library else {}),
         "profile": digest([profile, limits]),
         "source": src,
         "title": rows[0]["title"] + (" + " + str(len(rows) - 1) if len(rows) > 1 else ""),
@@ -560,6 +594,8 @@ def preview(db, ctx, src, p, confirm):
     db.db.execute("BEGIN IMMEDIATE")
     try:
         for label in identifiers:
+            if db.get(label):
+                raise Review("Aufnahme bereits vorgemerkt")
             db.put(label, ident)
         db.put(QUEUE, pending + [ident])
         db.put(RECENT, list(dict.fromkeys([ident, *pending, *db.get(RECENT, [])]))[:100])
@@ -626,6 +662,7 @@ def download(ctx, profile, limits, desc, origin_data, path):
         os.fsync(f.fileno())
     if desc.get("checksum") and sha.hexdigest() != desc["checksum"]:
         raise Review("Original weicht von freigegebener Prüfsumme ab")
+    return sha.hexdigest()
 
 
 def convert(ctx, cfg, desc, row, path, limit):
@@ -636,6 +673,18 @@ def convert(ctx, cfg, desc, row, path, limit):
     ext = desc["source_ext"]
     if ext in ("mp3", "flac"):
         proof = verify_copy(path)
+        if desc.get("scope32"):
+            from ownmedia31 import number
+            tags = proof["tags"]
+            if (norm(tags.get("title")) != norm(desc["title"])
+                or (desc.get("duration33") and abs(proof["samples"]/proof["rate"] - desc["duration33"]) > 1)
+                or norm(tags.get("artist") or tags.get("albumartist")) != norm(desc["artist"])
+                or (tags.get("album") and desc["album"] and norm(tags["album"]) != norm(desc["album"]))
+                or any(tags.get(k+"number") and desc[k] and number(tags[k+"number"]) != desc[k]
+                       for k in ("track","disc"))):
+                raise Review("Datei und bestätigter Bibliothekstitel stimmen nicht überein")
+        if desc.get("pcm") and desc["pcm"] != proof["pcm"]:
+            raise Review("Die Tonspur entspricht nicht dem geprüften Original")
         if desc.get("requested_bits") and (proof["bits"], proof["rate"]) != (
             desc["requested_bits"],
             desc["requested_rate"],
@@ -737,9 +786,13 @@ def save_receipt(db, job):
 
 
 def work(db, ctx, job):
-    profile, limits, account = checked(db, ctx, job["source"])
+    own = job.get("own", False)
+    profile, limits, account = checked(db, ctx, job["source"], own)
     if job["profile"] != digest([profile, limits]):
         raise Review("Quellenprofil oder Übertragungsgrenzen geändert")
+    if job.get("library32"):
+        import library32
+        library32.recheck(db, ctx, job)
     cfg = profile["config"]
     if cfg["codec"] in ("opus", "eac3"):
         from imports25_audio import allowed
@@ -749,8 +802,13 @@ def work(db, ctx, job):
     count = len(job["rows"])
     limit = min(MAX, limits["mb"] * 1048576)
     src = job["source"]
+    original = cfg["codec"] == "original"
+    if job.get("library32"):
+        library32.capacity(db, count, sum(r["size"] for r in job["descriptors"]) if original else 0)
     root = workspace(cfg, src)
-    if shutil.disk_usage(root).free < sum(r["size"] for r in job["descriptors"]) + count * limit + 134217728:
+    needed = (library32.remaining(root, job["descriptors"]) if job.get("library32")
+              else sum(r["size"] for r in job["descriptors"]))
+    if shutil.disk_usage(root).free < needed + (0 if original else count * limit) + 134217728:
         raise Review("Zu wenig freier Speicher für den Transfer")
     with tempfile.TemporaryDirectory(dir=root, prefix="received-") as name:
         # Metadata and credentials are only used by this job. Workers never share database handles.
@@ -765,9 +823,34 @@ def work(db, ctx, job):
             download(ctx, profile, limits, desc, data, path)
             return path
 
-        with ThreadPoolExecutor(max_workers=cfg["parallel"]) as pool:
-            paths = list(pool.map(fetch, range(count)))
+        if own:
+            import ownmedia31
+            paths = []
+            for i, desc in enumerate(job["descriptors"]):
+                folder = Path(name) / str(i)
+                folder.mkdir(mode=0o700)
+                path = folder / ("source." + desc["source_ext"])
+                if job.get("library32"):
+                    import library32
+                    paths.append(library32.materialize(db,ctx,desc,job["rows"][i],profile,limits,path,root))
+                    if (db.get("transfer-own:" + desc["checksum"])
+                            or any(r["checksum"] == desc["checksum"] for r in job["descriptors"][:i])):
+                        raise Review("Original bereits in einem Auftrag enthalten")
+                    if i + 1 < count and not desc.get("cached34"):
+                        library32.stage(root, desc, path)
+                        save_receipt(db, job)
+                else:
+                    paths.append(ownmedia31.materialize(db, ctx, desc, path))
+            if job.get("library32"):
+                for desc, path in zip(job["descriptors"], paths, strict=True):
+                    library32.consume(root, desc, path)
+                save_receipt(db, job)
+        else:
+            with ThreadPoolExecutor(max_workers=cfg["parallel"]) as pool:
+                paths = list(pool.map(fetch, range(count)))
         # Only one full decoder runs at a time under the shared memory limit.
+        if job.get("library32"):
+            before = [stamp(path.lstat()) for path in paths]
         outputs = [
             convert(ctx, cfg, job["descriptors"][i], job["rows"][i], path, limit)
             for i, path in enumerate(paths)
@@ -775,6 +858,29 @@ def work(db, ctx, job):
         total = sum(v.stat().st_size for v in outputs)
         if total > db.config["max_mb"] * 1048576:
             raise Review("Ausgabe überschreitet das Speicherlimit")
+        if job.get("library32"):
+            # Keep all receipts private until the last independent file has been verified.
+            if before != [stamp(path.lstat()) for path in paths]:
+                raise Review("Original während der Audioaufbereitung verändert")
+            if not original:
+                library32.capacity(db, count, total)
+            rows = []
+            for output, source, desc in zip(outputs, job["rows"], job["descriptors"], strict=True):
+                require_window(ctx)
+                title = re.sub(r"[/\\\x00-\x1f]", "-", source["title"])[:200]
+                size = output.stat().st_size
+                row = meta.create(db, title + output.suffix, size, destination=cfg.get("destination", ""))
+                rows.append(dict(row, status="ready", bytes=size, hash=desc["checksum"] if original else sha256_file(output),
+                                 transfer=job["id"], source=src, catalogue31=source["catalogue31"],
+                                 original31=desc["checksum"], number31=source["number31"], disc31=source["disc31"]))
+            job.update(status="copying", note="Arbeitskopien werden registriert", register33=rows)
+            save_receipt(db, job)
+            for output, row in zip(outputs, rows, strict=True):
+                require_window(ctx)
+                os.link(output, meta.path_of(row), follow_symlinks=False)
+                output.unlink()
+            library32.publish(db, ctx, job)
+            return
         job.update(status="copying", note="Arbeitskopien werden registriert")
         save_receipt(db, job)
         for i, output in enumerate(outputs):
@@ -790,6 +896,9 @@ def work(db, ctx, job):
             if dest.stat().st_nlink != 1 or sha256_file(dest) != sha:
                 raise Review("Arbeitskopie hat sich geändert")
             row.update(status="ready", bytes=size, hash=sha, transfer=job["id"], source=src)
+            if own:
+                row.update(catalogue31=source["catalogue31"], original31=job["descriptors"][i]["checksum"],
+                           number31=source["number31"], disc31=source["disc31"])
             meta.store(db, row)
             job["entries"].append(row["id"])
             save_receipt(db, job)
@@ -806,7 +915,14 @@ def tick(db, ctx):
     ):
         if j.get("not_before", 0) > time.time():
             continue
-        if j["status"] == "queued":
+        if j["status"] == "copying" and j.get("library32") and j.get("register33"):
+            import library32
+            try:
+                library32.publish(db, ctx, j)
+            except (ValueError, KeyError, TypeError, OSError, RuntimeError):
+                j.update(status="review", interrupted=True,
+                         note="Stapel unvollständig, geändert oder gesperrt. Arbeitskopien prüfen.")
+        elif j["status"] == "queued":
             try:
                 work(db, ctx, j)
             except (
@@ -827,6 +943,8 @@ def tick(db, ctx):
                 )
                 if (
                     isinstance(exc, (requests.RequestException, RuntimeError, TimeoutError))
+                    and not isinstance(exc, requests.exceptions.SSLError)
+                    and not re.fullmatch(r"Dienst meldet HTTP (?:400|401|403|404|405|410)", str(exc))
                     and j["status"] == "queued"
                     and j["tries"] < retries
                 ):
@@ -849,7 +967,12 @@ def tick(db, ctx):
                 interrupted=True,
                 note="Unterbrochene Registrierung. Eingänge vor Wiederholung prüfen.",
             )
-        save_receipt(db, j)
+        if j.get("library32") and j["status"] == "review":
+            import library32
+            library32.discard(j)
+        # Library publication already committed the ready receipt with its entries.
+        if not (j.get("library32") and j["status"] == "ready"):
+            save_receipt(db, j)
         if j["status"] != "queued":
             db.put(QUEUE, [key for key in ids if key != j["id"]])
         return True
@@ -862,6 +985,15 @@ def handle(db, ctx, action, p):
         raise Review("Übernahmequelle unbekannt")
     if action == "get":
         return public(db, src)
+    if action == "library32":
+        import library32
+        return library32.candidates(db,ctx,src,p)
+    if action == "release34":
+        import library32
+        return library32.release(db,ctx,src,p)
+    if action == "own_list":
+        import ownmedia31
+        return ownmedia31.candidates(db, ctx, src, p)
     if action == "save":
         config(db, ctx, src, p)
         return public(db, src)
@@ -869,7 +1001,12 @@ def handle(db, ctx, action, p):
         return preview(db, ctx, src, p, action == "confirm")
     if action == "retry" and p.get("confirm") is True:
         job = db.get(STORE + "job:" + p["id"])
-        profile, limits, _ = checked(db, ctx, src)
+        if not job or job["source"] != src:
+            raise Review("Übernahme vor Wiederholung prüfen")
+        profile, limits, _ = checked(db, ctx, src, job.get("own", False))
+        if job.get("library32"):
+            import library32
+            library32.recheck(db, ctx, job)
         if (
             job["source"] != src
             or job["status"] != "review"
@@ -880,7 +1017,10 @@ def handle(db, ctx, action, p):
         ):
             raise Review("Übernahme vor Wiederholung prüfen")
         job.update(status="queued", tries=0, note="Erneut vorgemerkt")
-        save_receipt(db, job)
-        db.put(QUEUE, list(dict.fromkeys([*db.get(QUEUE, []), job["id"]])))
+        with db.db:
+            if not db.db.in_transaction:
+                db.db.execute("BEGIN IMMEDIATE")
+            save_receipt(db, job)
+            db.put(QUEUE, list(dict.fromkeys([*db.get(QUEUE, []), job["id"]])))
         return public(db, src)
     raise Review("Unbekannte Aktion für Übernahmen")

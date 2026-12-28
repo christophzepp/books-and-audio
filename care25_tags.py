@@ -5,7 +5,6 @@ No shell execution. Unrecognized or unsafe templates are rejected.
 """
 
 import array
-import ast
 import math
 from pathlib import Path
 import re
@@ -53,7 +52,11 @@ ACTIONS = dict(
 
 
 def validate(values):
+    import care32_inline
+    if type(values) is not dict:
+        raise Review("Plugin-Auswahl prüfen")
     values={"mp3_quality":0,"flac_level":-1,**values}
+    rules = care32_inline.validate(values.pop("rules32", []))
     if (
         set(values) != set(ACTIONS)
         or any(type(values[k]) is not type(v) for k, v in ACTIONS.items())
@@ -65,95 +68,20 @@ def validate(values):
         or values["cover_size"] not in (128, 256, 500, 800, 1024, 1500)
     ):
         raise Review("Plugin-Auswahl prüfen")
+    if rules:
+        values["rules32"] = rules
     return values
 
 
 def expression(src, tags):
     if type(src) is not str or len(src) > 250:
         raise Review("Ausdruck zu lang")
+    if src.startswith("@"):
+        from beets31 import named
+        return named(src[1:],safe_tags(tags))
 
-    def visit(node, depth=0):
-        if depth > 8:
-            raise Review("Ausdruck zu lang")
-        child = lambda x: visit(x, depth + 1)
-        if isinstance(node, ast.Constant) and type(node.value) is str:
-            return node.value
-        if isinstance(node, ast.Name) and node.id in FIELDS:
-            return str(tags.get(node.id, ""))
-        if isinstance(node, ast.IfExp):
-            yes, no = child(node.body), child(node.orelse)
-            test = node.test
-            if (
-                isinstance(test, ast.Compare)
-                and len(test.ops) == 1
-                and isinstance(test.ops[0], (ast.Eq, ast.NotEq))
-            ):
-                ok = child(test.left) == child(test.comparators[0])
-                if isinstance(test.ops[0], ast.NotEq):
-                    ok = not ok
-            else:
-                ok = bool(child(test))
-            return yes if ok else no
-        if (
-            isinstance(node, ast.Subscript)
-            and isinstance(node.slice, ast.Slice)
-            and node.slice.step is None
-        ):
-
-            def bound(index):
-                if index is None:
-                    return None
-                if (
-                    isinstance(index, ast.Constant)
-                    and type(index.value) is int
-                    and 0 <= index.value <= 500
-                ):
-                    return index.value
-                raise Review("Ungültiger Textausschnitt")
-
-            return child(node.value)[bound(node.slice.lower) : bound(node.slice.upper)]
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and not node.args
-            and not node.keywords
-        ):
-            funcs = {
-                "strip": str.strip,
-                "lower": str.lower,
-                "upper": str.upper,
-                "title": str.title,
-                "casefold": str.casefold,
-                "capitalize": str.capitalize,
-                "swapcase": str.swapcase,
-            }
-            if node.func.attr in funcs:
-                return funcs[node.func.attr](child(node.func.value))
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and not node.keywords
-            and len(node.args) == 1
-            and node.func.attr in ("removeprefix", "removesuffix")
-        ):
-            fn = (
-                str.removeprefix
-                if node.func.attr == "removeprefix"
-                else str.removesuffix
-            )
-            return fn(child(node.func.value), child(node.args[0]))
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            return child(node.left) + child(node.right)
-        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
-            return next((r for r in map(child, node.values) if r), "")
-        raise Review(
-            "Nur Tagfelder, Textverknüpfungen, Vergleiche, Textausschnitte und zugelassene Zeichenkettenfunktionen verwenden"
-        )
-
-    try:
-        return visit(ast.parse(src, mode="eval").body)
-    except SyntaxError:
-        raise Review("Vorlage prüfen") from None
+    import care32_inline
+    return care32_inline.evaluate(src, care32_inline.projected(tags))
 
 
 def analyze(path, duration=25):
@@ -252,6 +180,41 @@ def safe_tags(values):
     return {k: v.strip() for k, v in values.items()}
 
 
+def validate_plan(sources, outputs):
+    """Run the same identity checks before both previews and the actual import."""
+    albums, editions, positions = set(), set(), set()
+    collision = renumbered = False
+    for old, new in zip(sources, outputs, strict=True):
+        # Match care25_beets.jobs() exactly, including album-artist fallback.
+        albums.add(tuple(v.casefold() for v in
+                         (new.get("album", ""), new.get("albumartist") or new.get("artist", ""),
+                          new.get("musicbrainz_albumid", ""))))
+        release_track = new.get("musicbrainz_releasetrackid", "").casefold()
+        if release_track:
+            if release_track in editions:
+                raise Review("MusicBrainz-Ausgabetitel mehrfach zugeordnet")
+            editions.add(release_track)
+        position = []
+        for field in ("discnumber", "tracknumber"):
+            raw = new.get(field, "")
+            changed = raw != old.get(field, "")
+            renumbered |= changed
+            match = re.fullmatch(r"([0-9]{1,6})(?:/([0-9]{1,6}))?", raw)
+            if changed and raw and (not match or not int(match[1])
+                                   or match[2] and int(match[2]) < int(match[1])):
+                raise Review("Disc- und Titelnummer als positive Zahl oder Nummer/Gesamtzahl angeben")
+            position.append(int(match[1]) if match else 0)
+        disc, track = position
+        if track:
+            key = (disc or 1, track)
+            collision |= key in positions
+            positions.add(key)
+    if len(albums) != 1:
+        raise Review("Je Auftrag ein Album mit einheitlichem Albuminterpreten und Ausgabe wählen")
+    if collision and renumbered:
+        raise Review("Die Änderung würde eine Disc- und Titelnummer mehrfach vergeben")
+
+
 def tags(entry, opts, extra=None):
     raw = entry["proof"]["tags"]
     t = {k: v for k, v in raw.items() if k in FIELDS and v}
@@ -286,6 +249,27 @@ def tags(entry, opts, extra=None):
 
 def apply(db, ctx, path, entry, opts, values, cover=None, automatic=False):
     proof = entry["proof"]
+    # The audio proof retains only the first value of several fields. It is not
+    # sufficient to reconstruct a multivalued tag after a format conversion.
+    preserve = {}
+    item = None
+    if path.suffix in music_audio.AUDIO:
+        item = mutagen.File(path, easy=True)
+        if item is None:
+            raise Review("Metadaten der Arbeitskopie nicht lesbar")
+        for key in FIELDS:
+            if opts["scrub"] and key not in values:
+                continue
+            current = item.get(key, [])
+            if not current:
+                continue
+            first = str(current[0])
+            if key not in values or values[key] == first or values[key] and values[key] == first.strip():
+                if len(current) > 80 or any(len(str(v)) > 2048 for v in current):
+                    raise Review("Zu viele oder zu lange Tagwerte für die sichere Übernahme")
+                preserve[key] = [values.get(key, first), *map(str, current[1:])]
+        if path.suffix == ".flac" and (opts["convert"] or opts.get("flac_level", -1) >= 0):
+            item = None
     if path.suffix not in music_audio.AUDIO:
         from care26_playback import convert
         from imports25_audio import allowed
@@ -347,17 +331,33 @@ def apply(db, ctx, path, entry, opts, values, cover=None, automatic=False):
         path.unlink()
         path = new
         proof = check
-    item = mutagen.File(path, easy=True)
+    if item is None:
+        item = mutagen.File(path, easy=True)
+    if item is None:
+        raise Review("Metadaten der Zieldatei nicht lesbar")
     if opts["scrub"]:
         item.delete()
+        item = mutagen.File(path, easy=True)
+        if item is None:
+            raise Review("Arbeitskopie nach Tagbereinigung nicht lesbar")
     if item.tags is None:
         item.add_tags()
-    for key, value in values.items():
-        if value:
-            item[key] = [value]
-        elif item.get(key):
-            del item[key]
-    item.save()
+    expected = {key: [value] if value else [] for key, value in values.items()} | preserve
+    changed = False
+    try:
+        for key, wanted in expected.items():
+            if list(map(str, item.get(key, []))) == wanted:
+                continue
+            if wanted:
+                item[key] = wanted
+            else:
+                del item[key]
+            changed = True
+        if changed:
+            item.save()
+    except (ValueError, KeyError, TypeError, mutagen.MutagenError):
+        raise Review("Tagwerte werden vom Zielformat nicht unterstützt") from None
+    del item
     if opts["key"]:
         note = analyze(path, proof["samples"] / proof["rate"])
         item = mutagen.File(path)
@@ -402,6 +402,9 @@ def apply(db, ctx, path, entry, opts, values, cover=None, automatic=False):
     verified = music_audio.verify_copy(path)
     if proof["pcm"] != verified["pcm"]:
         raise Review("Audio nach Verschlagwortung verändert")
+    final = mutagen.File(path, easy=True)
+    if final is None or any(list(map(str, final.get(k, []))) != wanted for k, wanted in expected.items()):
+        raise Review("Gespeicherte Tags weichen von der Vorschau ab")
     return path, verified
 
 
@@ -413,4 +416,6 @@ def filename(name, values, ext, rename):
         else Path(name).stem
     )
     clean = re.sub(r"[^\w \-+.,&()]", "_", raw).strip(" .")
-    return (clean[:80] or "Titel") + ext
+    # Leave room for an optional collision prefix and extension on UTF-8 filesystems.
+    stem = clean[:80].encode("utf-8")[:240].decode("utf-8", "ignore").rstrip(" .")
+    return (stem or "Titel") + ext

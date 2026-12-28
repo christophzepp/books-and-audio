@@ -1,0 +1,108 @@
+<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Books &amp; Audio · 17 Funktionen im Vergleich</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#142838;background:#f4f6fa;font:16px/1.5 system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:36px 24px}header{margin-bottom:20px}h1{font-size:clamp(25px,4vw,36px);line-height:1.18;margin:10px 0}
+p{margin:8px 0;max-width:900px}small,summary,.meta{color:#476075}small{text-transform:uppercase;letter-spacing:.08em;font-weight:650}
+nav,.tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:18px}button,input,select{font:inherit;min-height:44px;background:white;color:#183748;border:1px solid #becada;padding:9px 14px;border-radius:10px}
+button,summary,select{cursor:pointer}button[aria-pressed=true]{background:#123a55;color:white;border-color:#123a55}
+input{flex:1;min-width:220px}output{font-variant-numeric:tabular-nums;color:#385970}.list{background:#fff;border:1px solid #dae1eb;border-radius:14px;margin-top:16px;overflow:hidden}
+article{display:grid;grid-template-columns:150px 1.15fr 122px 1.85fr;gap:16px;border-bottom:1px solid #e1e8f0;align-items:start;padding:19px}
+article:last-of-type{border-bottom:0}article[hidden]{display:none}strong{font-size:1.02em}article div{min-width:0;overflow-wrap:anywhere}
+.id,.meta{display:block;font-size:.86em}.id{font-family:ui-monospace,monospace;color:#4f6979}i{font-style:normal;background:#edf2f7;font-size:.86em;font-weight:650;display:inline-block;padding:3px 10px;border-radius:9px}
+.ok{background:#ddf6ee;color:#066143}.partial{color:#884900;background:#fff0d9}.replaced{color:#284fa8;background:#ecf0ff}
+details{margin-top:8px;font-size:.87em}a{color:#1356a4}footer{margin-top:16px;color:#496479;font-size:.91em}
+@media(max-width:850px){article{grid-template-columns:1fr auto;gap:8px}article div:nth-child(2){grid-column:1/-1;grid-row:2}article div:nth-child(4){grid-column:1/-1}
+main{padding:18px 12px}.tools>*{max-width:100%}article{padding:16px}nav{gap:6px}button{font-size:14px;padding:8px 10px}}
+@media print{body{font-size:11px;background:white}main{padding:0}article{break-inside:avoid}nav,.tools{display:none}}
+</style></head>
+<body><main><header><small>Books &amp; Audio · Teststand 33 · Basis Beta 30</small>
+<h1>17 Funktionen im Vergleich</h1>
+<p>Überprüfung von 17 Funktionen aus Powarr, arr-mcp, Beets-Flask und Tubifarry. Die Einträge zeigen, welche Teile du selbst prüfen kannst und was weiterhin fehlt.</p>
+<p><b>Der Serverstart kommt ohne Installer aus.</b> Docker Compose startet den Dienst mit eigenen Datenvolumes. Dockge ist optional. Der Entwicklungsstand ist lokal geprüft und noch nicht veröffentlicht.</p>
+<p>„Begrenzt“ umfasst nutzbare Teilfunktionen. Bei „Ausgenommen“ ist die Originalfunktion nicht enthalten. Die jeweilige Alternative steht daneben. Im Serverpaket erklärt TESTBETRIEB33.md den isolierten Testlauf mit eigenen Testdaten.</p>
+<nav aria-label="Statusfilter"><button type="button" aria-pressed="true" data-state="Alle">Alle · 17</button><button type="button" aria-pressed="false" data-state="Begrenzt">Begrenzt · 11</button><button type="button" aria-pressed="false" data-state="Ausgenommen">Ausgenommen · 6</button></nav><div class="tools"><input type="search" aria-label="Funktion suchen" placeholder="Funktion, Kennung oder Code suchen"><select aria-label="Projekt filtern"><option value="">Alle Vorlagen</option><option>arr-mcp</option><option>beets-flask</option><option>powarr</option><option>Tubifarry</option></select><output aria-live="polite">17 von 17</output></div></header><section class="list" aria-label="Funktionsliste"><article data-state="Begrenzt" data-project="powarr"><div><b>powarr</b><span class="id">discovery-005</span></div>
+    <div><strong>Passwortschutz abschalten</strong><span class="meta">Anmeldung</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Der Probelauf führt Anmeldung ohne Passwort und den Rückwechsel mit einem temporären lokalen Konto durch. Die bestehende Freigabe ist auf Loopback begrenzt. Kein anonymer Netzzugang.<details><summary>Nachweis</summary><p><b>Code</b> · identity25.py, admin_web.py, lab33.py</p><p><b>Tests</b> · lab33.py, test_access32.py</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/ConniptionFit/powarr/blob/fd876703ea12ba06e0500b33ff3db02fa99e5a9a/backend/app/api/v1/auth.py">Original · backend/app/api/v1/auth.py</a></details></div></article><article data-state="Begrenzt" data-project="powarr"><div><b>powarr</b><span class="id">discovery-019</span></div>
+    <div><strong>YouTube-Hörproben abspielen</strong><span class="meta">Bedienung</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Passende eigene Aufnahme abspielen und bei mehreren Fassungen die Auswahl an den Katalogtreffer binden. Keine externen Musikstreams.<details><summary>Nachweis</summary><p><b>Code</b> · discovery25_samples.py, admin_static/discovery23.js</p><p><b>Tests</b> · test_catalogue33.py, test_samples31_ui.cjs</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/ConniptionFit/powarr/blob/fd876703ea12ba06e0500b33ff3db02fa99e5a9a/README.md">Original · README.md</a></details></div></article><article data-state="Begrenzt" data-project="powarr"><div><b>powarr</b><span class="id">discovery-020</span></div>
+    <div><strong>Spotify-Hörproben abspielen</strong><span class="meta">Bedienung</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Passende eigene Aufnahme abspielen und bei mehreren Fassungen die Auswahl an den Katalogtreffer binden. Keine externen Musikstreams.<details><summary>Nachweis</summary><p><b>Code</b> · discovery25_samples.py, admin_static/discovery23.js</p><p><b>Tests</b> · test_catalogue33.py, test_samples31_ui.cjs</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/ConniptionFit/powarr/blob/fd876703ea12ba06e0500b33ff3db02fa99e5a9a/README.md">Original · README.md</a></details></div></article><article data-state="Begrenzt" data-project="arr-mcp"><div><b>arr-mcp</b><span class="id">arr-090</span></div>
+    <div><strong>Dienste in einem privaten Adressbereich finden</strong><span class="meta">Verbindungen</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Docker-Exporte und freigegebene lokale Inventare nach bis zu 16 privaten Adressbereichen filtern. Aliase, unbekannte Dienste, Vorschau und zeitgesteuertes Einlesen. Keine aktive Suche nach fremden Hosts.<details><summary>Nachweis</summary><p><b>Code</b> · inventory31.py, admin_static/mcp31.js</p><p><b>Tests</b> · test_inventory33.py, test_inventory33_ui.cjs</p><p><b>Anleitung im Paket</b> · PARITY33-INVENTAR.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/bardesss/arr-mcp/blob/632a4b81229d24851ab1428e269038d306d53c40/docs/config-ui.md#L170">Original · docs/config-ui.md:170</a></details></div></article><article data-state="Begrenzt" data-project="beets-flask"><div><b>beets-flask</b><span class="id">care-470</span></div>
+    <div><strong>Freie Shellbefehle interaktiv ausführen</strong><span class="meta">Konsole</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Eine freie lokale Shell im isolierten Testcontainer mit Beets und zwei eigenen Testtönen. Im Browser bleibt die Beets-Konsole auf Bibliotheksoperationen beschränkt. Start des Docker-Terminals auf diesem Mac ungeprüft.<details><summary>Nachweis</summary><p><b>Code</b> · compose.test33.yaml, lab33.py, admin_static/beets31.js</p><p><b>Tests</b> · lab33.py, test_catalogue33.py</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/metasauce/beets-flask/blob/27a7102d0ccdaaf0547f339ac54b1f84ebf93cb0/frontend/src/components/frontpage/terminal.tsx">Original · frontend/src/components/frontpage/terminal.tsx</a></details></div></article><article data-state="Begrenzt" data-project="beets-flask"><div><b>beets-flask</b><span class="id">care-490</span></div>
+    <div><strong>Python-Ausdrücke in Vorlagen einbinden</strong><span class="meta">Plugins</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Ausdrücke für Titel und Alben mit Mehrfachfeldern, Generatoren, Sortierung und Aggregaten. 13 Beispiele mit dem Beets-Inline-Plugin verglichen. Kein freier Python-Code im Browser.<details><summary>Nachweis</summary><p><b>Code</b> · care32_inline.py, care32_console.py, admin_static/beets31.js</p><p><b>Tests</b> · test_care33.py, test_care33.cjs</p><p><b>Anleitung im Paket</b> · PARITY33-BEETS.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/metasauce/beets-flask/blob/27a7102d0ccdaaf0547f339ac54b1f84ebf93cb0/docs/plugins/supported-plugins.md">Original · docs/plugins/supported-plugins.md</a></details></div></article><article data-state="Ausgenommen" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-360</span></div>
+    <div><strong>Dienstadresse festlegen</strong><span class="meta">FlareSolverr</span></div>
+    <div><i class="skip">Ausgenommen</i><span class="meta">Vorher · Ausgenommen</span></div>
+    <div>Keine FlareSolverr-Anbindung. Eigener Webkatalog · Ein falscher Ursprung wird im Test abgelehnt.<details><summary>Nachweis</summary><p><b>Code</b> · catalogue33.py, providers31.py, admin_static/providers31.js</p><p><b>Tests</b> · test_catalogue33.py, test_catalogue33_ui.cjs</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Notifications/FlareSolverr/FlareSolverrSettings.cs">Original · Tubifarry/Notifications/FlareSolverr/FlareSolverrSettings.cs</a></details></div></article><article data-state="Ausgenommen" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-361</span></div>
+    <div><strong>Maximale Wartezeit setzen</strong><span class="meta">FlareSolverr</span></div>
+    <div><i class="skip">Ausgenommen</i><span class="meta">Vorher · Ausgenommen</span></div>
+    <div>Keine FlareSolverr-Anbindung. Eigener Webkatalog · Test der Zeitgrenze mit einer simulierten Uhr.<details><summary>Nachweis</summary><p><b>Code</b> · catalogue33.py, providers31.py, admin_static/providers31.js</p><p><b>Tests</b> · test_catalogue33.py, test_catalogue33_ui.cjs</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Notifications/FlareSolverr/FlareSolverrSettings.cs">Original · Tubifarry/Notifications/FlareSolverr/FlareSolverrSettings.cs</a></details></div></article><article data-state="Ausgenommen" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-362</span></div>
+    <div><strong>Sitzungen zwischenspeichern</strong><span class="meta">FlareSolverr</span></div>
+    <div><i class="skip">Ausgenommen</i><span class="meta">Vorher · Ausgenommen</span></div>
+    <div>Keine FlareSolverr-Anbindung. Eigener Webkatalog · Prüfung der Wiederverwendung und des Ablaufs der Sitzung.<details><summary>Nachweis</summary><p><b>Code</b> · catalogue33.py, providers31.py, admin_static/providers31.js</p><p><b>Tests</b> · test_catalogue33.py, test_catalogue33_ui.cjs</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Notifications/FlareSolverr/FlareSolverrSettings.cs">Original · Tubifarry/Notifications/FlareSolverr/FlareSolverrSettings.cs</a></details></div></article><article data-state="Ausgenommen" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-363</span></div>
+    <div><strong>Anzahl neuer Versuche festlegen</strong><span class="meta">FlareSolverr</span></div>
+    <div><i class="skip">Ausgenommen</i><span class="meta">Vorher · Ausgenommen</span></div>
+    <div>Keine FlareSolverr-Anbindung. Eigener Webkatalog · Prüfung begrenzter Wiederholungen und sofortiger Pause bei Zugriffsverweigerung.<details><summary>Nachweis</summary><p><b>Code</b> · catalogue33.py, providers31.py, admin_static/providers31.js</p><p><b>Tests</b> · test_catalogue33.py, test_catalogue33_ui.cjs</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Notifications/FlareSolverr/FlareSolverrSettings.cs">Original · Tubifarry/Notifications/FlareSolverr/FlareSolverrSettings.cs</a></details></div></article><article data-state="Begrenzt" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-442</span></div>
+    <div><strong>Audiodateien herunterladen</strong><span class="meta">Lucida</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Katalogauswahl bis zur geprüften Datei an einer eigenen lokalen HTTPS-Bibliothek getestet. Mit Wiederanlauf und Dublettenprüfung. Keine Übernahme geschützter Streaminginhalte.<details><summary>Nachweis</summary><p><b>Code</b> · library32.py, music_transfer25.py, admin_static/ownmedia31.js</p><p><b>Tests</b> · test_library33.py, test_library33_ui.cjs</p><p><b>Anleitung im Paket</b> · PARITY33-BIBLIOTHEK.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Download/Clients/Lucida/LucidaProviderSettings.cs">Original · Tubifarry/Download/Clients/Lucida/LucidaProviderSettings.cs</a></details></div></article><article data-state="Begrenzt" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-536</span></div>
+    <div><strong>Audiodateien herunterladen</strong><span class="meta">Streamrip</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Katalogauswahl bis zur geprüften Datei an einer eigenen lokalen HTTPS-Bibliothek getestet. Mit Wiederanlauf und Dublettenprüfung. Keine Übernahme geschützter Streaminginhalte.<details><summary>Nachweis</summary><p><b>Code</b> · library32.py, music_transfer25.py, admin_static/ownmedia31.js</p><p><b>Tests</b> · test_library33.py, test_library33_ui.cjs</p><p><b>Anleitung im Paket</b> · PARITY33-BIBLIOTHEK.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Download/Clients/Streamrip/StreamripClientSettings.cs">Original · Tubifarry/Download/Clients/Streamrip/StreamripClientSettings.cs</a></details></div></article><article data-state="Begrenzt" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-543</span></div>
+    <div><strong>Tidal per Geräteanmeldung verbinden</strong><span class="meta">Streamrip</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Verbindung zweier angemeldeter Geräte einschließlich Statusaktualisierung und Rücksprung. Der Einmalcode wird von Books &amp; Audio ausgegeben. TIDAL-Anmeldung über PKCE.<details><summary>Nachweis</summary><p><b>Code</b> · providers31.py, admin_static/catalogue33.js, admin_static/providers31.js</p><p><b>Tests</b> · test_providers32.py, test_catalogue33_ui.cjs</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Indexers/Streamrip/StreamripIndexerSettings.cs">Original · Tubifarry/Indexers/Streamrip/StreamripIndexerSettings.cs</a></details></div></article><article data-state="Begrenzt" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-547</span></div>
+    <div><strong>Deezer-Sitzung hinterlegen</strong><span class="meta">Streamrip</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Registrierte App mit OAuth-Anmeldung und überprüfter Kontoidentität oder bestehendes API-Token. Kein Import einer Deezer-Browsersitzung. Kein Live-Kontotest.<details><summary>Nachweis</summary><p><b>Code</b> · deezer33.py, providers31.py, admin_static/catalogue33.js</p><p><b>Tests</b> · test_catalogue33.py, test_catalogue33_ui.cjs</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Indexers/Streamrip/StreamripIndexerSettings.cs">Original · Tubifarry/Indexers/Streamrip/StreamripIndexerSettings.cs</a></details></div></article><article data-state="Begrenzt" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-618</span></div>
+    <div><strong>Audiodateien herunterladen</strong><span class="meta">Youtube</span></div>
+    <div><i class="partial">Begrenzt</i><span class="meta">Vorher · Begrenzt</span></div>
+    <div>Katalogauswahl bis zur geprüften Datei an einer eigenen lokalen HTTPS-Bibliothek getestet. Mit Wiederanlauf und Dublettenprüfung. Keine Übernahme geschützter Streaminginhalte.<details><summary>Nachweis</summary><p><b>Code</b> · library32.py, music_transfer25.py, admin_static/ownmedia31.js</p><p><b>Tests</b> · test_library33.py, test_library33_ui.cjs</p><p><b>Anleitung im Paket</b> · PARITY33-BIBLIOTHEK.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Download/Clients/YouTube/YoutubeProviderSettings.cs">Original · Tubifarry/Download/Clients/YouTube/YoutubeProviderSettings.cs</a></details></div></article><article data-state="Ausgenommen" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-621</span></div>
+    <div><strong>Sitzungscookies einlesen</strong><span class="meta">Youtube</span></div>
+    <div><i class="skip">Ausgenommen</i><span class="meta">Vorher · Ausgenommen</span></div>
+    <div>Keine Übernahme von YouTube-Cookies. Eigene Playlists über Google OAuth lesen und den Rücksprung übernehmen.<details><summary>Nachweis</summary><p><b>Code</b> · youtube32.py, providers31.py, catalogue33.py, admin_static/catalogue33.js</p><p><b>Tests</b> · test_providers32.py, test_catalogue33_ui.cjs</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Download/Clients/YouTube/YoutubeProviderSettings.cs">Original · Tubifarry/Download/Clients/YouTube/YoutubeProviderSettings.cs</a></details></div></article><article data-state="Ausgenommen" data-project="Tubifarry"><div><b>Tubifarry</b><span class="id">discovery-622</span></div>
+    <div><strong>Vertrauensdienst für Sitzungen einrichten</strong><span class="meta">Youtube</span></div>
+    <div><i class="skip">Ausgenommen</i><span class="meta">Vorher · Ausgenommen</span></div>
+    <div>Kein externer Dienst zum Umgehen von Zugangskontrollen. Die Zuordnung zum eigenen Kanal wird überprüft.<details><summary>Nachweis</summary><p><b>Code</b> · youtube32.py, providers31.py, catalogue33.py, admin_static/catalogue33.js</p><p><b>Tests</b> · test_providers32.py, test_catalogue33_ui.cjs</p><p><b>Anleitung im Paket</b> · TESTBETRIEB33.md</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://github.com/TypNull/Tubifarry/blob/962a07d4eba39cfbdbe906e503bf23f5e9066cc1/Tubifarry/Download/Clients/YouTube/YoutubeProviderSettings.cs">Original · Tubifarry/Download/Clients/YouTube/YoutubeProviderSettings.cs</a></details></div></article></section><footer>Die Übersicht funktioniert offline. Nur die Links zu den Originalquellen führen zu GitHub.</footer></main>
+<script>
+const buttons=[...document.querySelectorAll('button')],cards=[...document.querySelectorAll('article')],q=document.querySelector('input'),p=document.querySelector('select');
+let filter='Alle';
+function update(){
+let count=0;
+for(const c of cards){
+ c.hidden=(filter!=='Alle'&&c.dataset.state!==filter)||(p.value&&c.dataset.project!==p.value)||!c.textContent.toLowerCase().includes(q.value.toLowerCase().trim());
+ if(!c.hidden)count++;
+}
+document.querySelector('output').textContent=count+' von '+cards.length;
+buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.state===filter)));
+}
+buttons.forEach(b=>b.onclick=()=>{filter=b.dataset.state;update()});
+q.oninput=p.onchange=update;
+update();
+</script></body></html>

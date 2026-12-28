@@ -1,0 +1,72 @@
+# Im entpackten Quellordner ausführen. Für vorhandene Volumes den bisherigen
+# Projektnamen nach -p einsetzen. Anleitung in INSTALLATIONSFREI31.md.
+# docker compose -p books-audio -f compose.server.yaml up -d --build
+x-service: &service
+  build:
+    context: .
+    dockerfile: Dockerfile
+  user: "1000:1000"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp:mode=1777]
+
+services:
+  init:
+    <<: *service
+    network_mode: none
+    restart: "no"
+    command: [python, dockge_init.py]
+    volumes:
+      - config:/installation
+      - web_key:/keys
+      - state:/state
+      - control:/state/control
+
+  books-audio:
+    <<: *service
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    mem_limit: "${BOOKS_AUDIO_MEMORY:-1024m}"
+    pids_limit: 192
+    stop_grace_period: 60s
+    command: [python, runtime22.py]
+    environment:
+      ADMIN_ALLOWED_HOSTS: "localhost,127.0.0.1,${BOOKS_AUDIO_HOST:-localhost}"
+      ADMIN_COOKIE_SECURE: "${BOOKS_AUDIO_COOKIE_SECURE:-0}"
+      ADMIN_KEY_FILE: /keys/secret.key
+      BA22_ROOT: /state/automation22
+      BOOK_PROGRESS_ADMIN_CONTROL: "1"
+      BA22_NOTIFY_HOSTS: "${BA22_NOTIFY_HOSTS:-ntfy.sh,discord.com}"
+      BA35_HTTPS_HOSTS: "${BA35_HTTPS_HOSTS:-}"
+      SERIES_STATE: /state/series-status
+      SERIES_SETTINGS: /state/series-control/settings.json
+      SERIES_DRAMA_MOUNT: /series-write
+      SERIES_INTAKE_ROOT: /series-intake
+    ports:
+      - "${BOOKS_AUDIO_BIND:-127.0.0.1}:${BOOKS_AUDIO_PORT:-8790}:8790"
+    volumes:
+      - config:/installation:ro
+      - web_key:/keys:ro
+      - web:/admin-state
+      - state:/state
+      - control:/state/control
+      - control:/admin-state/control
+      # Optionaler, auf dem Host freigegebener Beobachter (HOST-NTFY35.md)
+      # - /run/books-audio-host:/host-bridge:ro
+    healthcheck:
+      test: [CMD, python, runtime22.py, --health]
+      interval: 20s
+      timeout: 15s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  config:
+  web_key:
+  web:
+  state:
+  control:

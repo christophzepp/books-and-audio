@@ -223,6 +223,7 @@ window.BAarr23=function(root,call,reload,mcp){
           const verify=field(out,'Nach Prüfung das Ziel „'+target+'“ eingeben');
           const agree=field(out,'Ich bestätige die oben aufgeführten Auswirkungen.',false,'checkbox');
           const row=actions(out);
+          window.BAmcp31?.grant({mcp,request,data,result,target,verify,agree,button,field,el,out,choice,note,reload,current:()=>stamp===changed&&controls.contains(out)});
           const eligible=(mcp.accounts||[]).filter(a=>mcp.external&&a.actions?.includes(name)&&a.expires*1000>Date.now());
           if(eligible.length){
             const grant=el(out,'details');
@@ -305,6 +306,7 @@ window.BAarr23=function(root,call,reload,mcp){
     const inventory=el(box,'details');
     el(inventory,'summary','Dienste im Host-Inventar finden');
     note(inventory,'Container aus der Host-Freigabe oder eine eigene Liste auswerten. Pro Zeile Dienstname und Adresse mit Komma trennen, etwa jellyfin,http://192.168.1.5:8096. Keine Zugangsdaten eintragen. Erst der Verbindungstest ruft einen Dienst auf.');
+    window.BAmcp31?.inventory({inventory,el,field,button,note,request,state,form,profile});
     const records=field(inventory,'Weitere Dienste','','textarea');
     const network=field(inventory,'IP-Bereich für die Liste (optional)');
     const candidates=el(inventory,'div');

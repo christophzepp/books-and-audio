@@ -36,7 +36,7 @@ def sources(item):
     return data
 
 
-def record(item):
+def record(item, console=False):
     data = {
         name: str(field(item, name))[:240]
         for name in (
@@ -63,10 +63,29 @@ def record(item):
         "added",
     ):
         data[k] = int(field(item, k, 0) or 0)
+    if not data["genre"]:
+        genres = field(item, "genres", [])
+        if isinstance(genres, (tuple, list)):
+            data["genre"] = "; ".join(str(g) for g in genres)[:240]
     if field(item, "path"):
         path = os.fsdecode(item.path)
         data["filekey"] = hashlib.sha256(os.fsencode(path)).hexdigest()
     data["sources"] = sources(item)
+    if console:
+        for key in ("composer", "country", "catalognum", "artist_sort", "albumartist_sort",
+                    "albumstatus", "media", "language", "isrc", "mb_releasetrackid", "albumtype",
+                    "artist_credit", "albumartist_credit", "grouping", "subtitle", "disctitle",
+                    "lyricist", "arranger", "script", "barcode", "asin", "mb_releasegroupid",
+                    "mb_artistid", "mb_albumartistid"):
+            data[key] = str(field(item, key))[:240]
+        for key in ("tracktotal", "disctotal", "month", "day", "bitdepth", "channels", "bpm", "comp",
+                    "original_year", "original_month", "original_day"):
+            data[key] = int(field(item, key, 0) or 0)
+        for key in ("artists", "albumartists", "genres", "albumtypes", "artists_sort",
+                    "albumartists_sort", "mb_artistids", "mb_albumartistids"):
+            values = field(item, key)
+            if isinstance(values, (tuple, list)):
+                data[key] = [str(x)[:240] for x in values[:80]]
     return data
 
 
@@ -121,6 +140,25 @@ def jobs(lib, p):
     mode = p["op"]
     if mode == "stats":
         return stats(lib)
+    if mode == "formats":
+        with lib.transaction() as tx:
+            found = tx.query(
+                "SELECT format, samplerate, COUNT(*) FROM items "
+                "GROUP BY format,samplerate ORDER BY count(*) DESC,format,samplerate LIMIT 101"
+            )
+        return dict(rows=[dict(format=r[0],samplerate=r[1],tracks=r[2]) for r in found[:100]],
+                    more=len(found)>100)
+    if mode == "duplicates":
+        # Report only, never choose or remove an edition on the basis of names alone.
+        with lib.transaction() as tx:
+            found = tx.query(
+                "SELECT artist, album, disc, track, title, COUNT(*) FROM items "
+                "WHERE title IS NOT NULL AND title<>'' AND artist IS NOT NULL AND artist<>'' "
+                "GROUP BY artist,album,disc,track,title HAVING COUNT(*)>1 "
+                "ORDER BY artist,album,disc,track,title LIMIT 51 OFFSET ?", (p["offset"],)
+            )
+        return dict(rows=[dict(artist=r[0],album=r[1],disc=r[2],track=r[3],title=r[4],count=r[5])
+                          for r in found[:50]], more=len(found)>50)
     if mode == "measure":
         import stat
 
@@ -169,10 +207,20 @@ def jobs(lib, p):
                 for k, album, year, n, s in grouped[:50]
             ],
         )
+    if mode == "inline_snapshot":
+        # A numeric ID is the only input. No expression ever reaches the Beets process.
+        with lib.transaction():
+            obj = lib.get_album(p["key"]) if p["album"] else lib.get_item(p["key"])
+            if obj is None:
+                return {"missing": True}
+            children = list(itertools.islice(obj.items(), 81)) if p["album"] else []
+            if len(children) > 80:
+                return {"overflow": True}
+            return {"row": record(obj, True), "items": [record(child, True) for child in children]}
     if mode == "query":
         results = lib.albums(p["terms"]) if p["albums"] else lib.items(p["terms"])
         rows = [
-            record(i) for i in itertools.islice(results, p["offset"], p["offset"] + 51)
+            record(i, p.get("console")) for i in itertools.islice(results, p["offset"], p["offset"] + 51)
         ]
         return dict(rows=rows[:50], more=len(rows) > 50)
     if mode == "import":

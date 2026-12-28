@@ -1,0 +1,982 @@
+"""Revisioned notification settings and an independent, durable delivery worker."""
+
+import os
+import re
+import sys
+import uuid
+from datetime import datetime, timedelta
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import requests
+
+import notify24
+import releases35
+from operations22 import digest, dump
+
+CONFIG = "ntfy35.config"
+RUNTIME = "ntfy35.runtime"
+SECRETS = ("password", "token", "github_token")
+KINDS = {
+    "books": "Books & Audio",
+    "docker": "Docker und Compose",
+    "systemd": "Systemdienste",
+    "disk": "Freier Platz auf dem Systemlaufwerk",
+    "storage": "Datenträger und Einhängepunkte",
+    "debian": "Debian-Pakete und Neustart",
+    "nextcloud": "Nextcloud-Apps",
+    "kopia": "Kopia-Sicherungen",
+    "sabnzbd": "SABnzbd-Verlauf",
+    "https": "HTTPS und Zertifikatsablauf",
+    "github": "GitHub-Releases",
+    "tags": "GitHub-Tags",
+    "image": "Docker-Image und Tag",
+}
+TOPICS = {
+    "server-critical": "Kritische Servermeldungen",
+    "server-health": "Serverzustand",
+    "server-updates": "Aktualisierungen",
+    "snapraid": "Sicherungen und SnapRAID",
+    "security": "Sicherheit",
+    "requests": "Anfragen",
+    "media": "Medien",
+}
+DEFAULTS = {
+    "books": "server-health",
+    "docker": "server-health",
+    "systemd": "server-health",
+    "storage": "server-critical",
+    "disk": "server-critical",
+    "nextcloud": "server-updates",
+    "debian": "server-updates",
+    "kopia": "snapraid",
+    "sabnzbd": "media",
+}
+RELEASE = ("image", "tags", "github")
+MAX_QUEUE = 256
+
+
+def defaults():
+    return dict(
+        mode="off",
+        url="",
+        auth="none",
+        username="",
+        password="",
+        token="",
+        github_token="",
+        zone="Europe/Berlin",
+        quiet_start="",
+        quiet_end="",
+        categories=[
+            dict(id=k, name=n, topic=k, enabled=True, priority=0, tags="") for k, n in TOPICS.items()
+        ],
+        watches=[
+            dict(
+                id=k,
+                kind=k,
+                category=c,
+                enabled=k == "books",
+                minutes=360 if k in ("nextcloud", "debian") else 1,
+                minimum=48 if k == "kopia" else 5,
+                target="",
+                tag="",
+                prerelease=False,
+                stable=False,
+                start="00:15" if k in ("nextcloud", "debian") else "",
+                include=[],
+                exclude=[],
+            )
+            for k, c in DEFAULTS.items()
+        ],
+    )
+
+
+def check(valid, message="Bitte die ntfy-Einstellungen prüfen."):
+    if not valid:
+        raise ValueError(message)
+
+
+def string(s, limit=128, required=False):
+    check(
+        isinstance(s, str) and len(s) <= limit and s.isprintable() and (not required or s.strip()),
+        "Ein Feld ist leer, zu lang oder enthält ungültige Zeichen.",
+    )
+    return s.strip()
+
+
+def identifier(v):
+    check(re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", string(v, 48)), "Ungültige Kennung.")
+    return v.strip()
+
+
+def number(v, lo, hi):
+    check(type(v) is int and lo <= v <= hi, f"Bitte eine ganze Zahl zwischen {lo} und {hi} eingeben.")
+    return v
+
+
+def boolean(v):
+    check(type(v) is bool)
+    return v
+
+
+def filter_list(v):
+    check(type(v) is list and len(v) <= 1024)
+    return sorted(set(string(i, 255, True) for i in v))
+
+
+def allowed(name):
+    return sorted(
+        {
+            h.strip().lower()
+            for h in os.environ.get(name, "ntfy.sh,discord.com" if name == "BA22_NOTIFY_HOSTS" else "").split(
+                ","
+            )
+            if h.strip()
+        }
+    )
+
+
+def endpoint(value, *, tls=False):
+    s = string(value, 512, True)
+    try:
+        p = urlsplit(s)
+        port = p.port
+    except ValueError:
+        raise ValueError("Ungültige Serveradresse.") from None
+    check(
+        p.scheme == "https"
+        and p.hostname
+        and not set(s).intersection("?#\\")
+        and p.username is None
+        and not any(ch.isspace() for ch in s)
+        and port != 0
+        and not p.netloc.endswith(":")
+        and (tls or p.path in ("", "/")),
+        "HTTPS-Adresse ohne Zugangsdaten, Abfrage oder Fragment angeben. ntfy benötigt die Basisadresse.",
+    )
+    if tls:
+        check(p.hostname in allowed("BA35_HTTPS_HOSTS"), "Prüfziel über BA35_HTTPS_HOSTS freigeben.")
+    else:
+        notify24.host_allowed(p.hostname)
+    return s if tls else s.rstrip("/")
+
+
+def category(row):
+    check(isinstance(row, dict))
+    topic = string(row.get("topic"), 64)
+    check(
+        re.fullmatch(r"[A-Za-z0-9_-]+", topic)
+        and topic.lower()
+        not in (
+            "app",
+            "settings",
+            "docs",
+            "static",
+            "file",
+            "v1",
+            "config",
+            "account",
+            "pricing",
+            "signup",
+            "login",
+        ),
+        "Bitte ein gültiges, freies ntfy-Thema angeben.",
+    )
+    tags = [s.strip() for s in string(row.get("tags", ""), 256).split(",") if s.strip()]
+    check(len(tags) <= 12 and all(len(s) <= 48 for s in tags), "Höchstens zwölf kurze Tags verwenden.")
+    return dict(
+        id=identifier(row.get("id")),
+        topic=topic,
+        name=string(row.get("name"), 100, True),
+        enabled=boolean(row.get("enabled")),
+        priority=number(row.get("priority", 0), 0, 5),
+        tags=",".join(dict.fromkeys(tags)),
+    )
+
+
+def watch(row, topics):
+    check(isinstance(row, dict))
+    key = string(row.get("kind"))
+    check(key in KINDS and row.get("category") in topics, "Prüfung einer vorhandenen Kategorie zuordnen.")
+    target = string(row.get("target", ""), 512)
+    tag = string(row.get("tag", ""))
+    if key in RELEASE:
+        releases35.validate(key, target, tag)
+        if key == "image":
+            target, tag = releases35.normalize(key, target, tag)
+    elif key == "https":
+        target = endpoint(target, tls=True)
+        tag = ""
+    else:
+        target = tag = ""
+    low = 15 if key in (*RELEASE, "nextcloud", "debian") else 5 if key == "https" else 1
+    start = string(row.get("start", ""), 5)
+    minutes = number(row.get("minutes"), low, 10080)
+    check(
+        not start or (1440 % minutes == 0 and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", start)),
+        "Startzeit im Format HH:MM verwenden. Das Intervall muss einen Tag gleichmäßig teilen.",
+    )
+    stable = key == "image" and boolean(row.get("stable", False))
+    if stable:
+        check(releases35.version_tag(tag), "Für den Versionsvergleich ein stabiles Versions-Tag auswählen.")
+    minimum = 5
+    if key in ("disk", "kopia", "https"):
+        minimum = number(
+            row.get("minimum", 48 if key == "kopia" else 5), 1, {"disk": 95, "kopia": 720, "https": 90}[key]
+        )
+    include, exclude = (filter_list(row.get(k, [])) for k in ("include", "exclude"))
+    check(
+        not set(include).intersection(exclude), "Denselben Eintrag nicht gleichzeitig ein- und ausschließen."
+    )
+    return dict(
+        id=identifier(row.get("id")),
+        kind=key,
+        category=row["category"],
+        enabled=boolean(row.get("enabled")),
+        minutes=minutes,
+        start=start,
+        stable=stable,
+        tag=tag,
+        target=target,
+        prerelease=key == "github" and boolean(row.get("prerelease", False)),
+        minimum=minimum,
+        include=include,
+        exclude=exclude,
+    )
+
+
+def validate(data, old):
+    check(isinstance(data, dict))
+    cfg = {
+        k: string(data.get(k, "")) for k in ("mode", "auth", "username", "quiet_start", "quiet_end", "zone")
+    }
+    check(cfg["mode"] in ("off", "observe", "live") and cfg["auth"] in ("none", "token", "basic"))
+    try:
+        ZoneInfo(cfg["zone"])
+    except (ValueError, ZoneInfoNotFoundError):
+        raise ValueError("Zeitzone prüfen.") from None
+    a, b = cfg["quiet_start"], cfg["quiet_end"]
+    check(
+        (not a and not b) or (a != b and all(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", t) for t in (a, b))),
+        "Beide Ruhezeiten im Format HH:MM angeben oder beide entfernen.",
+    )
+    url = string(data.get("url", ""), 512)
+    cfg["url"] = endpoint(url) if url else ""
+    check(
+        cfg["url"] or (cfg["mode"] != "live" and cfg["auth"] == "none"), "Zuerst die ntfy-Adresse eintragen."
+    )
+    for name in SECRETS:
+        raw = data.get(name, "")
+        check(type(raw) is str and raw.isprintable() and len(raw) <= 1024, "Zugangsdaten prüfen.")
+        if name == "github_token":
+            cfg[name] = "" if boolean(data.get("clear_github", False)) else raw or old.get(name, "")
+            check(not cfg[name] or re.fullmatch(r"[A-Za-z0-9._-]+", cfg[name]), "GitHub-Token prüfen.")
+            continue
+        required = cfg["auth"] == ("basic" if name == "password" else "token")
+        same = (
+            old.get("url") == cfg["url"]
+            and old.get("auth") == cfg["auth"]
+            and (name != "password" or cfg["username"] == old.get("username"))
+        )
+        cfg[name] = (raw or (old.get(name, "") if same else "")) if required else ""
+        check(
+            not required or cfg[name], "Zugangsdaten fehlen. Bei Server- oder Benutzerwechsel neu eingeben."
+        )
+    if cfg["auth"] == "basic":
+        check(cfg["username"] and ":" not in cfg["username"], "ntfy-Benutzer prüfen.")
+    else:
+        cfg["username"] = ""
+    check(not cfg["token"] or re.fullmatch(r"[A-Za-z0-9._~-]+", cfg["token"]), "ntfy-Token prüfen.")
+    cats, watches = data.get("categories"), data.get("watches")
+    check(
+        isinstance(cats, list) and len(cats) <= 48 and isinstance(watches, list) and len(watches) <= 256,
+        "Bis zu 48 Kategorien und 256 Prüfungen sind möglich.",
+    )
+    cfg["categories"] = [category(row) for row in cats]
+    ids = [c["id"] for c in cfg["categories"]]
+    check(
+        len(set(ids)) == len(set(c["topic"] for c in cfg["categories"])) == len(ids),
+        "Jedes Thema und jede Kennung nur einmal verwenden.",
+    )
+    cfg["watches"] = [watch(row, ids) for row in watches]
+    check(len({w["id"] for w in cfg["watches"]}) == len(watches), "Doppelte Prüfkennung.")
+    check(len(dump(cfg)) <= 63000, "Einstellungen zu lang. Bitte weniger Filter oder Prüfungen auswählen.")
+    return cfg
+
+
+def _books(ops, cfg, w, old):
+    from reports22 import LEVELS
+
+    topic = categories(cfg)[w["category"]]["topic"]
+    # Preserve the report worker's interactive actions and attachments. It owns
+    # a notice when its existing channel already covers this topic and level.
+    covered = set()
+    for ch in ops.get("schedule", {}).get("reports", {}).get("channels", []):
+        if ch.get("kind") != "ntfy" or not ch.get("enabled", True):
+            continue
+        options = ch.get("options", {})
+        url = ch.get("endpoint", "").rstrip("/")
+        topics = notify24._as_list(options.get("topics", ""))
+        if (url == cfg["url"] and topic in topics) or (not topics and url == cfg["url"] + "/" + topic):
+            covered.update(ch.get("levels", LEVELS))
+    with ops.transaction(False) as con:
+        if not old:
+            newest = con.execute("SELECT MAX(seq) FROM notices").fetchone()[0] or 0
+            return {"seq": newest}, [], dict(summary="Ausgangsstand gespeichert", available=list(LEVELS))
+        rows = con.execute(
+            "SELECT seq,level,stamp,message FROM notices WHERE seq>? ORDER BY seq LIMIT 51", (old["seq"],)
+        ).fetchall()
+    events = []
+    for n in rows[:50]:
+        level = n["level"]
+        if level in covered or level in w["exclude"] or (w["include"] and level not in w["include"]):
+            continue
+        title = {
+            "critical": "Alarm",
+            "warning": "Warnung",
+            "recovered": "Entwarnung",
+            "daily": "Tagesbericht",
+            "weekly": "Wochenbericht",
+        }.get(level, "Hinweis")
+        events.append(
+            dict(
+                id=digest(["books", n["seq"], n["stamp"]]),
+                title="Books & Audio · " + title,
+                message=n["message"],
+                priority={"critical": 5, "warning": 4}.get(level, 3),
+                kind="info",
+            )
+        )
+    return (
+        {"seq": rows[min(len(rows), 50) - 1]["seq"] if rows else old["seq"]},
+        events,
+        dict(
+            summary=f"{len(events)} neue Meldungen."
+            + (" Bestehende Berichtskanäle haben Vorrang." if covered else ""),
+            available=list(LEVELS),
+            more=len(rows) > 50,
+        ),
+    )
+
+
+def _https(w, old, now):
+    import http.client
+    import ssl
+
+    parsed = urlsplit(endpoint(w["target"], tls=True))
+    conn = http.client.HTTPSConnection(
+        parsed.hostname, parsed.port, timeout=5, context=ssl.create_default_context()
+    )
+    try:
+        conn.connect()
+        expires = ssl.cert_time_to_seconds(conn.sock.getpeercert()["notAfter"])
+        days = int((expires - now) // 86400)
+        conn.request("HEAD", parsed.path or "/")
+        with conn.getresponse() as response:
+            status = response.status
+    finally:
+        conn.close()
+    problem = "http" if status >= 400 else "tls" if days < w["minimum"] else ""
+    summary = f"HTTP {status} · Zertifikat noch {days} Tage gültig."
+    events = []
+    if problem != old.get("problem", ""):
+        events.append(
+            dict(
+                id=digest([w["target"], problem, now]),
+                priority=4 if problem else 3,
+                title=("HTTPS prüfen · " if problem else "HTTPS wieder in Ordnung · ") + parsed.hostname,
+                message=summary,
+                kind="problem" if problem else "recovery",
+            )
+        )
+    return {"problem": problem}, events, dict(summary=summary)
+
+
+def _image(ops, cfg, w, old, now):
+    target, tag = w["target"], w["tag"]
+    matches = []
+    for docker in cfg["watches"]:
+        if docker["kind"] != "docker" or not active(cfg, docker):
+            continue
+        data = ops.get("ntfy35.images." + docker["id"], {})
+        if data.get("at", 0) < now - max(180, docker["minutes"] * 120):
+            continue
+        matches.extend(
+            x
+            for x in data.get("rows", [])
+            if x.get("target") == target
+            and x.get("tag") == tag
+            and x.get("os")
+            and x.get("architecture")
+            and (x.get("id") or x.get("digests"))
+        )
+    if not matches:
+        new, events, details = releases35.poll("image", target, tag, False, old)
+        details["summary"] += " · nur Registry, kein aktueller lokaler Vergleich."
+        return new, events, details
+    updates = []
+    fetched = {}
+    wait = 0
+    for image in matches:
+        key = image.get("id") or ",".join(image["digests"])
+        if key not in fetched:
+            result = releases35.compare_image(
+                target,
+                tag,
+                image["os"],
+                image["architecture"],
+                installed_digest=",".join(image.get("digests", [])),
+                installed_id=image.get("id", ""),
+                variant=image.get("variant", ""),
+            )
+            wait = max(wait, result.get("retry_after", 0))
+            fetched[key] = result
+        if fetched[key]["changed"]:
+            updates.append(image["name"])
+    ref = target + ":" + tag
+    current = digest([sorted(set(updates)), sorted(set(x["config_id"] for x in fetched.values()))])
+    events = []
+    if updates and old.get("comparison") != current:
+        events.append(
+            dict(
+                id=digest([ref, current]),
+                title="Neues Container-Image · " + ref,
+                message="Andere Version verfügbar für " + ", ".join(sorted(set(updates))),
+                priority=3,
+                kind="update",
+            )
+        )
+    return (
+        dict(comparison=current),
+        events,
+        dict(
+            summary=f"{len(set(updates))} von {len(matches)} Containern mit abweichendem Image.",
+            retry_after=wait,
+        ),
+    )
+
+
+def probe(ops, cfg, w, old, now):
+    key = w["kind"]
+    if key == "books":
+        return _books(ops, cfg, w, old)
+    if key == "https":
+        return _https(w, old, now)
+    if key == "image":
+        new, events, details = _image(ops, cfg, w, old, now)
+        if w.get("stable"):
+            prior = old.get("stable", {})
+            try:
+                versions, additional, info = releases35.stable(w["target"], w["tag"], prior)
+                new["stable"] = versions
+                events.extend(additional)
+                details["summary"] += " · " + info["summary"]
+                details["retry_after"] = max(details.get("retry_after", 0), info.get("retry_after", 0))
+            except releases35.ReleaseError as exc:
+                # A partial registry response must not suppress a valid digest comparison.
+                new["stable"] = prior
+                details["partial"] = str(exc)[:180]
+                details["retry_after"] = max(details.get("retry_after", 0), exc.retry_after)
+        return new, events, details
+    if key in RELEASE:
+        return releases35.poll(key, w["target"], w["tag"], w["prerelease"], old, cfg["github_token"])
+    import maintenance22
+    import ntfy_host35
+
+    return ntfy_host35.poll(maintenance22.host, key, w, old)
+
+
+def publish(cfg, cat, item):
+    """Retry explicit throttling and failed connects only. Never replay a lost receipt."""
+    import base64
+
+    try:
+        url = endpoint(cfg["url"])
+        options = dict(
+            auth=cfg["auth"],
+            username=cfg["username"],
+            password=cfg["password"],
+            token=cfg["token"],
+            topics=cat["topic"],
+            tags=cat["tags"],
+            priority=item["priority"],
+        )
+        channel = dict(kind="ntfy", endpoint=url, options=options)
+        method, url, kw = next(notify24.http_requests(channel, item["body"]))
+        kw["json"]["title"] = item["title"]
+        if kw.pop("auth", None):
+            login = (cfg["username"] + ":" + cfg["password"]).encode("utf-8")
+            kw["headers"]["Authorization"] = "Basic " + base64.b64encode(login).decode("ascii")
+        with requests.Session() as session:
+            session.trust_env = False
+            with session.request(
+                method, url, allow_redirects=False, timeout=(3, 5), stream=True, **kw
+            ) as result:
+                if 200 <= result.status_code < 300:
+                    return "sent", 0
+                if result.status_code == 429:
+                    return "waiting", max(
+                        60,
+                        min(
+                            86400, releases35.retry_seconds({k.lower(): v for k, v in result.headers.items()})
+                        ),
+                    )
+                return ("unknown" if result.status_code >= 500 else "failed"), 0
+    except requests.exceptions.ConnectTimeout:
+        return "waiting", 60
+    except (ValueError, requests.exceptions.SSLError):
+        return "failed", 0
+    except Exception:
+        return "unknown", 0
+
+
+def categories(cfg):
+    return {c["id"]: c for c in cfg["categories"]}
+
+
+def active(cfg, w):
+    return cfg["mode"] != "off" and w["enabled"] and categories(cfg)[w["category"]]["enabled"]
+
+
+def route(cfg, w):
+    cat = categories(cfg)[w["category"]]
+    return (cfg["url"], cfg["auth"], cfg["username"], cat["id"], cat["topic"], cat["priority"], cat["tags"])
+
+
+def load(ops, con=None):
+    entry = ops.get(CONFIG, {}, con)
+    return entry.get("config") or defaults(), entry.get("revision", "initial")
+
+
+def runtime(ops, con=None):
+    return ops.get(RUNTIME, dict(status={}, queue=[], history=[], seen={}, preview={}, cooldown={}), con)
+
+
+def history(rt, now, item, state):
+    rt["history"].insert(0, dict(at=now, title=item["title"], category=item["category"], state=state))
+    del rt["history"][100:]
+
+
+def snapshot(ops, message=""):
+    with ops.transaction(False) as con:
+        cfg, revision = load(ops, con)
+        rt = runtime(ops, con)
+    visible = dict(cfg, **{k: "" for k in SECRETS})
+    statuses = {}
+    for wid, row in rt["status"].items():
+        statuses[wid] = {
+            k: row[k]
+            for k in ("summary", "available", "last", "next", "error", "pending", "images")
+            if k in row
+        }
+    for wid, row in rt["preview"].items():
+        if row.get("last", 0) >= statuses.get(wid, {}).get("last", 0):
+            statuses[wid] = dict(row, next=statuses.get(wid, {}).get("next", 0))
+    return dict(
+        revision=revision,
+        config=visible,
+        kinds=KINDS,
+        status=statuses,
+        history=rt["history"],
+        secret_saved={k: bool(cfg[k]) for k in SECRETS},
+        allowed_hosts=allowed("BA22_NOTIFY_HOSTS"),
+        https_hosts=allowed("BA35_HTTPS_HOSTS"),
+        message=message,
+        overflow=rt.get("overflow", 0),
+        queue=[
+            {k: x[k] for k in ("id", "category", "title", "attempts", "state", "next")} for x in rt["queue"]
+        ],
+    )
+
+
+def _clean(text, cfg, limit):
+    value = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", str(text))
+    for k in SECRETS:
+        if cfg[k]:
+            value = value.replace(cfg[k], "[verborgen]")
+    value = re.sub(r"https?://[^\s]+", "[Adresse]", value, flags=re.I)
+    value = re.sub(
+        r"(?i)\b(api[_-]?key|token|password|passwort|secret|authorization)\b[\s:=]+(?:bearer\s+|basic\s+)?\S+",
+        r"\1 [verborgen]",
+        value,
+    )
+    return value.encode("utf-8")[:limit].decode("utf-8", "ignore")
+
+
+def _record(rt, cfg, w, events, now, baseline):
+    # State and pending notifications commit together. Multiple overlapping filters
+    # for the same topic do not deliver the same event twice.
+    cat = categories(cfg)[w["category"]]
+    items = []
+    seen = rt["seen"]
+    for event in events:
+        key = digest([cat["topic"], event["id"]])
+        if key in seen:
+            continue
+        seen[key] = now
+        item = dict(
+            id=uuid.uuid4().hex,
+            category=w["category"],
+            watch=w["id"],
+            title=_clean(event["title"], cfg, 180),
+            body=_clean(event["message"], cfg, 3400),
+            attempts=0,
+            state="waiting",
+            priority=cat["priority"] or event["priority"],
+            next=now,
+        )
+        if cfg["mode"] == "observe":
+            history(rt, now, item, "observed")
+        elif baseline and event["kind"] not in ("problem", "recovery"):
+            history(rt, now, item, "skipped")
+        else:
+            items.append(item)
+    if len(seen) > 2048:
+        rt["seen"] = dict(sorted(seen.items(), key=lambda kv: kv[1])[-1536:])
+    if len(items) > 10:
+        first = items[0]
+        first["title"] = KINDS[w["kind"]] + f" · {len(items)} Meldungen"
+        first["priority"] = max(e["priority"] for e in items)
+        first["body"] = "\n".join(e["title"] for e in items[:15]) + ("\n…" if len(items) > 15 else "")
+        items = [first]
+    for item in items:
+        if len(rt["queue"]) >= MAX_QUEUE:
+            history(rt, now, item, "blocked")
+            rt["overflow"] = rt.get("overflow", 0) + 1
+        else:
+            rt["queue"].append(item)
+
+
+def _source(w):
+    return {k: v for k, v in w.items() if k not in ("enabled", "category", "minutes", "start")}
+
+
+def _due_after(cfg, w, now):
+    if not w.get("start"):
+        return now + w["minutes"] * 60
+    # Anchor in wall time. During a DST jump skip nonexistent slots and
+    # do not execute the same local slot twice during the autumn overlap.
+    zone = ZoneInfo(cfg["zone"])
+    local = datetime.fromtimestamp(now, zone)
+    hour, minute = map(int, w["start"].split(":"))
+    interval = w["minutes"]
+    current = local.hour * 60 + local.minute
+    slot = current + interval - ((current - hour * 60 - minute) % interval)
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    for _ in range(1441):
+        wanted = midnight + timedelta(minutes=slot)
+        at = wanted.timestamp()
+        if at > now and datetime.fromtimestamp(at, zone) == wanted:
+            return at
+        slot += interval
+    raise ValueError("Keine gültige Startzeit in dieser Zeitzone.")
+
+
+def _save(ops, con, cfg, new, rt, now):
+    before = {w["id"]: w for w in cfg["watches"]}
+    after = {w["id"]: w for w in new["watches"]}
+    invalid = set()
+    for wid, w in before.items():
+        updated = after.get(wid)
+        if not updated or _source(w) != _source(updated) or active(cfg, w) != active(new, updated):
+            rt["status"].pop(wid, None)
+            rt["preview"].pop(wid, None)
+            for name in ("source", "images"):
+                con.execute("DELETE FROM kv WHERE k=?", ("ntfy35." + name + "." + wid,))
+            invalid.add(wid)
+        elif wid in rt["status"] and (
+            updated["minutes"] != w["minutes"]
+            or updated.get("start") != w.get("start")
+            or cfg["zone"] != new["zone"]
+        ):
+            rt["status"][wid]["next"] = _due_after(new, updated, now) if updated.get("start") else now
+        if updated and route(cfg, w) != route(new, updated):
+            invalid.add(wid)
+    for wid, w in after.items():
+        if active(new, w) and w.get("start") and wid not in rt["status"]:
+            rt["status"][wid] = {"next": _due_after(new, w, now), "summary": "Erste Prüfung geplant."}
+    pending = []
+    for item in rt["queue"]:
+        check(
+            item["state"] != "sending", "Eine Nachricht wird gerade gesendet. Bitte gleich erneut speichern."
+        )
+        if item["watch"] in invalid or new["mode"] != "live":
+            history(rt, now, item, "dismissed")
+        else:
+            pending.append(item)
+    rt["queue"] = pending
+    ops.put(CONFIG, dict(config=new, revision=uuid.uuid4().hex), con)
+
+
+def _require_revision(ops, con, rev):
+    cfg, current = load(ops, con)
+    check(rev == current, "Einstellungen geändert. Bitte neu laden.")
+    return cfg
+
+
+def _find(rows, key):
+    result = next((x for x in rows if x["id"] == key), None)
+    check(result is not None, "Dieser Eintrag ist nicht mehr vorhanden.")
+    return result
+
+
+def _provider(w):
+    if w["kind"] == "image":
+        return w["target"].split("/")[0]
+    return "github" if w["kind"] in ("tags", "github") else ""
+
+
+def _probe_error(key, exc):
+    if isinstance(exc, releases35.ReleaseError):
+        return str(exc)[:180]
+    if key == "https":
+        return "HTTPS nicht erreichbar. Freigabe, Zertifikat und Ziel prüfen."
+    if key in RELEASE:
+        return "Abruf fehlgeschlagen. Ziel, Berechtigung und Abfragelimit prüfen."
+    if key == "books":
+        return "Interne Meldungen konnten nicht gelesen werden."
+    return "Hostprüfung nicht verfügbar. Socket, Freigabe und Host-Konfiguration prüfen."
+
+
+def _observe(ops, cfg, revision, w, now, manual=False):
+    key, wid = w["kind"], w["id"]
+    source = "ntfy35.source." + wid
+    old = ops.get(source, {})
+    provider = _provider(w)
+    try:
+        updated, events, details = probe(ops, cfg, w, old, now)
+        if details.get("images_unavailable"):
+            details.pop("images", None)
+            details["partial"] = "Image-Bestand unvollständig. Der letzte gültige Stand bleibt erhalten."
+        failure = details.get("partial", "")
+    except Exception as exc:
+        updated, events = old, []
+        failure = _probe_error(key, exc)
+        details = dict(retry_after=getattr(exc, "retry_after", 0))
+    now = ops.clock()
+    with ops.transaction() as con:
+        if load(ops, con)[1] != revision:
+            return
+        rt = runtime(ops, con)
+        previous = rt["status"].get(wid, {})
+        if manual:
+            previous = rt["preview"].get(wid, previous)
+        pending = bool(details.get("pending"))
+        delay = int(details.get("retry_after", 0))
+        if provider and delay:
+            rt["cooldown"][provider] = max(rt["cooldown"].get(provider, 0), now + delay)
+        deferred = bool(details.get("deferred"))
+        if not manual and pending and not deferred and previous.get("pending_count", 0) >= 24:
+            pending = False
+            failure = "Hostprüfung nach mehreren Versuchen ohne Ergebnis."
+        summary = details.get("summary", "")
+        if details.get("latest"):
+            summary += " · " + str(details["latest"])[:128]
+        row = dict(
+            last=now,
+            error=failure,
+            summary=summary[:500],
+            pending=pending,
+            available=details.get("available", previous.get("available", []))[:2000],
+        )
+        if "images" in details:
+            row["images"] = [dict(name=i["name"], image=i["image"]) for i in details["images"][:1000]]
+        elif "images" in previous:
+            row["images"] = previous["images"]
+        if manual:
+            row["summary"] = ("Probelauf · " + row["summary"]) if not failure else ""
+            rt["preview"][wid] = row
+        else:
+            rt["preview"].pop(wid, None)
+            next_at = now + 8 if pending else now + 2 if details.get("more") else _due_after(cfg, w, now)
+            row["next"] = max(now + delay, next_at)
+            row["pending_count"] = previous.get("pending_count", 0) + 1 if pending and not deferred else 0
+            failures = previous.get("failures", 0)
+            row["failures"] = failures if pending else failures + 1 if failure else 0
+            if not pending and (not failure or details.get("partial")):
+                if updated != old:
+                    ops.put(source, updated, con)
+                if "images" in details:
+                    ops.put("ntfy35.images." + wid, dict(at=now, rows=details["images"]), con)
+            # Distinguish provider failure from an individual service incident.
+            if (row["failures"] == 2 and failure) or (failures >= 2 and not pending and not failure):
+                label = KINDS[key] + " · " + (w["target"] or wid)
+                events.append(
+                    dict(
+                        id=digest([wid, now, failure]),
+                        kind="problem" if failure else "recovery",
+                        priority=4 if failure else 3,
+                        title=("Prüfung gestört · " if failure else "Prüfung wieder verfügbar · ") + label,
+                        message=failure or "Die Quelle konnte wieder abgefragt werden.",
+                    )
+                )
+            rt["status"][wid] = row
+            _record(rt, cfg, w, events, now, not old)
+        ops.put(RUNTIME, rt, con)
+
+
+def _quiet(cfg, now):
+    a, b = cfg["quiet_start"], cfg["quiet_end"]
+    if not a:
+        return False
+    hm = datetime.fromtimestamp(now, ZoneInfo(cfg["zone"])).strftime("%H:%M")
+    return a <= hm < b if a < b else hm >= a or hm < b
+
+
+def _claim(ops, now):
+    with ops.transaction() as con:
+        cfg, _ = load(ops, con)
+        rt = runtime(ops, con)
+        dirty = False
+        for item in rt["queue"]:
+            if item["state"] == "sending" and now - item["next"] >= 120:
+                item["state"] = "unknown"
+                history(rt, now, item, "unknown")
+                dirty = True
+        chosen = None
+        if cfg["mode"] == "live" and rt.get("pause", 0) <= now:
+            quiet = _quiet(cfg, now)
+            for item in sorted(rt["queue"], key=lambda x: -x["priority"]):
+                if item["state"] != "waiting" or item["next"] > now or quiet and item["priority"] < 4:
+                    continue
+                chosen = item
+                item.update(state="sending", next=now, attempts=item["attempts"] + 1)
+                dirty = True
+                break
+        if dirty:
+            ops.put(RUNTIME, rt, con)
+        return cfg, chosen
+
+
+def _deliver(ops, now):
+    cfg, item = _claim(ops, now)
+    if item is None:
+        return
+    result, delay = publish(cfg, categories(cfg)[item["category"]], item)
+    now = ops.clock()
+    with ops.transaction() as con:
+        rt = runtime(ops, con)
+        row = _find(rt["queue"], item["id"])
+        if result == "waiting":
+            rt["pause"] = now + delay
+            if row["attempts"] >= 5:
+                result = "failed"
+        row.update(
+            state=result,
+            next=now + max(delay, min(3600, 60 * 2 ** min(6, row["attempts"] - 1)))
+            if result == "waiting"
+            else 0,
+        )
+        history(rt, now, row, result)
+        if result == "sent":
+            rt["queue"].remove(row)
+        ops.put(RUNTIME, rt, con)
+
+
+def tick(ctx):
+    """One bounded job per pass. The scheduler has a single owner in the maintenance process."""
+    ops = ctx["ops"]
+    cfg, rev = load(ops)
+    if cfg["mode"] == "off":
+        return 10
+    now = ops.clock()
+    rt = runtime(ops)
+    if any(
+        (x["state"] == "sending" and now - x["next"] >= 120)
+        or (
+            x["state"] == "waiting"
+            and x["next"] <= now
+            and now >= rt.get("pause", 0)
+            and (x["priority"] >= 4 or not _quiet(cfg, now))
+        )
+        for x in rt["queue"]
+    ):
+        _deliver(ops, now)
+
+    def due(w):
+        return max(rt["cooldown"].get(_provider(w), 0), rt["status"].get(w["id"], {}).get("next", 0))
+
+    ready = [w for w in cfg["watches"] if active(cfg, w) and due(w) <= now]
+    if ready:
+        w = min(ready, key=lambda v: (v["kind"] in RELEASE, due(v)))
+        _observe(ops, cfg, rev, w, now)
+    return 1 if ready or any(x["state"] == "waiting" and x["next"] <= now for x in rt["queue"]) else 5
+
+
+def run(ctx, stop):
+    while not stop.is_set():
+        try:
+            delay = tick(ctx)
+        except Exception as exc:
+            print("ntfy35", type(exc).__name__, file=sys.stderr)
+            delay = 15
+        stop.wait(delay)
+
+
+def handle(action, payload, ctx):
+    ops = ctx["ops"]
+    if action == "state":
+        return snapshot(ops)
+    check(payload.get("confirm") is True, "Bitte den Vorgang bestätigen.")
+    rev = payload.get("revision")
+    now = ops.clock()
+    with ops.transaction() as con:
+        cfg = _require_revision(ops, con, rev)
+        rt = runtime(ops, con)
+        if action == "save":
+            new = validate(payload.get("config"), cfg)
+            count = len(rt["queue"])
+            _save(ops, con, cfg, new, rt, now)
+            message = "Einstellungen gespeichert."
+            if count != len(rt["queue"]):
+                message += (
+                    f" {count - len(rt['queue'])} ausstehende Nachrichten für bisherige Ziele verworfen."
+                )
+        elif action in ("retry", "dismiss"):
+            item = _find(rt["queue"], payload.get("id"))
+            check(item["state"] != "sending", "Der Versand läuft bereits.")
+            if action == "dismiss":
+                rt["queue"].remove(item)
+                history(rt, now, item, "dismissed")
+                message = "Nachricht verworfen."
+            else:
+                check(item["state"] in ("failed", "unknown") and cfg["mode"] == "live")
+                item.update(state="waiting", attempts=0, next=now)
+                history(rt, now, item, "retry")
+                message = "Nachricht erneut vorgemerkt."
+        elif action == "check":
+            w = _find(cfg["watches"], payload.get("id"))
+            check(
+                rt["cooldown"].get(_provider(w), 0) <= now,
+                "Der Anbieter hat die Abfragen vorübergehend begrenzt.",
+            )
+            message = "Probelauf ohne Versand durchgeführt."
+        elif action == "test":
+            cat = _find(cfg["categories"], payload.get("id"))
+            check(cfg["mode"] == "live" and cat["enabled"], "Zuerst Versand und Kategorie aktivieren.")
+        else:
+            raise ValueError("Unbekannte ntfy-Aktion.")
+        if action not in ("check", "test"):
+            ops.put(RUNTIME, rt, con)
+    if action == "check":
+        _observe(ops, cfg, rev, w, now, True)
+    elif action == "test":
+        test = dict(
+            title="Books & Audio · Test",
+            body="Testnachricht für " + cat["name"],
+            priority=cat["priority"] or 3,
+            category=cat["id"],
+        )
+        result, _ = publish(cfg, cat, test)
+        with ops.transaction() as con:
+            rt = runtime(ops, con)
+            history(rt, ops.clock(), test, "test" if result == "sent" else result)
+            ops.put(RUNTIME, rt, con)
+        message = {
+            "sent": "ntfy hat die Testnachricht angenommen.",
+            "waiting": "Versand begrenzt. Bitte später testen.",
+            "unknown": "Keine Bestätigung. Bitte das Thema vor erneutem Test prüfen.",
+            "failed": "Test fehlgeschlagen. Server, Thema und Zugangsdaten prüfen.",
+        }[result]
+    return snapshot(ops, message)

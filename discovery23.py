@@ -91,6 +91,8 @@ def plan_search(db, api, ctx, plan, now):
         raise Review('Lidarr zuerst aktivieren')
     queue = api.queue()
     queued = {row.get('albumId') for row in queue}
+    import music_blocks32
+    queued.update(music_blocks32.reserved(db))
     n = len(queue) if plan['queue_status'] == 'all' else sum(
         str(row.get('status', '')).lower() in ('queued', 'downloading') for row in queue)
     if plan['queue_status'] in ('downloading','queued'):

@@ -1,5 +1,6 @@
 """Native Powarr system and imports dashboard. All reads are restricted to state databases."""
 
+import pgmodules31
 import contextlib
 import json
 import sqlite3
@@ -51,10 +52,10 @@ def trends(rows, now, days):
 
 @contextlib.contextmanager
 def local(path):
-    if path.is_symlink() or not path.is_file():
+    if path.is_symlink() or not pgmodules31.present(path):
         yield None
         return
-    with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+    with contextlib.closing(pgmodules31.open_db(path, read=True, timeout=1)) as db:
         db.execute("BEGIN")
         yield db
 

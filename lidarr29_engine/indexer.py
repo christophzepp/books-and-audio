@@ -241,6 +241,17 @@ class DownloadGuard:
     def readonly(self):
         return contextlib.closing(sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True))
 
+    def local_blocks(self):
+        root = getattr(self, "music_root", None)
+        if not root:
+            return set()
+        from music_blocks32 import read_index
+        try:
+            entries = read_index(root, self.lidarr.url)
+            return {r["native"] for r in entries.values() if r["native"]}
+        except Exception:
+            raise Problem(503, "Local release checks unavailable") from None
+
     def pages(self, path, params):
         size = 250
         for page in range(1, 33):
@@ -675,6 +686,8 @@ class Search:
             # Native health check with one synthetic 'test' item; never query the catalogue.
             return self.native.get("/api/lidarr", {"t": "search"})
         blocked = self.guard.current()
+        if isinstance(self.guard, DownloadGuard):
+            blocked = blocked | self.guard.local_blocks()
         feed, metadata = self.catalog(query)
         targets = ()
         if self.editions and any(album_matches(a, params.get("artist"), params.get("album"), params.get("q"))
@@ -839,6 +852,7 @@ def listeners(config, bind, port, state_dir, shadow):
     if (root / "grabs.sqlite3").is_symlink():
         raise ValueError("Invalid indexer state path")
     guard = DownloadGuard(lidarr, hours * 3600, root / "grabs.sqlite3", native=tidarr, shadow=shadow)
+    guard.music_root = config.get("music_root")
     guard.reviewed = ReviewedOffers(studio / "reviewed174.json", lidarr)
     editions = FixedEditions(lidarr.get, canon, forms, Problem)
     search = Search(tidarr, guard, config["country"], editions)

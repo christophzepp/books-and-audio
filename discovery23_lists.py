@@ -5,6 +5,7 @@ import re
 import time
 import discovery24_m3u as exports
 import discovery25_lists as extra
+import providers31
 
 from third_party.discovery import powarr as engine
 from music22 import require_window
@@ -100,11 +101,11 @@ def feed(source,scope,term,mode,limit,read,item):
 
 
 def key(db,source):
-    return digest([db.config,db.get('discovery',{}).get(source)])
+    return digest([db.config,providers31.scope_profile(db.get('discovery',{}).get(source))])
 
 
 def publish(db,source,rows):
-    scope=digest([db.get('discovery',{})[source],db.config])
+    scope=digest([providers31.scope_profile(db.get('discovery',{})[source]),db.config])
     batch=digest([rows,time.time_ns(),scope])
     db.put('suggestions',dict(source=source,batch=batch,rows=rows,stamp=time.time(),config=scope))
     return dict(rows=rows,batch=batch)
@@ -166,9 +167,11 @@ def public(db):
 def collect(db,ctx,row):
     import music_discovery as discovery
     source=row['source']
-    profile=db.get('discovery',{})[source]
     require_window(ctx)
     if extra.cached(db,ctx,row):return
+    if source=='streamrip' and row['mode'] in ('tidal_album','tidal_track'):
+        providers31.refresh(db,ctx)
+    profile=db.get('discovery',{})[source]
     query=discovery.feed(source,profile,ctx,row['query'],row['limit'],row['mode'],row['period'])
     if row.get('per_seed'):
         query=extra.lastfm(ctx,profile,query,row['per_seed'])

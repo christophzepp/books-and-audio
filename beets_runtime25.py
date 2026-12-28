@@ -60,7 +60,8 @@ def runtime(key):
 
 
 def env():
-    result = {}
+    import beets31_packages
+    result = beets31_packages.env()
     for key in ("BEETSDIR", "BEETSFLASKDIR", "BEETSFLASKLOG", "LOG_LEVEL_BEETSFLASK", "LOG_LEVEL_OTHERS"):
         if os.getenv(key):
             result[key] = os.environ[key]
@@ -164,6 +165,8 @@ def install():
 
 
 def initialize():
+    import beets31_packages
+    beets31_packages.install()
     install()
     logger = logging.getLogger("books.beets")
     logger.setLevel(os.getenv("LOG_LEVEL_BEETSFLASK", "INFO").upper())

@@ -1,5 +1,6 @@
 """Optional AI-assisted removal of byte-identical, detached NVMe music copies."""
 
+import pgmodules31
 import json
 import re
 import time
@@ -130,7 +131,7 @@ def check_pair(db, action, row, retained):
 
 
 def tick(db, ctx, now):
-    if not (Path(ctx["root"]) / "ai22.sqlite").exists():
+    if not pgmodules31.present(Path(ctx["root"]) / "ai22.sqlite"):
         return
     with ai22.database(ctx) as conn:
         policy = ai22.load(conn, KEY, DEFAULT)

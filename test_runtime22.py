@@ -72,9 +72,12 @@ class Runtime(unittest.TestCase):
                             time.sleep(.1)
                         self.assertIn("published_at",status)
                         ids=[]
-                        for module in ("maintenance22","series22","music22","ai22"):
-                            job=dict(module=module,id=secrets.token_hex(16),
-                                     action="state" if module=="ai22" else "status",payload={})
+                        for module,action in (("maintenance22","status"), ("series22","status"),
+                                              ("music22","status"), ("ai22","state"),
+                                              ("music22","discovery_provider31_state"),
+                                              ("music22","discovery_arr31_state"),
+                                              ("music22","cleanup_care_plus_beets25_work31_status")):
+                            job=dict(module=module,id=secrets.token_hex(16),action=action,payload={})
                             ids.append(job["id"])
                             self.assertEqual(s.post(origin+"/api/modules",json=job,timeout=2).status_code,403)
                             self.assertEqual(post("/api/modules",job).status_code,202)

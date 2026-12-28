@@ -111,6 +111,10 @@ class Bridge:
     def __init__(self,cfg,db,probe=status):
         self.cfg,self.db,self.probe=cfg,db,probe
         self.lock=threading.Lock()
+        self.observer=None
+        if cfg.get("ntfy35",{}).get("enabled"):
+            from ntfy_host35 import Observer
+            self.observer=Observer(cfg,self.paused_targets)
         self.templates=approved_templates(cfg)
         self.approved={name:digest(t["template"]) for name,t in self.templates.items()}
         with self.connect() as c:
@@ -119,6 +123,8 @@ class Bridge:
               CREATE TABLE IF NOT EXISTS stopped(target TEXT PRIMARY KEY,identity TEXT,action TEXT);
               UPDATE jobs SET state='unknown' WHERE state='running';
             """)
+            if self.observer:
+                c.execute("CREATE TABLE IF NOT EXISTS pause_times(identity TEXT PRIMARY KEY,stamp INTEGER NOT NULL)")
 
     @contextlib.contextmanager
     def connect(self):
@@ -135,8 +141,18 @@ class Bridge:
         return dict(state,approved=list(dict.fromkeys(self.approved.values())),
                     approved_tasks=dict(self.approved),owner=self.cfg.get("owner",""))
 
+    def paused_targets(self):
+        # Match the exact container ID. A recreated service is never muted by an old stop.
+        if not self.observer:
+            return {}
+        with self.connect() as c:
+            return {identity: (target,stamp) for identity,target,stamp in c.execute(
+                "SELECT identity,target,stamp FROM stopped JOIN pause_times USING(identity)")}
+
     def dispatch(self,req):
         op=req.get("op")
+        if op=="ntfy35":
+            return self.observer.request(req) if self.observer else {"state":"disabled"}
         if op=="status":
             return self.snapshot()
         job=req.get("id","")
@@ -267,12 +283,16 @@ class Bridge:
                 return "failed"
             else:
                 c.execute("INSERT INTO stopped VALUES(?,?,?)",(target,identity,action))
+                if self.observer:
+                    c.execute("INSERT OR REPLACE INTO pause_times VALUES(?,?)",(identity,int(time.time())))
         call(["docker","unpause" if action=="resume" else action,identity],timeout=timeout)
         if container(target)!=(identity,transitions[action][1]):
             return "unknown"
         if restore:
             with self.connect() as c:
                 c.execute("DELETE FROM stopped WHERE target=?",(target,))
+                if self.observer:
+                    c.execute("DELETE FROM pause_times WHERE identity=?",(identity,))
         return "done"
 
 

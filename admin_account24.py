@@ -64,7 +64,7 @@ def check(auth, code):
     return True
 
 
-def manage(auth, session, client, p, ops=None):
+def manage(auth, session, client, p, ops=None, *, loopback_available=False):
     from admin_web import WebError
 
     with auth.lock:
@@ -74,9 +74,14 @@ def manage(auth, session, client, p, ops=None):
         record = dict(auth.record)
         action = p.get("action")
         if action == "state":
-            import identity25
+            import identity25, management31
+            identity = identity25.read(ops) if ops else {}
             return dict(
-                identity=identity25.describe(identity25.read(ops)) if ops else None,
+                keys31=management31.public(ops.get(management31.KEY, management31.EMPTY)) if ops else None,
+                isolated32=loopback_available,
+                active32=loopback_available and bool(identity.get("loopback32")) and
+                         identity.get("loopback_owner") == identity25.loopback_owner(record),
+                identity=identity25.describe(identity) if ops else None,
                 username=record["username"],
                 enabled="factor" in record,
                 services=list(ops.get("media.api24", {})) if ops is not None else None,
@@ -105,8 +110,17 @@ def manage(auth, session, client, p, ops=None):
             import identity25
             auth.attempts.pop(client,None)
             if action=="reauth25": return response
-            result=identity25.configure(ops,p,client)
+            owner = identity25.loopback_owner(record) if loopback_available else ""
+            result=identity25.configure(ops,p,client,local_owner=owner)
             auth.sessions.clear()
+            return result
+        if action == "keys31" and ops is not None:
+            import management31
+            try:
+                result, _ = management31.modify(ops,p)
+            except (TypeError,KeyError,ValueError):
+                raise WebError(400,"Name, Rolle, Bestätigung und Gültigkeit prüfen.") from None
+            auth.attempts.pop(client,None)
             return result
         if action == "access" and ops is not None and p.get("confirm") is True:
             import media_api24

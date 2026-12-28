@@ -6,6 +6,7 @@ No action uses a guessed client ID or a title match alone.
 from pathlib import PurePosixPath
 
 import imports25_files as fs
+import music_blocks32 as blocks
 from music_audio import Review, digest
 from music_batch import check_window
 from music_lidarr import positive
@@ -143,7 +144,7 @@ def low_proof(db, api, job, threshold):
     )
 
 
-def evidence(api, row, cfg):
+def evidence(api, row, cfg, *, local=False):
     events = [
         h
         for h in api.pages("history", downloadId=row["downloadId"])
@@ -164,7 +165,7 @@ def evidence(api, row, cfg):
     artist = api.get("artist/" + str(positive(row["artistId"])))
     if artist.get("id") != row["artistId"] or set(artist.get("tags", [])) & set(api.cfg["protected_tags"]):
         raise Review("Künstler geschützt.")
-    return positive(event["id"])
+    return blocks.proof(row, event) if local else positive(event["id"])
 
 
 def propose(db, ctx, api, cfg, queue, protected, now, target=""):
@@ -179,6 +180,7 @@ def propose(db, ctx, api, cfg, queue, protected, now, target=""):
     )
     selected = []
     changes = False
+    locks = blocks.active(db)
     missing = db.get("imports25.missing", {})
     for current in queue:
         if current.get("downloadClient") != db.config["client"] or not current.get("downloadId"):
@@ -206,6 +208,7 @@ def propose(db, ctx, api, cfg, queue, protected, now, target=""):
             continue
         check_window(ctx)
         try:
+            blocks.check(db, row, api=api, records=locks)
             path = row["outputPath"]
             rel = fs.local(db.config, path)
             if any(fs.overlap(path, p) for p in (db.config["stage"], db.config["library"])):
@@ -235,6 +238,9 @@ def propose(db, ctx, api, cfg, queue, protected, now, target=""):
                     kind = "filtered"
             if not kind and not cfg["missing_folder"] and not job.get("pause23", {}).get("paused"):
                 continue
+            if job.get("pause23", {}).get("paused"):
+                kind = "held"
+            mode = cfg["block_policy"] if kind not in ("held", "filtered") else cfg[kind + "_policy"]
             entry = dict(
                 path=path,
                 job=job["id"],
@@ -256,7 +262,9 @@ def propose(db, ctx, api, cfg, queue, protected, now, target=""):
                     missing[marker] = now
                     changes = True
                 entry["reason"] = "Ordner fehlt · zweite Prüfung nach Wartezeit"
-                if now - missing[marker] >= cfg["missing_age"]:
+                if (now - missing[marker] >= cfg["missing_age"]
+                        and not blocks.local_policy(db, ctx, current, defect=kind == "defect")
+                        and mode != "block"):
                     entry.update(
                         reason="Downloadordner wiederholt nicht vorhanden",
                         action="queue",
@@ -270,8 +278,6 @@ def propose(db, ctx, api, cfg, queue, protected, now, target=""):
             if marker in missing:
                 missing.pop(marker)
                 changes = True
-            if job.get("pause23", {}).get("paused"):
-                kind = "held"
             if not kind:
                 continue
             data = fs.manifest(base, rel, cfg=db.config, ctx=ctx)
@@ -281,7 +287,8 @@ def propose(db, ctx, api, cfg, queue, protected, now, target=""):
             entry.update(info, kind=kind)
             if kind == "low":
                 entry.update(mismatch=mismatch)
-            mode = cfg["block_policy"] if kind not in ("held", "filtered") else cfg[kind + "_policy"]
+            if mode in ("remove", "both") and blocks.local_policy(db, ctx, current, defect=kind == "defect"):
+                continue
             if mode != "hold":
                 client_delete = bool(
                     mode in ("remove", "both")
@@ -290,9 +297,13 @@ def propose(db, ctx, api, cfg, queue, protected, now, target=""):
                 )
                 if client_delete and not removable_source(db, cfg, row):
                     continue
-                entry.update(
-                    action="queue", history=evidence(api, row, cfg), mode=mode, client_delete=client_delete
-                )
+                if mode == "block":
+                    proof = evidence(api, row, cfg, local=True)
+                    entry.update(local_proof=digest(proof), local_scope=proof["kind"])
+                    history_id = proof["history"]
+                else:
+                    history_id = evidence(api, row, cfg)
+                entry.update(action="queue", history=history_id, mode=mode, client_delete=client_delete)
             entry["reason"] = {
                 "failed": "Zuordnung fehlgeschlagen",
                 "low": "Trefferschwelle unterschritten",
@@ -326,9 +337,15 @@ def execute(db, ctx, api, cfg, entry, now):
     if digest(job) != entry["snapshot"] or job.get("work") and not job.get("defect"):
         raise Review("Zuordnung geändert oder Arbeitskopie in Verwendung.")
     row = job["row"]
+    blocks.check(db, row, api=api)
+    if entry["mode"] == "block" and (entry["client_delete"] or entry["kind"] == "absent"):
+        raise Review("Lokale Sperre ohne Listen- oder Clientänderung erforderlich.")
     if entry["client_delete"] and (entry["kind"] == "absent" or not removable_source(db, cfg, row)):
         raise Review("Clientprofil geändert oder nicht eindeutig bestätigt.")
-    if guard(db.config, row["outputPath"]) or evidence(api, row, cfg) != entry["history"]:
+    local = entry["mode"] == "block"
+    proof = evidence(api, row, cfg, local=local)
+    if (guard(db.config, row["outputPath"]) or (proof["history"] if local else proof) != entry["history"]
+            or local and digest(proof) != entry.get("local_proof")):
         raise Review("Herkunft geändert.")
     if entry["kind"] == "absent":
         items = [r for r in api.queue() if r.get("downloadId") == row["downloadId"]]
@@ -348,7 +365,11 @@ def execute(db, ctx, api, cfg, entry, now):
             != entry["revision"]
         ):
             raise Review("Ordnerinhalt geändert.")
-    block = entry["mode"] in ("block", "both")
+    if local:
+        check_window(ctx)
+        blocks.add(db, job, proof, now, entry["reason"])
+        return
+    block = entry["mode"] == "both"
     if block and matched(list(api.pages("blocklist")), row):
         raise Review("Veröffentlichung bereits blockiert")
     if entry["client_delete"]:

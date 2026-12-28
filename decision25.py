@@ -238,6 +238,8 @@ def lidarr(db, ctx, ref, job=None, expected=None, confirmed=False, *, direct=Non
         or db.pending()
     ):
         raise Review("Geprüfter Testimport und aktuelle Vorschau erforderlich.")
+    import music_blocks32
+    music_blocks32.check(db, job["row"], ctx=ctx)
     plan = job["plan"]
     if not plan.get("actions"):
         raise Review("Keine eindeutigen Titel.")

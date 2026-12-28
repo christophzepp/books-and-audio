@@ -1765,17 +1765,8 @@ window.BAcare23 = async function(root, call) {
           result(jobs,await api('orphans',{proof:data.proof,confirm:true}));
         });
       });
-      if(c.console){
-        const term=panel(out,'Beets-Konsole'),cmd=field(term,'Befehl','help'),dest=div(term);let cwd=c.start;
-        button(term,'Befehl ausführen',async()=>{
-          const line=cmd.value;
-          const r=await api('terminal',{line,cwd});cwd=r.cwd||cwd;
-          info(dest,cwd+' > '+line);result(dest,r);
-          if(r.proof)button(dest,'Angezeigten Import ausführen',async()=>{
-            if(confirm('Diese Auswahl in Beets übernehmen?'))result(dest,await api('terminal',{line,confirm:true,proof:r.proof}));
-          });
-        });
-      }
+      const widgets32={panel,info,field,el,button,div,choose};
+      if(c.console)window.BAbeets32Console?.(out,api,c.start,widgets32);
       const review=panel(out,'Eingänge und Zuordnung'),nodes=div(review),choices=new Map(),files=new Map();
       const folders=new Map([['',nodes]]),markedFolders=new Map();
       const capture=(where,entry)=>{
@@ -1792,29 +1783,37 @@ window.BAcare23 = async function(root, call) {
         info(node,folder.rows.length+' Dateien · '+folder.tagged+' mit Tags · '+folder.managed+' in Beets');
         if(folder.rows.length)markedFolders.set(name,field(node,'Gesamten Eingang für Papierkorb markieren (ohne Unterordner)',false,'checkbox'));
         for(const row of folder.rows)capture(node,row);
-        button(node,'Ordner auswählen',()=>folder.rows.forEach(r=>{const x=choices.get(r.id);if(!x.disabled)x.checked=true;}));
+        button(node,'Ordner auswählen',()=>{
+          folder.rows.forEach(r=>{const x=choices.get(r.id);if(!x.disabled)x.checked=true;});
+          inline32?.schedule();
+        });
         button(node,'Pfade kopieren',()=>navigator.clipboard.writeText(folder.rows.map(r=>name+'/'+r.file).join('\n')));
       }
       const ids=()=>Array.from(choices).filter(([id,x])=>x.checked&&!x.disabled).map(([id])=>id);
+      if(window.BAbeets31)window.BAbeets31(review,(op,p)=>api('work31_'+op,p),ids);
       button(review,'Alle überwachten Eingänge neu prüfen',async()=>draw(await api('rescan',{ids:[]})));
       button(review,'Ausgewählte Alben neu zuordnen',async()=>{
         if(!ids().length)throw Error('Titel eines überwachten Eingangs auswählen.');
         draw(await api('rescan',{ids:ids()}));
       });
-      button(review,'Auswahl leeren',()=>choices.forEach(x=>x.checked=false));
+      button(review,'Auswahl leeren',()=>{choices.forEach(x=>x.checked=false);inline32?.schedule();});
       const duplicate=choose(review,'Bei doppelten Alben',{skip:'Überspringen',keep:'Beide behalten',merge:'Fehlende Titel vereinen',replace:'Vorherigen Katalogeintrag nach Sicherung ersetzen'});
       const target=field(review,'Zielunterordner für diese Auswahl (leer für Eingangsregeln)','');
       const plugins=panel(review,'Bearbeitung auf unabhängigen Kopien');
-      const getActions=settings25(plugins,d.actions,{articles:'Artikel ans Ende des Interpreten verschieben',albumtype:'Albumtyp ergänzen',scrub:'Vorhandene Tags entfernen und nur ausgewählte Felder übernehmen',
+      const standardActions=settings25(plugins,d.actions,{articles:'Artikel ans Ende des Interpreten verschieben',albumtype:'Albumtyp ergänzen',scrub:'Vorhandene Tags entfernen und nur ausgewählte Felder übernehmen',
         zero:'Leeren (Feldnamen)',derive:'Felder aus Dateinamen ableiten',expression:'Titelvorlage, z. B. artist.upper() + " - " + title',
         key:'Musikalische Tonart aus Abschnitten der Aufnahme schätzen',embed:'Liedtexte einbetten',lrc:'Synchronisierte LRC-Datei ergänzen',replace:'Vorhandene LRC-Datei ersetzen',
         cover:'Coverquelle (Release-ID, Spotify, Bandcamp, Discogs oder Plugin:Kennung)',cover_size:'Covergröße in Pixeln (128, 256, 500, 800, 1024, 1500)',convert:'FLAC und freigegebene Zusatzformate in MP3 umwandeln',mp3_quality:'MP3-Qualität 0–9 (0 ist die höchste Qualität)',flac_level:'FLAC-Komprimierung 0–12 (−1 lässt FLAC unverändert). Zusatzformate werden ohne MP3-Auswahl als FLAC übernommen.',rename:'Datei nach Nummer und Titel benennen',gain:'ReplayGain ermitteln'});
       info(plugins,'Felder · '+d.fields.join(', '));
       const text=el(plugins,'textarea');text.rows=8;text.placeholder='Tagänderungen als JSON je Dateikennung';
       const changes=()=>text.value.trim()?JSON.parse(text.value):{};
-      const fill=values=>text.value=JSON.stringify(values,null,2);
+      const inline32=window.BAbeets32Inline?.(plugins,api,ids,standardActions,changes,widgets32);
+      const getActions=inline32?.actions||standardActions;
+      nodes.onchange=()=>inline32?.schedule();
+      text.oninput=()=>inline32?.schedule();
+      const fill=values=>{text.value=JSON.stringify(values,null,2);inline32?.schedule();};
       button(plugins,'Auswahl in Editor öffnen',async()=>{
-        const v=await api('preview',{ids:ids(),actions:getActions()});fill(Object.fromEntries(v.rows.map(r=>[r.id,r.tags])));
+        const v=await api('preview',{ids:ids()});fill(Object.fromEntries(v.rows.map(r=>[r.id,r.tags])));
       });
       button(plugins,'Für externen Editor herunterladen',()=>{
         const link=el(plugins,'a','Tags.json');link.href=URL.createObjectURL(new Blob([text.value],{type:'application/json'}));link.download='Tags.json';link.click();setTimeout(()=>{URL.revokeObjectURL(link.href);link.remove();},3000);

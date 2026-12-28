@@ -1,0 +1,392 @@
+"""Opt-in host snapshots and ntfy transitions for Kopia and SABnzbd (standard library only).
+
+Adapted from notify-apps.py:74–158. Host configuration and commands never come
+from the web interface. Do not send paths, usernames, raw errors or access keys over IPC.
+"""
+from datetime import datetime, timezone
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import time
+from urllib.parse import urlencode, urlsplit
+
+FAILURE = "Anwendungsprüfung nicht verfügbar. Freigabe und Metadaten auf dem Host prüfen."
+_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z")
+_ID = re.compile("[a-f0-9]{32}\\Z")
+
+
+def _ok(condition):
+    if not condition:
+        raise ValueError(FAILURE)
+
+
+def _key(*values):
+    return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()[:32]
+
+
+def _timestamp(value):
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    _ok(dt.tzinfo is not None)
+    return int(dt.timestamp())
+
+
+def _file(name, limit, *, secret=False):
+    """Descriptors relative to pinned directories, never a link or named pipe."""
+    path = Path(name)
+    _ok(type(name) is str and path.anchor == "/" and ".." not in path.parts and path.name)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open("/", flags | os.O_DIRECTORY)
+    try:
+        for directory in path.parts[1:-1]:
+            child = os.open(directory, flags | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        file = os.open(path.name, flags, dir_fd=fd)
+    finally:
+        os.close(fd)
+    with os.fdopen(file, "rb") as source:
+        st = os.fstat(source.fileno())
+        _ok(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= limit
+            and st.st_uid in (0, os.geteuid()) and not st.st_mode & (0o077 if secret else 0o022))
+        data = source.read(limit + 1)
+        _ok(len(data) == st.st_size and os.fstat(source.fileno()).st_ctime_ns == st.st_ctime_ns)
+        return data
+
+
+def _optional_json(cfg, field, expected=dict):
+    if not cfg.get(field):
+        return expected()
+    try:
+        result = json.loads(_file(cfg[field], 1024**2))
+    except FileNotFoundError:
+        return expected()
+    _ok(type(result) is expected)
+    return result
+
+
+def _parent_start(cfg, run, now):
+    state = _optional_json(cfg, "running_file")
+    if not state or not cfg.get("summary_sources"):
+        return None
+    start = _timestamp(state["started"])
+    if not 0 <= now - start < 6 * 3600:
+        return None
+    pid, invocation = state.get("owner_pid"), state.get("invocation_id")
+    unit = cfg.get("unit", "stacks-backup.service")
+    _ok(type(pid) is int and pid > 0 and _ID.fullmatch(invocation)
+        and _NAME.fullmatch(unit) and unit.endswith(".service"))
+    try:
+        fields = dict(line.split("=", 1) for line in run(["systemctl", "show", unit,
+                      "--property=ActiveState,MainPID,InvocationID"], 5).splitlines() if "=" in line)
+    except (OSError, ValueError):
+        return None
+    if (fields.get("ActiveState") in ("active", "activating") and fields.get("MainPID") == str(pid)
+            and fields.get("InvocationID") == invocation):
+        return start
+    return None
+
+
+def _count(value):
+    _ok(type(value) is int and 0 <= value <= 2**53)
+    return value
+
+
+def _snapshots(cfg, now, run):
+    name = cfg.get("container", "kopia")
+    sources = cfg.get("sources", {})
+    retired = cfg.get("retired", []) + _optional_json(cfg, "retired_file", list)
+    summary = cfg.get("summary_sources", [])
+    _ok(_NAME.fullmatch(name) and type(sources) is dict and len(sources) <= 100
+        and len(set(sources.values())) == len(sources) and all(_NAME.fullmatch(v) for v in sources.values())
+        and type(retired) is list and type(summary) is list)
+    expected = {label for path, label in sources.items() if path not in retired and label not in retired}
+    removed = {sources[path] for path in retired if path in sources}
+    removed.update(value for value in retired if _NAME.fullmatch(value))
+    receipts = _optional_json(cfg, "receipt_file")
+    start = _parent_start(cfg, run, now)
+    raw = json.loads(run(["docker", "exec", name, "kopia", "snapshot", "list",
+                          "--all", "--json", "--incomplete",
+                          "--show-identical", "--manifest-id", "--no-retention"], 45))
+    _ok(type(raw) is list)
+    rows, aliases, latest = {}, {}, dict.fromkeys(expected, 0)
+    for row in raw:
+        src = row["source"]
+        path = src["path"]
+        _ok(type(path) is str and 0 < len(path) <= 4096)
+        identity = f'{src.get("userName", "")}@{src.get("host", "")}:{path}'
+        label = sources.get(identity) or sources.get(path)
+        if not label and sources:
+            continue
+        label = label or "Quelle-" + _key(identity)[:12]
+        if path in retired or identity in retired or label in retired:
+            removed.add(label)
+            latest.pop(label, None)
+            continue
+        # The same path on two hosts must not satisfy a shared age check.
+        _ok(aliases.setdefault(label, identity) == identity)
+        ref = row["id"]
+        _ok(type(ref) is str and 0 < len(ref) <= 256)
+        end = _timestamp(row["endTime"])
+        _ok(0 < end <= now + 60)
+        stats = row.get("stats") or {}
+        entry = row.get("rootEntry") or row.get("entry") or {}
+        errors = _count(stats.get("errorCount", 0))
+        ignored = _count(stats.get("ignoredErrorCount", 0))
+        failed = _count((entry.get("summ") or {}).get("numFailed", 0))
+        reason = row.get("incompleteReason")
+        if reason == "checkpoint" and not (errors or ignored or failed):
+            continue
+        bad = bool(reason or errors or ignored or failed)
+        latest[label] = max(latest.get(label, 0), 0 if bad else end)
+        state = ""
+        if not bad:
+            receipt = receipts.get(ref, {}).get("enqueued_at", 0)
+            if receipt and 0 <= now - receipt < 7 * 86400:
+                state = "reported"
+            elif start and (path in summary or identity in summary) and start <= _timestamp(row["startTime"]) <= now:
+                state = "pending"
+        ident = _key(identity, ref)
+        item = dict(id=ident, source=label, end=end, incomplete=bool(reason), errors=errors,
+                    ignored=ignored, failed=failed, summary=state)
+        _ok(rows.setdefault(ident, item) == item)
+    _ok(len(latest) <= 100 and not set(latest).intersection(removed))
+    ordered = sorted(rows.values(), key=lambda r: (r["end"], r["id"]), reverse=True)
+    return dict(stamp=now, latest=latest, rows=ordered[:500], limited=len(ordered) > 500,
+                retired=sorted(removed), configured=bool(sources))
+
+
+def _endpoint(cfg, run):
+    if "url" in cfg:
+        url = urlsplit(cfg["url"])
+        _ok(url.scheme in ("http", "https") and url.hostname in ("127.0.0.1", "::1", "localhost")
+            and url.username is None and not url.query and not url.fragment and url.port != 0
+            and re.fullmatch(r"/(?:[a-zA-Z0-9_-]+/)*api/?", url.path))
+        host = "127.0.0.1" if url.hostname == "localhost" else url.hostname
+        return url.scheme, host, url.port, url.path
+    container = cfg.get("container", "sabnzbd")
+    port = cfg.get("port", 8080)
+    _ok(_NAME.fullmatch(container) and type(port) is int and 0 < port <= 65535)
+    # Only the running endpoint's address is needed. No Docker environment or
+    # SAB configuration is ever read. Multiple networks require explicit selection.
+    fmt = ("{{if .State.Running}}{{range $net,$node := .NetworkSettings.Networks}}"
+           "{{$net}} {{$node.IPAddress}}{{println}}{{end}}{{end}}")
+    report = run(["docker", "inspect", "--type", "container", "--format", fmt, container], 6)
+    addresses = []
+    for line in report.splitlines():
+        bits = line.split()
+        if len(bits) == 2 and cfg.get("network", bits[0]) == bits[0]:
+            addresses.append(ipaddress.IPv4Address(bits[1]))
+    _ok(len(addresses) == 1 and any(addresses[0] in ipaddress.ip_network(block)
+         for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+    return "http", str(addresses[0]), port, "/api"
+
+
+def _history(cfg, now, run):
+    scheme, host, port, path = _endpoint(cfg, run)
+    secret = _file(cfg["api_key_file"], 256, secret=True).decode("ascii").strip()
+    _ok(re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", secret))
+    connection = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+    conn = connection(host, port, timeout=8)
+    try:
+        body = urlencode(dict(mode="history", output="json", start=0, limit=200, apikey=secret))
+        conn.request("POST", path, body=body, headers={"Content-Type": "application/x-www-form-urlencoded",
+                                                     "Accept": "application/json", "Connection": "close"})
+        with conn.getresponse() as reply:
+            _ok(reply.status == 200)
+            raw = bytearray()
+            deadline = time.monotonic() + 15
+            while True:
+                block = reply.read1(65536)
+                if not block:
+                    break
+                raw.extend(block)
+                _ok(len(raw) <= 4 * 1024**2 and time.monotonic() <= deadline)
+            payload = json.loads(raw)
+    finally:
+        conn.close()
+    _ok(type(payload) is dict and not payload.get("error"))
+    slots = payload["history"]["slots"]
+    _ok(type(slots) is list and len(slots) <= 200)
+    rows = {}
+    for item in slots:
+        ident = item["nzo_id"]
+        _ok(type(ident) is str and 0 < len(ident) <= 256 and type(item["status"]) is str and item["status"])
+        code = _key("sabnzbd", ident)
+        status = item["status"] if item["status"] in ("Completed", "Failed") else "running"
+        category = item.get("category") or item.get("cat") or "default"
+        if not _NAME.fullmatch(category) or secret.lower() in category.lower():
+            category = "Kategorie-" + _key(category)[:10]
+        title = item.get("name", "")
+        if not (cfg.get("include_names") is True and type(title) is str
+                and re.fullmatch(r"[\w .()+-]{1,120}", title) and secret.lower() not in title.lower()):
+            title = ""
+        end = _count(int(item.get("completed") or 0))
+        _ok(end <= now + 60)
+        job = dict(id=code, status=status, category=category, name=title, end=end)
+        _ok(rows.setdefault(code, job) == job)
+    return dict(stamp=now, rows=list(rows.values()), limited=len(slots) == 200)
+
+
+def host_snapshot(key, cfg, since, now, run=None):
+    """Called only by the explicitly enabled host observer, never with app-supplied configuration."""
+    try:
+        _ok(type(cfg) is dict and type(since) is int and type(now) is int and 0 <= since <= now)
+        if run is None:
+            from ntfy_host35 import bounded
+            run = bounded
+        if key == "kopia":
+            return _snapshots(cfg, now, run)
+        _ok(key == "sabnzbd")
+        return _history(cfg, now, run)
+    except Exception:
+        raise ValueError(FAILURE) from None
+
+
+
+def _event(key, identity, title, message, kind):
+    return dict(id=hashlib.sha256(json.dumps([key, identity, kind]).encode()).hexdigest(),
+                title=title, message=message, kind=kind, priority=4 if kind == "problem" else 3)
+
+
+def _utc(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
+
+
+def _watch(name, options):
+    return (not options.get("include") or name in options["include"]) and name not in options.get("exclude", [])
+
+
+def _report_backups(options, previous, data):
+    now, latest = data["stamp"], data["latest"]
+    minimum = options.get("minimum", 48)
+    _ok(type(minimum) is int and 1 <= minimum <= 720 and len(latest) <= 100 and len(data["rows"]) <= 500)
+    retired = set(data["retired"])
+    labels = set(latest)
+    if not data["configured"]:
+        labels.update(previous.get("known", []))
+    labels.difference_update(retired)
+    _ok(len(labels) <= 200 and all(_NAME.fullmatch(label) for label in labels))
+    old_seen, old_pending = set(previous.get("seen", [])), set(previous.get("pending", []))
+    old_issues = set(previous.get("issues", []))
+    issues, events, pending, seen = [], [], [], []
+    for row in data["rows"]:
+        key, label, end = row["id"], row["source"], row["end"]
+        _ok(_ID.fullmatch(key) and label in latest and 0 < _count(end) <= now + 60)
+        if key in seen:
+            continue
+        fresh = (previous and key not in old_seen and _watch(label, options)
+                 and (key in old_pending or end >= previous.get("edge", 0)))
+        if fresh and row["summary"] == "pending":
+            pending.append(key)
+            continue
+        seen.append(key)
+        if not fresh or row["summary"] == "reported":
+            continue
+        errors, ignored, failed = (_count(row[k]) for k in ("errors", "ignored", "failed"))
+        bad = bool(row["incomplete"] or errors or ignored or failed)
+        if not bad and label in old_issues and latest[label] == end and now - end <= minimum * 3600:
+            continue  # The recovery below already reports this successful backup.
+        state = "fehlerhaft" if bad else "abgeschlossen"
+        body = f"{label} · Ende {_utc(end)}"
+        if bad:
+            body += f"\n{errors} Fehler, {ignored} ignorierte Fehler, {failed} fehlgeschlagene Einträge."
+            if row["incomplete"]:
+                body += " Sicherung unvollständig."
+        events.append(_event("kopia", key, "Kopia · Sicherung " + state,
+                             body, "problem" if bad else "success"))
+    for label in sorted(labels | old_issues):
+        if not _watch(label, options):
+            continue
+        last = _count(latest.get(label, 0))
+        _ok(last <= now + 60)
+        if label not in labels:
+            if label in old_issues:
+                events.append(_event("kopia", [label,now], "Kopia · Quelle aus Überwachung entfernt",
+                                     label + " wird nicht mehr geprüft.", "recovery"))
+        elif not last or now - last > minimum * 3600:
+            issues.append(label)
+            if label not in old_issues:
+                detail = ("Letzte vollständige Sicherung am " + _utc(last) + "."
+                          if last else "Keine erfolgreiche Sicherung im aktuellen Bestand.")
+                events.append(_event("kopia", [label,now], "Kopia · Sicherungsalter prüfen",
+                                     f"{label} · Höchstalter {minimum} Stunden. {detail}", "problem"))
+        elif label in old_issues:
+            events.append(_event("kopia", [label,now], "Kopia · Sicherung wieder aktuell",
+                                 label + " · Ende " + _utc(last), "recovery"))
+    # Empty auto-discovery is itself a problem, even before a first source is known.
+    empty = not (labels or retired or data["configured"] or options.get("include"))
+    if empty != previous.get("empty", False):
+        events.append(_event("kopia", ["inventory",now], "Kopia · Sicherungsbestand",
+                             "Keine Sicherungen gefunden." if empty else "Der Sicherungsbestand ist wieder verfügbar.",
+                             "problem" if empty else "recovery"))
+    edge = min((row["end"] for row in data["rows"]), default=0) if data["limited"] else 0
+    current = dict(since=now, known=sorted(labels), issues=issues, empty=empty, pending=pending,
+                   seen=list(dict.fromkeys(seen + previous.get("seen", [])))[:1000], edge=edge)
+    count = sum(_watch(label, options) for label in labels)
+    summary = f"{count} Quellen geprüft. {len(issues) + int(empty)} Alterswarnungen."
+    if data["limited"]:
+        summary += " Ereignisse der jüngsten 500 Sicherungen."
+    return current, events, dict(available=sorted(labels), summary=summary)
+
+
+def _report_jobs(options, previous, data):
+    now, rows = data["stamp"], data["rows"]
+    _ok(len(rows) <= 200)
+    old = previous.get("jobs", {})
+    jobs, events, categories = {}, [], set()
+    for row in rows:
+        ident, status, category = row["id"], row["status"], row["category"]
+        _ok(_ID.fullmatch(ident) and _NAME.fullmatch(category) and ident not in jobs
+            and status in ("Completed","Failed","running") and _count(row["end"]) <= now + 60)
+        categories.add(category)
+        before, revision = old.get(ident, ["",0])
+        if status != before:
+            revision += 1
+        jobs[ident] = [status, revision]
+        if (not previous or not _watch(category, options) or status in ("running", before)
+                or not before and 0 < row["end"] < previous.get("edge", 0)):
+            continue
+        title = "SABnzbd · Download " + ("fertig" if status == "Completed" else "fehlgeschlagen")
+        who = row["name"] or "Auftrag " + ident[:10]
+        body = who + " · " + category
+        if row["end"]:
+            body += "\n" + _utc(row["end"])
+        kind = ("problem" if status == "Failed" else
+                "recovery" if before == "Failed" else "success")
+        events.append(_event("sabnzbd", [ident,status,revision], title, body, kind))
+    for ident, record in old.items():
+        if len(jobs) >= 600:
+            break
+        jobs.setdefault(ident, record)
+    edge = min((r["end"] for r in rows if r["end"]), default=0) if data["limited"] else 0
+    summary = f"{len(rows)} Aufträge im Verlauf. {len(events)} neue Statusmeldungen."
+    if data["limited"]:
+        summary += " Die letzten 200 Aufträge werden geprüft."
+    return dict(since=now, jobs=jobs, edge=edge), events, dict(summary=summary,available=sorted(categories))
+
+
+def poll(key, options, previous, rows):
+    """Pure state transition. The caller persists the new cursor together with its events."""
+    try:
+        _ok(key in ("kopia","sabnzbd") and type(rows["stamp"]) is int and rows["stamp"] >= previous.get("since",0))
+        transition = _report_backups if key == "kopia" else _report_jobs
+        new, events, details = transition(options, previous, rows)
+        # Keep critical failures at the front. A burst must not overflow the outbox.
+        if len(events) > 20:
+            events.sort(key=lambda event: -event["priority"])
+            overflow = events[19:]
+            failed = sum(event["kind"] == "problem" for event in overflow)
+            label = "Kopia" if key == "kopia" else "SABnzbd"
+            extra = _event(key, [e["id"] for e in overflow], label + " · Weitere Meldungen",
+                           f"{len(overflow)} weitere Statusänderungen, davon {failed} mit Fehler.",
+                           "problem" if failed else "success")
+            events = events[:19] + [extra]
+        return new, events, details
+    except Exception:
+        raise ValueError(FAILURE) from None
+

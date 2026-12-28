@@ -22,7 +22,7 @@ def validate(name):
 
 
 def destination(db, name):
-    base = db.db.execute("PRAGMA database_list").fetchone()[2]
+    base = getattr(db.db, "path", None) or db.db.execute("PRAGMA database_list").fetchone()[2]
     if not base:
         raise Review("Dauerhafte Musikdatenbank erforderlich.")
     root = Path(base).parent / "decisions25"

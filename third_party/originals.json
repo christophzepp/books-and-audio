@@ -800,8 +800,12 @@
         "sha256": "8575cb815688dccb024bad78225bce8b1392d80b8d95f95fbb6e8245d83707c1",
         "origin": "src/mcp/oauthVerifier.ts"
       },
+      "arr-mcp/src/web/jwksProbe.ts": {
+        "sha256": "1162edaef2843fa3b5e8d2b77e4fd67c89a9e7a14549a1761c236c9d98db067c",
+        "origin": "src/web/jwksProbe.ts"
+      },
       "arr-mcp/booksOAuth.mjs": {
-        "sha256": "41fe6a26ce4c640462a7a13aaf045b9f8609b670fa03e68f76a90134ca45049e"
+        "sha256": "f4f3f404652b5a7b00ca44f0f5f4091c5d28c28381c9f0dfa4e6956ad874a807"
       },
       "arr-mcp/booksQueue.ts": {
         "sha256": "3f0a7fc211dd903dbf6aedd4c01262a7189f63ab99cdff15ffba350e12c7d32d"

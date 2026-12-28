@@ -153,6 +153,10 @@ def validate(c):
 
 
 def target_folder(value):
+    if isinstance(value,str) and value.startswith("@"):
+        from beets31 import mapped
+        mapped(value)
+        return value
     inbox.folder(value)
     if any(
         not re.fullmatch(PART, s) or re.fullmatch("[a-f0-9]{32}", s) or s.endswith(".")
@@ -456,7 +460,7 @@ def query(db, ctx, c, p):
     if type(offset) is not int or not 0 <= offset <= 1000000:
         raise Review("Seite prüfen")
     result = run(
-        ctx, c, "query", terms=parts, albums=p.get("albums") is True, offset=offset,session=p.get('session')
+        ctx, c, "query", terms=parts, albums=p.get("albums") is True, offset=offset,session=p.get('session'), console=p.get("console") is True and c["console"]
     )
     for r in result["rows"]:
         if r.get("filekey"):
@@ -475,6 +479,7 @@ def entries(db, p):
     if (
         not isinstance(ids, list)
         or not 1 <= len(ids) <= min(80, db.config["max_tracks"])
+        or not all(isinstance(item, str) for item in ids)
         or len(set(ids)) != len(ids)
     ):
         raise Review("1 bis 80 unterschiedliche geprüfte Titel wählen")
@@ -559,8 +564,8 @@ def build(db, ctx, c, p):
     if not isinstance(changes, dict) or not set(changes) <= set(p["ids"]):
         raise Review("Änderungen zuordnen")
     data = []
-    for row in rows:
-        t = tags.tags(row, opts, changes.get(row["id"]))
+    import care32_inline
+    for row, t in zip(rows, care32_inline.values(rows, opts, changes), strict=True):
         data.append(
             dict(
                 id=row["id"],
@@ -574,32 +579,19 @@ def build(db, ctx, c, p):
                 ),
             )
         )
-    if len({r["file"].casefold() for r in data}) != len(data):
+    # LRC sidecars may be created later by lyrics_tick even when disabled now.
+    # A .flac and an .mp3 with identical stems must never share one LRC path.
+    if len({norm(Path(r["file"]).stem) for r in data}) != len(data):
         for i, row in enumerate(data):
             row["file"] = f"{i + 1:03d} - " + row["file"]
-    if (
-        len(
-            set(
-                (
-                    norm(r["tags"].get("album")),
-                    norm(r["tags"].get("albumartist") or r["tags"].get("artist")),
-                    r["tags"].get("musicbrainz_albumid"),
-                )
-                for r in data
-            )
-        )
-        != 1
-    ):
-        raise Review(
-            "Je Auftrag ein Album mit einheitlichem Albuminterpreten und Ausgabe wählen"
-        )
     target = destination(c, p, rows)
+    from beets31 import mapping_id
     return rows, dict(
         rows=data,
         duplicate=dup,
         actions=opts,
         target=target,
-        proof=digest([rows, c, data, opts, dup, target]),
+        proof=digest([rows, c, data, opts, dup, target, mapping_id(target)]),
     )
 
 
@@ -609,7 +601,15 @@ def keyfile(path):
 
 def managed_file(ctx, rec):
     cfg = rec["profile"]
-    base = paths(ctx, cfg)[1]
+    if cfg.get("external"):
+        from beets31 import mapped, mapping_id
+        if mapping_id(cfg["external"])!=cfg.get("mapping"):
+            raise Review("Geänderte Zielbindung prüfen")
+        base=mapped(cfg["external"],touch=True)
+        if [base.stat().st_dev,base.stat().st_ino]!=cfg.get("origin"):
+            raise Review("Bibliothek gewechselt")
+    else:
+        base = paths(ctx, cfg)[1]
     folder = rec["folder"]
     name = rec["name"]
     if not re.fullmatch("[0-9a-f]{32}", folder) or name != Path(name).name or not name:
@@ -638,7 +638,11 @@ def ingest(db, ctx, c, p, automatic=False):
     if db.pending() or not ctx["media_allowed"]():
         raise Review("Auf freien Wartungszeitraum warten")
     f, base, tmp = paths(ctx, c)
-    if result["target"]:
+    external=result["target"].startswith("@")
+    if external:
+        from beets31 import mapped, mapping_id
+        base=mapped(result["target"],touch=True)
+    elif result["target"]:
         base = relpath(base, result["target"])
     if sum(t["size"] for t in items) * 2 + 128 * 1024**2 > shutil.disk_usage(base).free:
         raise Review("Speicher für Arbeitskopien fehlt")
@@ -665,14 +669,21 @@ def ingest(db, ctx, c, p, automatic=False):
             if music_audio.sha256_file(file) != row["hash"]:
                 raise Review("Kopierfehler")
             proof = row["proof"]
-            if opts != tags.ACTIONS or p.get("changes") or row['ext'] not in music_audio.AUDIO:
+            # Only the confirmed output, not a redundant raw editor payload,
+            # may trigger rewrites. Existing draft proofs remain compatible.
+            edits = p.get("changes", {}).get(row["id"]) and any(
+                proof["tags"].get(k) != v for k, v in spec["tags"].items())
+            if opts != tags.ACTIONS or edits or row['ext'] not in music_audio.AUDIO:
                 file, proof = tags.apply(
                     db, ctx, file, row, opts, spec["tags"], cover, automatic
                 )
             final = base / album / spec["file"]
             cursor = secrets.token_hex(16)
             refs = {k: c[k] for k in ("profile", "directory", "tmp", "database")}
-            if result["target"]:
+            if external:
+                refs.update(external=result["target"], mapping=mapping_id(result["target"]),
+                            origin=[base.stat().st_dev,base.stat().st_ino])
+            elif result["target"]:
                 refs["directory"] += "/" + result["target"]
             records[keyfile(final)] = dict(
                 id=cursor,
@@ -701,6 +712,8 @@ def ingest(db, ctx, c, p, automatic=False):
                 src = Path(work) / rec["sourcefile"]
                 out = target / rec["name"]
                 shutil.move(src, out)
+                if external and music_audio.sha256_file(out)!=rec["hash"]:
+                    raise Review("Dateiübernahme nicht bestätigt")
                 if src.with_suffix(".lrc").exists():
                     shutil.move(src.with_suffix(".lrc"), out.with_suffix(".lrc"))
             if not ctx["media_allowed"]():
@@ -946,52 +959,14 @@ def trash(db, p, c):
 
 
 def terminal(db, ctx, c, p):
-    if not c["console"]:
-        raise Review("Beets-Konsole ist ausgeschaltet")
-    argv = shlex.split(p.get("line", ""))
-    if argv and argv[0] == "beet":
-        argv = argv[1:]
-    if not argv or argv == ["help"]:
-        return {
-            "commands": [
-                "stats",
-                "ls [-a] [artist:Name] [year:2023..]",
-                "cd Uploads",
-                "inbox",
-                "import ID ...",
-                "version",
-                "config",
-            ]
-        }
-    if argv == ["stats"] or argv == ["version"]:
-        return run(ctx, c, "stats")
-    if argv == ["config"]:
-        return config(ctx, c)
-    if argv[0] == "ls":
-        return query(
-            db,
-            ctx,
-            c,
-            dict(
-                q=shlex.join(x for x in argv[1:] if x != "-a"), albums="-a" in argv[1:]
-            ),
-        )
-    if argv[0] in ("cd", "inbox"):
-        name = inbox.folder(
-            " ".join(argv[1:]) if argv[0] == "cd" else p.get("cwd", c["start"])
-        )
-        return dict(
-            cwd=name, rows=inbox.snapshot(db)["folders"].get(name, {}).get("rows", [])
-        )
-    if argv[0] == "import":
-        args = dict(ids=argv[1:])
-        if p.get("confirm") is True:
-            return ingest(db, ctx, c, dict(args, proof=p["proof"], confirm=True))
-        return build(db, ctx, c, args)[1]
-    raise Review("Befehl nicht verfügbar. help zeigt die unterstützten Beets-Befehle.")
+    import care32_console
+    return care32_console.execute(db, ctx, c, p)
 
 
 def handle(db, ctx, op, p):
+    if op.startswith("work31_"):
+        import beets31
+        return beets31.handle(db,ctx,op[7:],p)
     c = profile(db)
     if op == "status":
         return status(db, ctx)
@@ -1023,6 +998,11 @@ def handle(db, ctx, op, p):
         config(ctx, new)
         db.put(STORE, new)
         return status(db, ctx)
+    if op in ("inline32", "save32", "preview32"):
+        import care32_inline
+        if op == "preview32":
+            return care32_inline.preview(db, p)
+        return care32_inline.fields(db, ctx, c, p if op == "save32" else None)
     if op == "terminal":
         return terminal(db, ctx, c, p)
     if op == "measure":
@@ -1479,6 +1459,8 @@ def schedule(db, ctx, c, now):
 
 def tick(db, ctx, now):
     import care26_playback
+    import beets31
+    beets31.tick(db,ctx,now)
     try:
         care26_playback.purge(db,ctx,now=now)
     except (Review,OSError):

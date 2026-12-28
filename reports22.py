@@ -1,4 +1,5 @@
 """Persistent incident routing, summary and delivery receipts (NVMe only)."""
+import pgmodules31
 import datetime as dt
 import sqlite3
 import contextlib
@@ -47,10 +48,10 @@ def test_channel(cfg,payload):
 
 
 def indicator(path, query, args=()):
-    if path.is_symlink() or not path.is_file():
+    if path.is_symlink() or not pgmodules31.present(path):
         return "?"
     try:
-        with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=.5)) as db:
+        with contextlib.closing(pgmodules31.open_db(path, read=True, timeout=.5)) as db:
             value=db.execute(query,args).fetchone()[0]
             return str(value) if value is not None else "?"
     except (OSError, sqlite3.Error):

@@ -1,5 +1,6 @@
 """Bridge to the original arr-mcp engine via a closed pipe. No additional HTTP listener."""
 
+import pgmodules31
 import contextlib
 import ipaddress
 import json
@@ -101,7 +102,7 @@ def _sources(ctx):
 
     root = Path(ctx['root'])
     choices = {}
-    if (root / 'music.sqlite').is_file():
+    if pgmodules31.present(root / 'music.sqlite'):
         with music22.database(ctx, write=False) as db:
             c = db.config
             for key,source in db.get('care24.profiles',{}).items():
@@ -115,7 +116,7 @@ def _sources(ctx):
                     title='Musikimport',
                     signature=digest([c['url'], c['secret']]),
                 )
-    if (root / 'care22.sqlite').is_file():
+    if pgmodules31.present(root / 'care22.sqlite'):
         for kind, revision in music_care.profile_scopes(ctx).items():
             if kind not in ('radarr', 'sonarr', 'lidarr', 'bazarr', 'seerr'):
                 continue
@@ -374,7 +375,7 @@ def _music_context(ctx, cfg):
     import cleanup22
     import music22
 
-    if not (Path(ctx['root']) / 'music.sqlite').is_file():
+    if not pgmodules31.present(Path(ctx['root']) / 'music.sqlite'):
         return None
     with music22.database(ctx, write=False) as db:
         db.db.execute('BEGIN')
@@ -439,7 +440,7 @@ def _call(ctx, cfg, action, data):
     extra = {}
     if action == 'apply':
         with ops.transaction() as con:
-            pending = ops.get(PENDING, {}, con)
+            pending = ops.get(ctx.get("mcp_pending31", PENDING), {}, con)
             if (
                 not pending
                 or pending['name'] != name
@@ -465,7 +466,7 @@ def _call(ctx, cfg, action, data):
             ops.put(UNRESOLVED, rows, con)
             _journal(ops, con, name, 'Bestätigt, Ergebnis offen', **labels,attempt=attempt,
                      arguments=arr_journal24.parameters(args,cfg['services']))
-            ops.put(PENDING, {}, con)
+            ops.put(ctx.get("mcp_pending31", PENDING), {}, con)
             extra['expected'] = pending['plan']
         if name=='import_download' and plan['service'].split('/')[0]=='lidarr':
             import music22, decision25
@@ -492,11 +493,20 @@ def _call(ctx, cfg, action, data):
         if checks and name=='get_stack_health':
             disk=shutil.disk_usage(ctx['root'])
             extra['localDisk']=dict(label='Books & Audio',freeSpace=disk.free,totalSpace=disk.total)
-    result = _run(
-        ctx, services=cfg['services'], primary=cfg['primary'], action=action, name=name, args=args,
-        local=arr_archive24.attachment(ctx,cfg),show_all=cfg.get('prefs',{}).get('show_all',False),
-        cards=cfg.get('prefs',{}).get('cards',False), **extra
-    )
+    with contextlib.ExitStack() as stack:
+        if action == 'apply':
+            import music_blocks32
+            profile = dict(_instances(cfg['services'])).get(plan['service'], {})
+            try:
+                stack.enter_context(music_blocks32.tool_guard(ctx, profile, plan, args, name))
+            except Exception:
+                _close_attempt(ops, attempt, 'Abgelehnt')
+                raise
+        result = _run(
+            ctx, services=cfg['services'], primary=cfg['primary'], action=action, name=name, args=args,
+            local=arr_archive24.attachment(ctx,cfg),show_all=cfg.get('prefs',{}).get('show_all',False),
+            cards=cfg.get('prefs',{}).get('cards',False), **extra
+        )
     if action == 'apply':
         if result.get('value', {}).get('applied') is not True:
             raise ValueError(MESSAGES['uncertain'])
@@ -504,6 +514,10 @@ def _call(ctx, cfg, action, data):
         return {'value': _redact(result['value'], cfg['services'])}
     if action == 'preview' and not result.get('refused'):
         plan = result['value']
+        import music_blocks32
+        profile = dict(_instances(cfg['services'])).get(plan['service'], {})
+        with music_blocks32.tool_guard(ctx, profile, plan, args, name):
+            pass
         if name == 'import_download' and plan['service'].split('/')[0] == 'lidarr':
             import music22
 
@@ -561,7 +575,7 @@ def _call(ctx, cfg, action, data):
                 )
             result.update(ticket=secrets.token_urlsafe(24), expires=int(time.time()) + 120)
             ops.put(
-                PENDING,
+                ctx.get("mcp_pending31", PENDING),
                 dict(
                     name=name,
                     args=args,
@@ -601,6 +615,9 @@ def _call(ctx, cfg, action, data):
 
 def handle(action, data, ctx):
     ops = ctx['ops']
+    if action in ('authorize31','revoke31'):
+        import mcp31
+        return mcp31.authorize(ctx,data) if action=='authorize31' else mcp31.revoke(ctx,data)
     if action in ('delegate','revoke'):
         import mcp_actions24
         return mcp_actions24.delegate(ctx,data) if action=='delegate' else mcp_actions24.revoke(ctx)
@@ -612,6 +629,9 @@ def handle(action, data, ctx):
             return arr_journal24.recent(ops,data.get('query',{}),action=='audit')
         if data.get('revision') != cfg['revision']:
             raise ValueError('Verbindung geändert. Ansicht aktualisieren.')
+        if action in ('inventory31','directory31'):
+            import inventory31
+            return inventory31.handle(ctx,data,cfg,action=='directory31')
         if action == 'inventory':
             import inventory25
             return inventory25.detect(ctx,data)

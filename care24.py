@@ -168,6 +168,8 @@ def preview_config(db, cfg, api):
 def inspect(db, api, rows, state, now):
     cfg = api.cfg
     import care25_client
+    import music_blocks32
+    locks = music_blocks32.active(db, cfg["url"]) if api.service == "lidarr" else {}
     client_rows=care25_client.guarded(db,api.ctx,cfg,rows)
     options, muted, scope = preview_config(db, cfg, api)
     revision = digest([cfg["epoch"], scope["tags"], options, muted])
@@ -269,6 +271,12 @@ def inspect(db, api, rows, state, now):
             counts["unknownPrivacy"] += 1
             continue
         # A job still owned by the native music importer has its own recovery protocol.
+        if locks:
+            try:
+                music_blocks32.check(db, row, get=api.queue, records=locks)
+            except Review:
+                counts["music"] += 1
+                continue
         if (
             api.service == "lidarr"
             and db.db.execute(
@@ -462,6 +470,10 @@ def run(db, ctx, profiles, cfg, p, mode, now):
     actions = [a for a in actions if a["claim"] not in state["removed"]]
     with care26_jobs.track(*(['Seeker'] if 'Seeker' in care26_jobs.arr_jobs(cfg) else [])):
         goals, filters = seeker.select(api, rows, state, now)
+    if api.service == "lidarr":
+        import music_blocks32
+        blocked = music_blocks32.reserved(db, cfg["url"])
+        goals = [g for g in goals if g["target"] not in blocked]
     if mode=='auto' and not goals and filters.get('Suchpause') and state.get('next_cycle',0)<=now:
         state['cycle']=state.get('cycle',0)+1
         state['next_cycle']=now+max(cfg["cooldown"],cfg.get("minimum_hours",0))*3600

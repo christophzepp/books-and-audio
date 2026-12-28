@@ -28,7 +28,8 @@ def service_processes():
         if os.getenv(flag) == "1"
     }
 
-READS = {"status", "overview", "list", "state", "history", "logs", "health"}
+READS = {"ntfy35_state", "status", "overview", "list", "state", "history", "logs", "health",
+         "discovery_provider31_state", "discovery_arr31_state", "cleanup_care_plus_beets25_work31_status"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
  id TEXT PRIMARY KEY, peer TEXT NOT NULL, action TEXT NOT NULL,
@@ -73,14 +74,18 @@ class Operations:
             raise ValueError("Ungültiges Zustandsverzeichnis")
         self.cipher = Fernet(key or Path(os.environ.get("ADMIN_KEY_FILE", "/keys/secret.key")).read_bytes())
         import postgres25
+        import pgmodules31
         marker=self.root/postgres25.MARKER
+        if pgmodules31.active(self.root/'music.sqlite') and not marker.exists():
+            raise ValueError('Zentrale PostgreSQL-Zuordnung fehlt.')
         self.pg_id=None
         if marker.is_symlink() or marker.exists() != bool(os.environ.get(postgres25.ENV)):
             raise ValueError('PostgreSQL-Zuordnung prüfen. Ein automatischer Datenbankwechsel ist gesperrt.')
         if marker.exists():
             self.pg_id=marker.read_text().strip()
             if not re.fullmatch('[a-f0-9]{64}',self.pg_id):raise ValueError('Datenbankkennung prüfen.')
-            with self.transaction(False):pass
+            with self.transaction(False) as session:
+                pgmodules31.verify_modules(self.root, session)
             return
         with self.transaction(False) as con:
             if con.execute("PRAGMA user_version").fetchone()[0] > 1:
@@ -218,7 +223,9 @@ class Operations:
         now = self.clock()
         with self.transaction() as c:
             # Keep fingerprints of mutating actions. Old webhook duplicates stay suppressed.
-            c.execute("DELETE FROM jobs WHERE action IN ('status','overview','list','state','health','history','logs') AND updated<? AND state IN ('error','done')", (now-3600,))
+            lookup = ",".join("?" for _ in READS)
+            c.execute("DELETE FROM jobs WHERE action IN (" + lookup + ") AND updated<? AND state IN ('error','done')",
+                      (*sorted(READS), now-3600))
             c.execute("UPDATE jobs SET result=NULL WHERE updated<? AND result IS NOT NULL AND state='done'", (now-86400,))
             c.execute("DELETE FROM journal WHERE created<? AND state!='unknown'", (now-90*86400,))
             c.execute("DELETE FROM notices WHERE stamp<? AND sent=1", (now-90*86400,))

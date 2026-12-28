@@ -21,7 +21,7 @@ window.BAimports25 = function(host, ui) {
     convert_extra:'Weitere Audioformate prüfen und unverändert übernehmen',log:'Protokollstufe',notify_all:'Jeden Ausgang melden',move_verified:'Belegte Usenet-Originale in den Papierkorb verschieben',
     names_ai:'Dateiname und relativen Pfad für KI freigeben',full_list:'Alle Kandidaten in Gruppen prüfen',exhausted:'Nach ausgeschöpften Versuchen KI fragen',
     journal:'Zusätzliche Entscheidungsdatenbank in decisions25 (z. B. musik.sqlite)',
-    stage:'Übergabe',queue:'Warteschlange',both:'Beides',folders:'Ordner',clients:'Downloadprogramme',hold:'Behalten',remove:'Entfernen',block:'Entfernen und sperren, Client behalten',
+    stage:'Übergabe',queue:'Warteschlange',both:'Beides',folders:'Ordner',clients:'Downloadprogramme',hold:'Behalten',remove:'Entfernen',block:'Nur in Books & Audio sperren, Warteschlange und Client behalten',
     off:'Aus',always:'Alle Fehler',missing:'Fehlende Titel',metadata:'Fehlende Metadaten',move_after:'Original nach Import verschieben',
     write:'Tags in Bibliothek übernehmen (mit Sicherung)',mark:'Erfolgreiche Ordner mit .beets_done markieren',rescan:'Bibliothek anschließend neu einlesen',
     cover:'Lokales Cover einbetten',genres:'Genre über Last.fm',featuring:'Gastkünstler in den Titel',lyrics:'Liedtext über LRCLIB',synced:'Synchronisierte Texte',genius:'Zusätzlich Genius',tekstowo:'Zusätzlich Tekstowo',as_is:'Unklare Ergebnisse unverändert übernehmen'
@@ -245,6 +245,7 @@ window.BAimports25 = function(host, ui) {
       'KI für Importaufträge':'names_ai full_list exhausted journal'
     }).forEach(([title,names])=>{
       const section=pane(schedules,title);
+      if(title==='Warteschlange')help(section,'Lokale Sperren gelten in Books & Audio für die aktuelle Lidarr-Adresse. Der Eintrag bleibt in Lidarr und im Client erhalten. Diese Aktion startet keine Ersatzsuche. Unter „Importfreigaben und Bereinigung in Arr“ kannst du einzelne Einträge entsperren.');
       names.split(' ').forEach(name=>control(section,name));
     });
     help(schedules,'Pfade relativ zur Sicht von Lidarr als vollständige Unterpfade angeben. Listen mit Kommas trennen. Zeitplan und Vorschau verwenden gespeicherte Regeln.');

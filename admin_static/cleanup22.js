@@ -31,7 +31,7 @@ window.BAcleanup22 = async function(root, call) {
           if(r.block_review)hint(detail,'Die Herkunft für eine Sperre ist noch nicht ausreichend bestätigt.');
           for(const decision of r.actions) {
             if(decision==='block'){
-              button(detail,'Nur diese Veröffentlichung in Lidarr sperren',async()=>{
+              button(detail,'In Lidarr sperren und aus der Warteschlange nehmen',async()=>{
                 if(!confirm('„'+r.title+'“ aus der Lidarr-Warteschlange nehmen und in Lidarr sperren? Die Dateien bleiben im Client. Es wird keine Ersatzsuche gestartet.'))return;
                 await call('handoff',{id:r.id,token:r.token,decision,confirm:true});
                 detail.replaceChildren();hint(detail,'Sperre bestätigt. Im Musikauftrag kannst du sie aufheben oder eine Ersatzsuche starten.');

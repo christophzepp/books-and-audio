@@ -1,6 +1,7 @@
 """Module snapshots. Adapted from powarr/backend/app/services/backup.py
 and its settings export, using sqlite backup instead of copying a live WAL."""
 
+import pgmodules31
 import datetime as dt
 import fcntl
 import hashlib
@@ -121,9 +122,9 @@ def paths(ops):
 
 
 def readonly(file):
-    if file.is_symlink() or not file.is_file():
+    if file.is_symlink() or not pgmodules31.present(file):
         raise ValueError("Datenbankpfad prüfen.")
-    return closing(sqlite3.connect(file.resolve().as_uri() + "?mode=ro", uri=True, timeout=4))
+    return closing(pgmodules31.open_db(file, read=True, timeout=4))
 
 
 def database(ops, dest):
@@ -143,6 +144,10 @@ def database(ops, dest):
 
                     src = Path(temp) / "operations.sqlite"
                     postgres25.export(ops, src)
+                elif pgmodules31.active(src):
+                    target = Path(temp) / name
+                    pgmodules31.export(src, target)
+                    src = target
                 if not src.exists():
                     continue
                 with readonly(src) as db, closing(sqlite3.connect(path)) as other:
@@ -177,7 +182,7 @@ def export(ops):
         ("series22", "SELECT key,value FROM meta WHERE key='config'"),
     ):
         path = ops.root / (name + ".sqlite")
-        if not path.exists():
+        if not pgmodules31.present(path):
             continue
         with readonly(path) as con:
             for k, v in con.execute(query):

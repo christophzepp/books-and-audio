@@ -1,5 +1,5 @@
 /* Each provider is queried only after an explicit selection. */
-window.BAmusicDiscovery=async function(root, call, toolsOnly){
+window.BAmusicDiscovery=async function(root, call, toolsOnly, openAccounts){
   'use strict';
   let data=await call('list');
   function add(parent,tag,text='',cls=''){
@@ -215,6 +215,8 @@ window.BAmusicDiscovery=async function(root, call, toolsOnly){
         }
       }
       if(data.enabled)button(line,'In Lidarr prüfen',()=>lookup(target,row),'quiet');
+      if(data.enabled&&row.ref&&['track','album'].includes(row.kind)&&['lucida','streamrip','youtube'].includes(source))
+        window.BAownmedia31?.(line,call,source,row,response.batch,{add,block,note,button});
       if(data.enabled&&row.kind==='track'&&row.ref&&['spotify','youtube','web','subsonic','slskd','lucida','triple','invidious','dabmusic'].includes(source)){
         button(line,'Original prüfen',async()=>{
           const args={batch:response.batch,ids:[row.id]};
@@ -476,8 +478,8 @@ window.BAmusicDiscovery=async function(root, call, toolsOnly){
   button(transfers,'Regeln und Aufträge laden',showTransfers);
   const delivery=add(transfers,'details','','podcast-settings');
   add(delivery,'summary','Stapel und Audioaufbereitung');
-  note(delivery,'Zuerst die Quelle und die allgemeinen Übertragungsgrenzen freigeben. Dieses Profil wird nur für „Auswahl gemeinsam übernehmen“ verwendet. Jedes Ergebnis landet zur Einzelprüfung auf der NVMe. Die Quellen müssen den Download erlauben.');
-  const pick=field(delivery,'Quelle','subsonic',Object.fromEntries(deliverySources.filter(k=>data.sources[k]).map(k=>[k,data.sources[k].title])));
+  note(delivery,'Zuerst die Quelle und die allgemeinen Übertragungsgrenzen freigeben. Das Profil gilt für Stapel und eigene Aufnahmen. Jede Kopie landet zur Einzelprüfung auf der NVMe.');
+  const pick=field(delivery,'Quelle für die Dateiübernahme','subsonic',Object.fromEntries(deliverySources.filter(k=>data.sources[k]).map(k=>[k,data.sources[k].title])));
   const deliveryBody=block(delivery);
   pick.onchange=()=>deliveryBody.replaceChildren();
   function deliveryProfile(src,state){
@@ -488,6 +490,10 @@ window.BAmusicDiscovery=async function(root, call, toolsOnly){
       if(typeof cfg[key]==='boolean'){f.type='checkbox';f.checked=cfg[key];}
     };
     set('active','Übernahmen als Stapel erlauben');
+    if(['lucida','streamrip','youtube'].includes(src)){
+      set('own_active','Eigene geprüfte Aufnahmen nach Vorschau übernehmen');
+      note(deliveryBody,'Die lokale Übernahme nutzt geprüfte MP3- und FLAC-Uploads und die aktive Beets-Bibliothek. Hierfür genügen die Freigabe der Quelle und diese Option. Die externe Stapelübernahme kann ausgeschaltet bleiben.');
+    }
     set('folder','Zwischenordner auf NVMe (leer = Quelle)');
     set('destination','Zielordner unter deliveries auf der NVMe (optional)');
     note(deliveryBody,'Der Zielordner bleibt für die Einzelprüfung erhalten. Gib bis zu fünf Ebenen ein, etwa Musik/Label A. Ohne Angabe bleibt der bisherige Pfad gültig.');
@@ -507,7 +513,7 @@ window.BAmusicDiscovery=async function(root, call, toolsOnly){
     if(['youtube','spotify','lucida','streamrip'].includes(src)){
       set('endpoint',src==='youtube'?'Freigegebener Invidious-Server':'Eigener Medienserver mit Freigabe je Original');
       const secret=inputs.media_secret=field(grid,state.media_secret?'Zugangstoken hinterlegt':'Optionaler Zugangstoken (HTTPS)');secret.type='password';
-      note(deliveryBody,src==='youtube'?'YouTube liefert Katalogdaten. Nur direkt freigegebene Audiodateien vom eingetragenen Invidious-Server werden übertragen.':'Das Übernahmeprofil benötigt den Eigentumsnachweis am eingetragenen Medienserver. Musikabonnements allein erteilen keine Downloadberechtigung.');
+      note(deliveryBody,src==='youtube'?'Für externe Stapel liefert YouTube Katalogdaten. Nur direkt freigegebene Audiodateien vom eingetragenen Invidious-Server werden übertragen.':'Für externe Stapel ist ein Eigentumsnachweis am eingetragenen Medienserver erforderlich. Musikabonnements allein erteilen keine Downloadberechtigung.');
     }
     if(['youtube','invidious'].includes(src)){
       set('proxy','Audiodatei über Invidious anfordern');
@@ -768,11 +774,13 @@ window.BAmusicDiscovery=async function(root, call, toolsOnly){
       if(data.enabled)button(album,'In Lidarr prüfen',()=>lookup(result,row));
     }
   });
-  const source=field(section,'Quelle','lastfm',Object.fromEntries(Object.entries(data.sources).map(([k,s])=>[k,s.title])));
+  const source=field(section,'Katalogquelle','lastfm',Object.fromEntries(Object.entries(data.sources).map(([k,s])=>[k,s.title])));
+  source.setAttribute('data-catalogue-source','');
   const box=block(section);
   function editor(){
     box.replaceChildren();
     const key=source.value, cfg=data.sources[key];
+    if(!cfg)return;
     const grid=block(box,'schedule-fields');
     const url=field(grid,'Dienstadresse',cfg.url);url.disabled=cfg.fixed;
     const token=field(grid,cfg.secret?'Schlüssel hinterlegt · leer lassen zum Behalten':'Schlüssel oder Token');
@@ -852,17 +860,40 @@ window.BAmusicDiscovery=async function(root, call, toolsOnly){
     if(key==='listenbrainz')note(box,'Bis zu vier Playlist-MBIDs durch Kommas trennen. Für Jams oder Exploration den Nutzernamen eingeben.');
     const extra=()=>Object.fromEntries(Object.entries(profile).map(([k,v])=>[k,v.type==='checkbox'?v.checked:(k==='quality'||v.type==='number')?Number(v.value):v.value]));
     const actions=bar(box);
+    const revision=cfg.profile_revision?{profile_revision:cfg.profile_revision}:{};
+    const update=async params=>{
+      if(source.disabled)return;
+      const controls=[...box.querySelectorAll('button:enabled,input:enabled,select:enabled')];
+      const disable=flag=>{source.disabled=flag;for(const c of controls)c.disabled=flag;};
+      disable(true);
+      try{
+        const response=params?await call('save',{source:key,...revision,...params}):await call('list');
+        if(!response?.sources?.[key])throw Error('Quelle neu laden.');
+        data=response;
+        token.value='';
+        editor();
+        note(box,params?(params.forget?'Verbindung entfernt.':'Quelle gespeichert.'):'Gespeicherter Stand geladen.');
+      }finally{disable(false);}
+    };
+    button(actions,'Gespeicherten Stand neu laden',async()=>{
+      if(window.confirm('Lokale Eingaben und Suchergebnisse für diese Quelle verwerfen und den gespeicherten Stand laden?'))
+        await update();
+    });
+    if(openAccounts&&['streamrip','web','youtube'].includes(key)){
+      button(actions,'Katalogzugänge öffnen',openAccounts);
+      note(box,'Nach dem Anmelden kannst du hier den gespeicherten Stand neu laden.');
+    }
     button(actions,'Quelle speichern',async()=>{
       const changed=cfg.configured&&(url.value!==cfg.url||(scope?.value||'')!==cfg.scope||token.value||
         Object.entries(extra()).some(([k,v])=>cfg.options?.[k]!==v));
       if(changed&&!window.confirm('Bei einem Verbindungswechsel werden gespeicherte Abfragen und offene Vorschläge dieser Quelle entfernt. Fortfahren?'))return;
-      data=await call('save',{source:key,url:url.value,key:token.value,scope:scope?.value||'',...extra()});
-      token.value='';editor();if(changed)showWatch(await call('lists_list'));
+      await update({url:url.value,key:token.value,scope:scope?.value||'',...extra()});
+      if(changed)showWatch(await call('lists_list'));
     });
     if(!cfg.configured)return;
     button(actions,'Verbindung entfernen',async()=>{
       if(!window.confirm('Verbindung, Schlüssel, gespeicherte Abfragen und offene Vorschläge für '+cfg.title+' entfernen?'))return;
-      data=await call('save',{source:key,forget:true});editor();showWatch(await call('lists_list'));
+      await update({forget:true});showWatch(await call('lists_list'));
     },'quiet danger');
     if(!data.recommendations){note(box,'Zuerst Empfehlungen in den Musikregeln aktivieren.');return;}
     const search=block(box,'schedule-fields');

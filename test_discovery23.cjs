@@ -384,3 +384,38 @@ test('Qdrant full_sync starts with consent, metadata only, and a separate confir
   assert.equal(ui.calls.at(-1).args.token,'plan');
   assert.equal(ui.calls.at(-1).args.confirm,true);
 });
+
+test('Archiv → Hörproben → Markierung für Lidarr erfordert getrennte Schritte',async()=>{
+  const ui=setup();
+  const rec=id=>({id,artist:'Artist '+id,bucket:'close',score:2,seeds:['start'],tags:[],sources:[],mbid:id==='X'?'one':''});
+  const archive=[{batch:'demo',seeds:['start'],at:1000,rows:['X','Y','Z'].map(rec)}];
+  ui.replies.studio_state={...ui.replies.studio_state,archive,sample_queues:{demo:{count:2,stamp:'one'}}};
+  ui.replies.studio_samples=args=>{
+    assert.equal(args.batch,'demo');
+    assert.equal(args.restore,true);
+    assert.equal(args.consent,undefined);
+    assert.equal(args.queue_stamp,undefined);
+    return {providers:['local'],queue_stamp:'one',samples:['X','Y'].map(id=>({id,artist:'Artist '+id,sources:[]}))};
+  };
+  await ui.mount();
+  await ui.click('Hörprofil und Zeitplan laden');
+  await ui.click('Gespeicherte Hörproben öffnen (2)');
+  assert.equal(ui.calls.at(-1).key,'studio_samples');
+  const before=ui.calls.length;
+  await ui.click('Diese Künstler im Vorschlag markieren');
+  assert.match(ui.root.textContent,/2 markiert\. 1 ohne MusicBrainz-ID/);
+  const fields=ui.find('label').filter(l=>l.textContent.startsWith('Artist ')).map(l=>l.children[0]);
+  assert.deepEqual(fields.map(f=>f.checked),[true,true,false]);
+  assert.equal(ui.calls.length,before);
+  await ui.click('Sammelaufnahme prüfen');
+  assert.match(ui.root.textContent,/Für jede Aufnahme eine MusicBrainz-ID/);
+  assert.equal(ui.calls.length,before);
+  fields[1].checked=false;
+  ui.replies.studio_preview_add={artists:[{artistName:'X',foreignArtistId:'one',rootFolderPath:'/music'}],key:'demo'};
+  ui.window.confirm=()=>false;
+  await ui.click('Sammelaufnahme prüfen');
+  assert.equal(ui.calls.length,before+1);
+  assert.equal(ui.calls.at(-1).key,'studio_preview_add');
+  assert.deepEqual([...ui.calls.at(-1).args.ids],['X']);
+  assert.ok(!ui.calls.some(c=>c.key==='studio_add'));
+});

@@ -167,6 +167,7 @@
   }
   window.BAreset=()=>{
     generation++;
+    $('page-ntfy35')?.replaceChildren();
     window.BAassist?.reset();
     window.BAmcpCount=0;
     for(const page of [...Object.keys(names),...extra])$(Object.hasOwn(names,page)?'page-'+page:'extra-'+page)?.replaceChildren();
@@ -177,7 +178,8 @@
     for(const library of ['books','audiobooks']){
       if(page!==library)$('extra-'+library)?.replaceChildren();
     }
-    const mod=Object.hasOwn(names,page);
+    if(page!=='ntfy35')$('page-ntfy35')?.replaceChildren();
+    const mod=page==='ntfy35'||Object.hasOwn(names,page);
     const el=$(mod?'page-'+page:'extra-'+page);
     const id=++generation;
     if(!el)return;
@@ -186,9 +188,9 @@
     if(!mod)el.hidden=false;
     try{
       if(mod){
-        const wait=make(host,'p','Lade '+names[page]+' …','help');
+        const wait=make(host,'p','Lade '+(page==='ntfy35'?'ntfy':names[page])+' …','help');
         const mount=make(host,'div');
-        await window['BA'+page](mount,callFor(page),focusTask);
+        await window['BA'+page](mount,callFor(page==='ntfy35'?'maintenance22':page),focusTask);
         wait.remove();
       }else{
         if(page==='books'||page==='audiobooks')window.BAbookgui30?.(host,()=>generation===id&&state.authenticated);

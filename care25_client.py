@@ -438,6 +438,8 @@ def apply_file(db, ctx, scope, action, now):
 
 def sab_rows(db, ctx, cfg, opts, session):
     import music22
+    import music_blocks32
+    locally_blocked = music_blocks32.downloads(db)
 
     result = session.fetch(
         "/api",
@@ -458,7 +460,7 @@ def sab_rows(db, ctx, cfg, opts, session):
             or not cfg["category"]
         ):
             continue
-        if care23.muted(dict(downloadId=key), prefs):
+        if digest(key.casefold()) in locally_blocked or care23.muted(dict(downloadId=key), prefs):
             continue
         label = _clean(row.get("name") or "")[:180]
         item = dict(id=key, path=row.get("storage"), name=label)

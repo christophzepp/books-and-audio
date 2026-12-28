@@ -18,6 +18,7 @@ def _settings(db):
 
 def _selectable(db, j):
     from imports24 import guard
+    import music_blocks32
 
     return (
         j.get('config') == digest(db.config)
@@ -27,6 +28,7 @@ def _selectable(db, j):
         )
         and bool(ready(db.config, j.get('row', {})))
         and not guard(db.config, j['row'].get('outputPath'))
+        and not music_blocks32.matches(music_blocks32.active(db), j['row'])
     )
 
 

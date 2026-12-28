@@ -477,10 +477,14 @@ def review(db, ctx, name, operation, p, now):
             for k, v in state.get("movement", {}).items()
             if 0 <= now - v["at"] < 8 * 86400
         }
+        import music_blocks32
+        locally_blocked = music_blocks32.downloads(db)
         for item in batch:
             if not ctx["media_allowed"]():
                 raise Review("Medienfenster geschlossen")
             ident = item["id"]
+            if digest(str(ident).casefold()) in locally_blocked:
+                continue
             need_trackers=bool(filters['trackers'] or options['completed'] and any(rule.get('trackerPatterns') for rule in seedrules))
             if isinstance(session, rpc.Client):
                 session.enrich(item,need_trackers)

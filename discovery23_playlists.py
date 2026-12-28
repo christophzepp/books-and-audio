@@ -55,7 +55,8 @@ def scope(db,config):
 
 
 def revision(db,saved):
-    return digest([db.config,db.get('discovery',{}),saved])
+    import providers31
+    return digest([db.config,providers31.scope_profiles(db.get('discovery',{})),saved])
 
 
 def view(db,saved):

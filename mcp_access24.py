@@ -1,4 +1,4 @@
-"""Read-only OAuth clients and transport constraints shared by Books & Audio."""
+"""Scoped OAuth clients and transport constraints shared by Books & Audio."""
 
 import json
 import ipaddress
@@ -35,7 +35,50 @@ def settings(payload, tools, accounts):
         or not all(k in tools and callable(tools[k][1]) for k in allowed)
     ):
         raise AIError("tool")
+    import mcp_actions24
+    actions = payload.get("actions", [])
+    if actions:
+        for field in ("write_scope","delete_scope"):
+            value = payload.get(field)
+            if not isinstance(value,str) or not re.fullmatch(r"[!-~]{1,128}",value):
+                raise AIError("field")
+            policy[field] = value
+        if len({policy["scope"], policy["write_scope"], policy["delete_scope"]}) != 3:
+            raise AIError("field")
+        policy.update(mcp_actions24.privileges(payload))
     return dict(name=name, allowed=sorted(set(allowed)), **policy)
+
+
+def probe(ctx, payload):
+    """Run the original capped JWKS check, without saving a provider."""
+    import arr23
+    url = payload["jwks_uri"]
+    validate_root(url, False)
+    issuer = payload["issuer"]
+    validate_root(issuer, False)
+    host = urlsplit(url).hostname
+    if (urlsplit(url).netloc != urlsplit(issuer).netloc or host == "localhost" or host.endswith(".localhost")):
+        raise AIError("url")
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if addr.is_loopback or addr.is_unspecified or addr.is_link_local:
+            raise AIError("url")
+    try:
+        runner = Path(ctx.get("arr_test_engine", arr23.HOME)) / "booksOAuth.mjs"
+        answer = subprocess.run(
+            [shutil.which("node") or "node", "--max-old-space-size=96", str(runner)],
+            input=json.dumps(dict(test=True, policy={"jwks_uri":url})).encode(),
+            capture_output=True, timeout=9, check=True,
+            env={"NODE_ENV": "production", "LOG_LEVEL": "silent"})
+        data=json.loads(answer.stdout)
+        if "outcome" not in data:
+            raise ValueError
+        return data
+    except (OSError,ValueError,subprocess.SubprocessError):
+        raise AIError("field") from None
 
 
 def verify(ctx, token):
@@ -65,8 +108,11 @@ def verify(ctx, token):
         raise ConnectionError
     with database(ctx) as conn:
         fresh = load(conn, "mcp", {})
+    if auth.get("insufficient") and cfg == fresh:
+        raise PermissionError
     if auth.get("ok") and cfg == fresh:
-        return dict(name=policy["name"], allowed=policy["allowed"], expires=auth["expires"], actions=[])
+        import mcp31
+        return mcp31.oauth_account(cfg, auth)
 
 
 def transport(p):
@@ -112,3 +158,22 @@ def allowed(headers, peer, cfg):
         return False
     actual = forwarded or headers.get_all("Host", [])
     return len(actual) == 1 and (not hosts or actual[0].lower() in hosts)
+
+
+def metadata(cfg, headers, peer):
+    """arr-mcp resourceMetadata.ts, restricted to operator-pinned TLS origins."""
+    net, provider = cfg.get("transport", {}), cfg.get("oauth")
+    if (not cfg.get("external") or not provider or not net.get("hosts") or
+            not allowed(headers, peer, net)):
+        return None
+    hosts = headers.get_all("X-Forwarded-Host", []) or headers.get_all("Host", [])
+    if len(hosts) != 1 or hosts[0].lower() not in net["hosts"]:
+        return None
+    scopes = [provider["scope"]]
+    if provider.get("actions"):
+        scopes.append(provider["write_scope"])
+        if provider.get("deletion"):
+            scopes.append(provider["delete_scope"])
+    return dict(resource="https://" + hosts[0].lower() + "/mcp", resource_name="Books & Audio",
+                authorization_servers=[provider["issuer"]], scopes_supported=scopes,
+                bearer_methods_supported=["header"])

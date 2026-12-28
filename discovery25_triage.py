@@ -157,6 +157,9 @@ def queue_signature(service, scope, row, records):
 
 def proposed(db, ctx, service, cfg, scope, key, mode):
     row, get, raw = choices(ctx, service, cfg, scope, key)
+    if service == "lidarr":
+        import music_blocks32
+        music_blocks32.check(db, row, get=get, url=cfg["url"])
     if mode not in MODES:
         raise Review("Ablehnungsart prüfen")
     case = db.get(STORE + service, {}).get(key, {})

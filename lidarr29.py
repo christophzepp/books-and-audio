@@ -302,6 +302,7 @@ def worker(role,revision,parent):
         api_keys=keys(profile)
         config.update({k:api_keys[k] for k in KEYS[:2]})
         config["studio_dir"]=os.environ.get("BA_LIDARR29_STUDIO_DIR",str(root/"studio"))
+        config["music_root"]=ops.root
         indexer.serve(config,bind,PORTS["indexer"],root,shadow)
     else:
         gate167.serve(config,bind,PORTS["sab"],PORTS["tidarr"],root,shadow)

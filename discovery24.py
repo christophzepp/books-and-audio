@@ -208,7 +208,8 @@ def eligible(item, info, cfg, excluded):
 
 
 def context(db):
-    return digest([db.config, db.get("discovery", {})])
+    import providers31
+    return digest([db.config, providers31.scope_profiles(db.get("discovery", {}))])
 
 
 def state(db):
@@ -216,14 +217,26 @@ def state(db):
     scope = context(db)
     valid = entry.get("scope") == scope
     cfg = DEFAULT | entry["config"] if valid else DEFAULT
+    import discovery25_samples as sampler
+
+    revision = digest([scope, entry])
+    archive = db.get("radio24", []) if valid else []
+    # A worker note can change without altering the account or recommendation rules.
+    queue_scope = digest([scope, cfg])
+    saved = sampler.queues(db, archive, revision, queue_scope, cfg["cache_hours"]) if archive else {}
     return {
         "config": cfg,
-        "revision": digest([scope, entry]),
+        "revision": revision,
+        "queue_scope": queue_scope,
+        "sample_queues": {
+            batch: {"count": len(item["ids"]), "stamp": sampler.queue_stamp(queue_scope, batch, item)}
+            for batch, item in saved.items()
+        },
         "changed": bool(entry and not valid),
         'approved_job':radio.visible(db),
         "due": db.get(ALARM) if valid else None,
         "note": entry.get("note", "") if valid else "",
-        "archive": db.get("radio24", []) if valid else [],
+        "archive": archive,
         "additions": [x for x in db.get("artist24", []) if x["scope"] == scope][:25],
     }
 
@@ -336,12 +349,14 @@ def track_record(db):
 
 
 def selection(db, cfg, entry, p):
-    batch = next((x for x in db.get("radio24", []) if x["batch"] == p.get("batch")), None)
+    archive = entry["archive"] if "archive" in entry else db.get("radio24", [])
+    batch = next((x for x in archive if x["batch"] == p.get("batch")), None)
     chosen = p.get("ids")
     if (
         not batch
         or not isinstance(chosen, list)
         or not chosen
+        or not all(isinstance(item, str) for item in chosen)
         or len(set(chosen)) != len(chosen)
         or not 0 <= time.time() - batch["at"] < cfg["cache_hours"] * 3600
     ):
@@ -593,6 +608,7 @@ def handle(db, api, ctx, action, p):
             db.put(STORE, {"scope": context(db), "config": cfg})
             db.put(ALARM, 0 if cfg["scheduled"] else None)
             db.put("radio24", [])
+            db.put("samples31.queue", {})
             db.put(radio.ALARM,None)
             db.put(radio.PLAN,{})
         return state(db)
@@ -615,13 +631,12 @@ def handle(db, api, ctx, action, p):
         return curate(db, api, ctx, cfg, p)
     if action in ("preview", "report", "sync", "backfill"):
         return history.build(db, api, ctx, cfg, action)
+    if action=='samples':
+        import discovery25_samples
+        return discovery25_samples.queue(db,ctx,active,p)
     require_window(ctx)
     if action == "discover" and p.get("consent") is True:
         return discover(db, api, ctx, cfg)
-    if action=='samples':
-        import discovery25_samples
-        rows=selection(db,cfg,active,p)
-        return discovery25_samples.previews(db,ctx,rows,p)
     if action in ("preview_add", "add", "describe"):
         rows = selection(db, cfg, active, p)
         if action == "describe":

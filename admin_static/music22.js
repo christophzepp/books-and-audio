@@ -436,6 +436,8 @@ window.BAmusic22 = async function(root, call) {
     note(suite,'Für die Übernahme gelten das gewählte Musikprofil, die Audioprüfung und das Medienfenster. Einträge in der Prüfliste verwenden dieselben Aufträge wie die Warteschlange.');
     const cards=block(suite,'music-overview23');
     const destinations=new Map();
+    const accounts='Katalogzugänge und eigene Aufnahmen';
+    const sources='Empfehlungen und weitere Quellen';
     let openReview,compare;
     const jump=(title,value,fn)=>{
       const b=button(cards,title,fn);
@@ -443,7 +445,10 @@ window.BAmusic22 = async function(root, call) {
     };
     for (const [label,mount] of [
       ['Bibliothek, Suche und Qualität',window.BAdiscovery23],
-      ['Empfehlungen und weitere Quellen',window.BAmusicDiscovery && ((body,api)=>window.BAmusicDiscovery(body,(action,p={})=>api('discovery_'+action,p)))],
+      ['Importfreigaben und Bereinigung in Arr',window.BAarr31],
+      [accounts,window.BAproviders31],
+      [sources,window.BAmusicDiscovery && ((body,api)=>window.BAmusicDiscovery(
+        body,(action,p={})=>api('discovery_'+action,p),false,destinations.get(accounts)))],
       ['Importregeln, Zuordnung und fehlende Titel',window.BAimports23],
       ['Eingänge, Metadaten und Aufbewahrung',window.BAcare23],
       ['Fehlimporte und Wiederholungen',window.BAhelpers23],
@@ -457,6 +462,9 @@ window.BAmusic22 = async function(root, call) {
         if(!section.open||(loaded&&!focus))return;
         loaded=true;
         body.replaceChildren();
+        if(label===accounts&&destinations.has(sources)){
+          button(body,'Quellen einrichten und Kataloge durchsuchen',()=>destinations.get(sources)());
+        }
         const frame=block(body);
         try{
           if(mount===window.BAhelpers23)await mount(frame,call,focus,async()=>render(await call('status',{page:d.page})),compare);
@@ -473,7 +481,16 @@ window.BAmusic22 = async function(root, call) {
         section.open=true;
         await load(id);
       };
-      const open=async()=>{section.open=true;await load();section.scrollIntoView?.({block:'start'});};
+      const open=async()=>{
+        section.open=true;
+        await load();
+        const selector=label===sources&&body.querySelector('[data-catalogue-source]');
+        if(selector){
+          selector.closest('details').open=true;
+          selector.focus({preventScroll:true});
+          selector.scrollIntoView?.({block:'center'});
+        }else section.scrollIntoView?.({block:'start'});
+      };
       if(mount!==window.BAoriginals23)destinations.set(label,open);
       if(d.workflow){
         if(mount===window.BAimports23)jump('Aktive Eingänge',d.workflow.sources,open);

@@ -1,5 +1,6 @@
 """Expose native cleanup observations to arr-mcp via the in-memory service adapter."""
 
+import pgmodules31
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +16,7 @@ def iso(value):
 
 def read(ctx, cfg):
     chosen = {k: b for k, b in cfg.get("links", {}).items() if b.get("source", "").startswith("queue/")}
-    if not chosen or not (Path(ctx["root"]) / "music.sqlite").exists():
+    if not chosen or not pgmodules31.present(Path(ctx["root"]) / "music.sqlite"):
         return []
     rows = []
     with music22.database(ctx, write=False) as db:

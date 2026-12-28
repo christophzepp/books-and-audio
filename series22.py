@@ -1,4 +1,5 @@
 """Authenticated editor and sole organizer scheduler. GUI and journals live on NVMe."""
+import pgmodules31
 from collections import Counter, defaultdict
 from contextlib import contextmanager, closing
 import fcntl
@@ -61,9 +62,9 @@ def database(ctx):
     path = Path(ctx['root']) / 'series22.sqlite'
     if path.is_symlink() or path.parent.is_symlink():
         raise ValueError('Ungültiger Zustandspfad.')
-    if not path.exists():
+    if not pgmodules31.present(path):
         path.touch(mode=0o600, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=10, isolation_level=None)) as db:
+    with closing(pgmodules31.open_db(path, timeout=10, isolation_level=None)) as db:
         db.execute('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS episodes(id TEXT PRIMARY KEY, value TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS history(at INTEGER, action TEXT, entry TEXT)')

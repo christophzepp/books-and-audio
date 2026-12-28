@@ -78,6 +78,13 @@ const expand=async text=>{
   assert.ok(calls.includes('cleanup_care_plus_logging'));
   assert.ok(button('Protokollregeln anwenden'));
   await expand('Empfehlungen und weitere Quellen');
+  const arr31=await expand('Importfreigaben und Bereinigung');
+  assert.ok(calls.includes('discovery_arr31_state'));
+  assert.ok(!arr31.querySelector('[role=alert]')?.textContent);
+  const credentials=await expand('Katalogzugänge und eigene Aufnahmen');
+  assert.ok(calls.includes('discovery_provider31_state'));
+  assert.match(credentials.textContent,/SQLite/);
+  assert.ok(button('Neu laden',credentials));
   const lc=await expand('Fehlimporte und');
   assert.equal(lc.querySelectorAll('[type=url],[type=password],a,iframe').length,0);
   lc.querySelector('[type=number]').value=7;

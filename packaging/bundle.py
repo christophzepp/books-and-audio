@@ -42,9 +42,9 @@ def select(root):
     for src in sorted(root.glob("*.py")):
         if not src.name.startswith(("test_", ".")):
             yield src
-    for part in ("admin_static", "third_party", "cardcal26_engine", "dav26_engine"):
+    for part in ("admin_static", "third_party", "cardcal26_engine", "dav26_engine", "lidarr29_engine"):
         top = root / part
-        if part.endswith("26_engine") and not top.exists() and not top.is_symlink():
+        if part.endswith("_engine") and not top.exists() and not top.is_symlink():
             continue
         if not top.is_dir() or top.is_symlink():
             raise ValueError("Programmverzeichnis prüfen")

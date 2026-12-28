@@ -13,7 +13,9 @@
     area.replaceChildren();
     by('auth-submit').hidden=!!result.exclusive;
     for(const id of ['auth-password','auth-username'])by(id).parentNode.hidden=!!result.exclusive;
+    if(!result.authenticated && result.providers?.automatic31 && window.BAmcp31)window.BAmcp31.auto(begin);
     for(const [kind,label] of Object.entries(result.providers||{})){
+      if(kind==='automatic31')continue;
       const btn=document.createElement('button');area.append(btn);btn.className='secondary full';
       btn.textContent='Anmelden über '+label;
       btn.onclick=async()=>{
@@ -59,10 +61,17 @@
       const opt=add(header,'option',h||'Keine Proxy-Anmeldung');opt.value=h;opt.selected=h===cfg.header;
     }
     const local=input(group,'Passwortlose Anmeldung aus diesen privaten Netzen (CIDR)','text',cfg.local.join(', '));
+    const direct=window.BAmcp31?.direct({group,flag,cfg,add});
     const only=flag(group,'Ausschließlich OpenID Connect',cfg.only);only.disabled=!cfg.linked;
+    const loopback=flag(group,'Ausschließlich lokaler Zugang ohne Anmeldepasswort',!!base.active32);
+    loopback.disabled=!base.isolated32;
+    if(cfg.loopback32&&!base.active32)add(group,'p','Die gespeicherte Freigabe ist inaktiv. Eine Änderung von Konto oder Passwort und ein anderer Anschluss erfordern eine neue Bestätigung. Durch Speichern ohne Haken löscht du die bisherige Freigabe.');
+    add(group,'p',base.isolated32
+      ? 'Nur auf einem privaten Einzelplatzrechner aktivieren. Alle lokalen Programme können den Zugang nutzen. Keine Weiterleitung oder Proxy-Anbindung einrichten. Andere Anmeldewege oben deaktivieren. Ein zweiter Faktor und die Passwortprüfung für Sicherheitsänderungen bleiben erhalten. Zum Zurücksetzen die Option abwählen und speichern.'
+      : 'Der lokale Zugang ist inaktiv. Er setzt eine Bindung des Programms an 127.0.0.1 und einen direkten Aufruf über diese Adresse voraus. Eine lokale Docker-Portfreigabe allein genügt nicht.');
     const confirm=flag(group,'Ich habe die Anmeldewege und erlaubten Netze geprüft');
     button(group,'Speichern und alle Sitzungen beenden',()=>save({minutes:+minutes.value,banner:banner.checked,
-      allow:allow.value,proxies:proxies.value,header:header.value,local:local.value,only:only.checked,confirm:confirm.checked}));
+      allow:allow.value,proxies:proxies.value,header:header.value,local:local.value,only:only.checked,automatic31:!!direct?.checked,loopback32:loopback.checked,confirm:confirm.checked}));
     const oidc=section('OpenID Connect und Plex');
     add(oidc,'p','Verknüpfungen erfordern HTTPS. Zur Bestätigung oben das aktuelle Passwort und ggf. einen neuen zweiten Faktor eingeben.');
     const fields={};
@@ -73,6 +82,7 @@
     button(oidc,cfg.plex?'Plex erneut verknüpfen':'Plex verknüpfen',()=>begin('link',{kind:'plex',...credentials()}));
     for(const k of ['oidc','plex'])if(k==='oidc'?cfg.linked:cfg.plex)
       button(oidc,k.toUpperCase()+' trennen und abmelden',()=>save({remove:k}));
+    window.BAmcp31?.keys({section,button,add,input,flag,credentials,base});
     window.BABackup25?.({section,button,add,input,flag,credentials});
   };
 })();

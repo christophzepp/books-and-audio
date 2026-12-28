@@ -22,6 +22,8 @@ DEFAULT = {
     "allow": [],
     "proxies": [],
     "local": [],
+    "automatic31": False,
+    "loopback32": False,
     "header": "",
     "banner": False,
     "only": False,
@@ -71,8 +73,45 @@ def describe(cfg):
     return info
 
 
+def isolated(handler):
+    """Powarr's disabled-password mode, scoped to a dedicated loopback listener.
+
+    Never derive trust from a proxy-reported IP or the Host header alone.
+    """
+    binding = getattr(handler.server, "server_address", ())
+    if not binding or binding[0] not in ("127.0.0.1", "::1") or handler.trusted25:
+        return False
+    if handler.client_address[0] != binding[0] or handler.addr25 != binding[0]:
+        return False
+    if any(key.lower().startswith("x-forwarded-") or key.lower() in (
+            "forwarded", "via", "x-real-ip", "remote-user", "x-authenticated-user",
+            "x-auth-request-user", "cf-connecting-ip", "true-client-ip") for key in handler.headers):
+        return False
+    host = urlsplit("//" + handler.host())
+    port = host.port if host.port is not None else (443 if handler.server.cookie_secure else 80)
+    return port == binding[1] and host.hostname in (binding[0], "localhost")
+
+
+def loopback_owner(record):
+    # A new local account or a password reset also revokes the prior consent.
+    return hashlib.sha256((record["salt"] + "|" + record["username"]).encode()).hexdigest() if record else ""
+
+
+def loopback_enabled(cfg, handler):
+    if not cfg.get("loopback32") or not isolated(handler):
+        return False
+    owner = loopback_owner(handler.server.auth.record)
+    return bool(owner) and cfg.get("loopback_owner") == owner
+
+
 def offers(cfg, handler):
     methods = {}
+    if cfg.get("loopback32"):
+        if loopback_enabled(cfg, handler):
+            methods["loopback32"] = "lokalen Zugang"
+            if "factor" not in handler.server.auth.record:
+                methods["automatic31"] = "Lokaler Direktzugang"
+        return methods
     if cfg.get("oidc"):
         methods["oidc"] = cfg["oidc"]["label"]
     if not cfg["only"]:
@@ -81,11 +120,20 @@ def offers(cfg, handler):
         if handler.trusted25 and cfg["header"]:
             methods["proxy"] = "Proxy-Konto"
         if within(handler.addr25, cfg["local"]):
-            methods["local"] = "Vertrauenswürdiges Netz"
+            # Powarr's disabled-password mode is restricted to a directly connected
+            # private host. Keep a configured second factor and never infer trust
+            # from a forwarded address, even when a proxy happens to be on the LAN.
+            direct = not handler.trusted25 and not any(
+                k.lower() in ("forwarded","via","x-real-ip") or k.lower().startswith("x-forwarded-")
+                for k in handler.headers)
+            if not cfg.get("automatic31") or direct:
+                methods["local"] = "Vertrauenswürdiges Netz"
+            if cfg.get("automatic31") and direct and "factor" not in handler.server.auth.record:
+                methods["automatic31"] = "Lokaler Direktzugang"
     return methods
 
 
-def configure(ops, p, client):
+def configure(ops, p, client, *, local_owner=""):
     from admin_web import WebError
 
     with ops.transaction() as con:
@@ -112,6 +160,19 @@ def configure(ops, p, client):
                     )
                     if not any(n.subnet_of(ipaddress.ip_network(r)) for r in ranges):
                         raise ValueError
+                cfg["loopback32"] = p.get("loopback32") is True
+                if cfg["loopback32"] and (not local_owner or p.get("confirm") is not True
+                        or cfg["proxies"] or cfg["local"] or p.get("header") or p.get("only")
+                        or p.get("automatic31")):
+                    raise WebError(400, "Nur am isolierten lokalen Anschluss ohne Proxy oder weitere Anmeldewege möglich.")
+                cfg.pop("loopback_owner", None)
+                if cfg["loopback32"]:
+                    cfg["loopback_owner"] = local_owner
+                cfg["automatic31"] = p.get("automatic31") is True
+                if cfg["automatic31"] and (not cfg["local"] or p.get("only") or
+                        not within(client, cfg["local"]) or cfg["proxies"] or
+                        any(ipaddress.ip_network(n).num_addresses != 1 for n in cfg["local"])):
+                    raise ValueError
                 header = p.get("header", "")
                 if header and (
                     not cfg["proxies"]
@@ -286,8 +347,8 @@ def begin(handler, p, session, link):
     auth = handler.server.auth
     ops = handler.server.operations
     kind = p.get("kind")
-    cfg = read(ops)
     with auth.lock:
+        cfg = read(ops)
         if not auth.initialized:
             raise WebError(403, "Konto zuerst lokal einrichten.")
         if link:
@@ -300,12 +361,12 @@ def begin(handler, p, session, link):
             auth.limit(handler.addr25)
             if not admin_account24.check(auth, p.get("otp")):
                 raise WebError(403, "Zweiten Faktor prüfen.")
-            if kind in ("proxy", "local"):
+            if kind in ("proxy", "local", "automatic31", "loopback32"):
                 if kind == "proxy":
                     values = handler.headers.get_all(cfg["header"], [])
                     if len(values) != 1 or values[0].strip().casefold() != auth.record["username"]:
                         raise ValueError
-                return logged(handler, handler.cookies()[CSRF_COOKIE])
+                return logged(handler, handler.cookies()[CSRF_COOKIE], local=cfg.get("loopback32"))
     if not handler.server.cookie_secure:
         raise WebError(400, "Externe Anmeldung erfordert HTTPS und sichere Cookies.")
     callback = "https://" + handler.host() + CALLBACK
@@ -363,12 +424,14 @@ def begin(handler, p, session, link):
     return handler.respond(200, dict(url=url, proof=flow["proof"]))
 
 
-def logged(handler, nonce):
+def logged(handler, nonce, *, local=False):
     from admin_web import COOKIE, CSRF_COOKIE
 
     auth = handler.server.auth
     auth.attempts.pop(handler.addr25, None)
     token, csrf = auth.new_session(nonce)
+    if local:
+        auth.session(token)["loopback32"] = handler.host().lower()
     return handler.respond(
         200,
         {"ok": True},

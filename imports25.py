@@ -311,6 +311,8 @@ def protect(db, ctx, cfg, api, now, *, reserve_held=True):
         raise Review("Aktiven Musikzugang auswählen")
     queue = api.queue()
     paths, reports, hints = clients.collect(db, ctx, cfg, queue, now)
+    import music_blocks32
+    paths.extend(music_blocks32.paths(db))
     if reserve_held:
         from imports25_held import protect_paths
 
@@ -388,7 +390,11 @@ def observe(db, ctx, api, cfg, now, which, target):
             db, ctx, cfg, [*protected, *(m["path"] for m in moves)], hints, target=target, scope=which
         )
     out = {}
+    import music_blocks32
+    withheld = music_blocks32.downloads(db)
     for item in rows:
+        if item.get("client") and digest(str(item.get("id")).casefold()) in withheld:
+            continue
         path = item.get("path")
         if path and guard(db.config, path):
             continue
@@ -396,6 +402,10 @@ def observe(db, ctx, api, cfg, now, which, target):
             continue
         if item["action"] in ("soul_clear", "tidy", "delete_nzb") and any(
             fs.overlap(path, p) for p in protected
+        ):
+            continue
+        if item["action"] == "retry_nzb" and path and any(
+            fs.overlap(path, p) for p in music_blocks32.paths(db)
         ):
             continue
         identity = digest(item)
