@@ -47,9 +47,16 @@ def certificate(root):
     authority = (base.subject_name(name("Test33")).public_key(ca.public_key())
                  .serial_number(x509.random_serial_number())
                  .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+                 .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca.public_key()), False)
+                 .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False,
+                                              key_encipherment=False, data_encipherment=False,
+                                              key_agreement=False, key_cert_sign=True, crl_sign=True,
+                                              encipher_only=False, decipher_only=False), critical=True)
                  .sign(ca, hashes.SHA256()))
     leaf = (base.subject_name(name(HOST)).public_key(private.public_key())
             .serial_number(x509.random_serial_number())
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca.public_key()), False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(private.public_key()), False)
             .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(HOST))]), False)
             .sign(ca, hashes.SHA256()))
     (root / "authority.pem").write_bytes(authority.public_bytes(fmt.Encoding.PEM))
