@@ -393,6 +393,30 @@ window.BAmaintenance22=async function(root,call){
       }
     },true);
   }
+  function execution(parent){
+    const host=data.execution38;
+    if(!host)return;
+    const article=create(parent,'section','','record');
+    create(article,'h3','Ausführung auf dem Server');
+    const diagnostic=host.mode==='check';
+    const title=!host.connected?'Keine Verbindung':diagnostic?'Prüfbetrieb':host.ready?'Ausführung bereit':'Ausführung gesperrt';
+    create(article,'span',title,host.connected&&host.ready&&!diagnostic?'badge good':'badge warning');
+    help(article,'Vorlagen am Server freigegeben · '+host.approved+' von '+host.required+' · davon geprüft '+host.verified);
+    if(diagnostic)help(article,'Diese Verbindung kann nur eine Testquittung erstellen. Sie kann keine Wartung starten.');
+    if(data.config.mode==='compare')help(article,'Im Parallelvergleich bleibt der bisherige Zeitplan zuständig.');
+    for(const reason of host.gaps||[])help(article,reason);
+    const proof=host.test;
+    if(proof?.verified){
+      create(article,'p','Testauftrag quittiert · '+date(proof.at)+' · '+(proof.mode==='host'?'Ausführungsdienst':'Prüfdienst'));
+      help(article,'Auftrag '+proof.id+' · Bisheriger Timer '+(proof.timer_active===true?'aktiv':proof.timer_active===false?'inaktiv':'unbekannt'));
+    }else help(article,'Für diese Verbindung fehlt eine bestätigte Testquittung.');
+    if(host.connected)button(actions(article),'Ausführung testen',async()=>{
+      if(!await confirmation('Testauftrag senden?','Der Server erstellt eine Quittung. Zeitplan, Timer und Medien bleiben unverändert.','Verbindung testen'))return;
+      const result=await call('probe38',{revision:data.revision,confirm:true});
+      if(!result?.ok||!result.test?.verified)throw Error('Keine gültige Testquittung erhalten.');
+      await render();
+    });
+  }
   function night(){
     const n=data.night36,c=data.config;
     const overview=card(root,'Nachtlauf im Vergleich');
@@ -411,6 +435,7 @@ window.BAmaintenance22=async function(root,call){
         create(status,'span',states[entry.state]||entry.state,entry.state==='match'?'badge good':'badge warning');
       });
     }
+    execution(overview);
     lastNight(overview,n.protected37?.last);
     for(const gap of n.gaps||[])create(overview,'p',gap,'notice');
     const protectedIds=new Set(n.protected37?.rows?.map(row=>row.id));
@@ -676,6 +701,7 @@ window.BAmaintenance22=async function(root,call){
     channels.oninput=()=>{consent.checked=false;};
   }
   function comparison(){
+    if(!data.night36&&data.execution38)execution(card(root,'Hostverbindung'));
     const box=card(root,'Parallelvergleich und Übergabe');
     help(box,'Die bisherige Zeitsteuerung bleibt für die Ausführung zuständig. Für jede aktive Aufgabe ist ein übereinstimmender Start erforderlich. Die Übergabe erfolgt erst nach bestätigtem Abschluss und abgeschaltetem Medientimer.');
     help(box,'Plan '+data.plan);

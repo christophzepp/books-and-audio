@@ -617,3 +617,59 @@ browser('232 Images über die bisherige Grenze hinweg mit Nachtstart übernehmen
   assert.ok(items.slice(2).every(w=>w.start==='00:25'));
   t.diagnostic('Beispiel mit 232 kurzen Image-Namen · '+Buffer.byteLength(JSON.stringify(calls[1].p))+' Byte');
 });
+
+browser('Bestand filtert alle Einträge über Seiten hinweg, kennzeichnet Inaktive und gibt nur Text aus',async t=>{
+  const s=state();
+  s.kinds.inventory='Docker-Image-Bestand';
+  s.config.watches.push({...s.config.watches[0],id:'fleet',kind:'inventory',minutes:360});
+  const inventory=Array.from({length:41},(_,i)=>({image:'test/app:'+i,containers:['svc-'+i],inactive:[],
+    state:'Aktuell',platform:'linux/arm64',last:1700000000,detail:''}));
+  Object.assign(inventory[39],{state:'Ohne Registry',inactive:['svc-39'],detail:'<img src=x>'});
+  s.status.fleet={inventory,more:true};
+  const {root,press,row,input}=await mount(t,s);
+  const el=row('fleet');
+  assert.equal(input('include',el),null);
+  assert.equal(el.querySelectorAll('tbody tr').length,25);
+  await press('Weitere Images anzeigen',el);
+  assert.equal(el.querySelectorAll('tbody tr').length,41);
+  const filter=el.querySelector('input[type=search]');
+  filter.value='SVC-39';filter.oninput();
+  assert.equal(el.querySelectorAll('tbody tr').length,1);
+  assert.match(el.textContent,/svc-39 \(inaktiv\)/);
+  assert.equal(root.querySelector('img'),null);
+  filter.value='';filter.oninput();
+  const status=el.querySelector('details').querySelector('select');
+  status.value='Ohne Registry';status.onchange();
+  assert.equal(el.querySelectorAll('tbody tr').length,1);
+});
+
+browser('Einmaltest im Beobachtungsmodus verlangt Anmeldung und Kontrollabruf und wechselt zum Verlauf',async t=>{
+  const s=state();s.config.auth='token';s.secret_saved.token=true;
+  const {change,button,press,calls,root}=await mount(t,s);
+  assert.ok(button('Testnachricht senden').disabled);
+  change('verify_test',true);
+  assert.equal(button('Testnachricht senden').disabled,false);
+  await press('Testnachricht senden');
+  assert.deepEqual(calls[1],{op:'ntfy35_test',p:{revision:'rev1',confirm:true,id:'infra',one_shot:true,verify_cache:true}});
+  assert.equal(root.querySelector('[data-ntfy="queue"]').hidden,false);
+});
+
+browser('Testnachweis unterscheidet Server, Speicher und manuelle Empfangsbestätigung',async t=>{
+  const s=state();
+  const receipt={id:'abcdefghij',topic:'server-health',time:1700000000,cache:'confirmed',device_until:Date.now()/1000+120,device_tries_left:5};
+  s.history=[{state:'test',title:'Test',at:1700000000,receipt,category:'infra'}];
+  const {root,input,press,calls}=await mount(t,s,()=>{
+    receipt.device_at=1700000010;return clone(s);
+  });
+  assert.match(root.textContent,/Im ntfy-Speicher bestätigt/);
+  assert.doesNotMatch(root.textContent,/Empfang per Prüfcode bestätigt/);
+  input('receipt_code').value='ABC';
+  await press('Empfang bestätigen');
+  assert.equal(calls.length,1);
+  input('receipt_code').value='abcdef123456';
+  await press('Empfang bestätigen');
+  assert.deepEqual(calls[1],{op:'ntfy35_confirm_receipt',p:{revision:'rev1',confirm:true,id:receipt.id,code:'abcdef123456'}});
+  assert.equal(input('receipt_code'),null);
+  assert.match(root.textContent,/Empfang per Prüfcode bestätigt/);
+  assert.doesNotMatch(root.textContent,/abcdef123456/);
+});

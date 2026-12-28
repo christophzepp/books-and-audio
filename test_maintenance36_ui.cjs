@@ -348,3 +348,20 @@ browser('Ältere Statusdaten bleiben ohne neue Felder bearbeitbar.',async t=>{
   assert.equal(calls[0].action,'configure');
   assert.ok(!Object.hasOwn(calls[0].payload.settings,'protection36'));
 });
+
+browser('Ausführungsprüfung bestätigt nur den Testauftrag, nie die Wartungsübernahme',async t=>{
+  const s=status();
+  s.execution38={connected:true,mode:'check',approved:0,verified:0,required:3,ready:false,
+    gaps:['Keine Übergabe <img src=x>'],test:{at:1744444444,id:'job-38',verified:true,mode:'check',timer_active:true}};
+  const {root,click,calls,agree}=await mount(t,s);
+  await click('Nachtlauf & Vorlage');
+  assert.match(root.textContent,/Prüfbetrieb/);
+  assert.ok(root.textContent.includes('Auftrag job-38 · Bisheriger Timer aktiv'));
+  assert.equal(root.querySelector('img'),null);
+  await click('Ausführung testen');
+  assert.deepEqual(calls,[]);
+  agree();
+  await click('Ausführung testen');
+  assert.deepEqual(calls,[{action:'probe38',payload:{revision:'initial',confirm:true}}]);
+  assert.match(root.textContent,/Keine gültige Testquittung/);
+});

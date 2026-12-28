@@ -241,6 +241,9 @@ class Releases35(unittest.TestCase):
         for target, host, auth, service, repo in [
             ("alpine","registry-1.docker.io","auth.docker.io","registry.docker.io","library/alpine"),
             ("docker.io/library/foo","registry-1.docker.io","auth.docker.io","registry.docker.io","library/foo"),
+            ("lscr.io/linuxserver/sonarr","ghcr.io","ghcr.io","ghcr.io","linuxserver/sonarr"),
+            ("docker.stirlingpdf.com/stirlingtools/stirling-pdf","registry-1.docker.io","auth.docker.io",
+             "registry.docker.io","stirlingtools/stirling-pdf"),
             ("ghcr.io/a/b","ghcr.io","ghcr.io","ghcr.io","a/b")]:
             challenge = {'WWW-Authenticate':'Bearer realm="https://private.invalid/token"'}
             state, events, details = self.image(Reply(status=401,**challenge),

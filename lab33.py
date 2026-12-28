@@ -209,6 +209,9 @@ def main():
                 "test_probe36",
                 "test_protection36",
                 "test_protected37",
+                "test_host38",
+                "test_images38",
+                "test_ntfy_receipts38",
             ]
         )
         result = unittest.TextTestRunner(verbosity=1).run(suite)

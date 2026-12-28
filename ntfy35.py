@@ -1,8 +1,12 @@
 """Revisioned notification settings and an independent, durable delivery worker."""
 
+import hmac
+import json
 import os
 import re
+import secrets
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
@@ -31,6 +35,7 @@ KINDS = {
     "github": "GitHub-Releases",
     "tags": "GitHub-Tags",
     "image": "Docker-Image und Tag",
+    "inventory": "Docker-Image-Bestand",
 }
 TOPICS = {
     "server-critical": "Kritische Servermeldungen",
@@ -59,6 +64,7 @@ MAX_QUEUE = 256
 def defaults():
     return dict(
         mode="off",
+        verify_cache=False,
         url="",
         auth="none",
         username="",
@@ -210,7 +216,7 @@ def watch(row, topics):
         tag = ""
     else:
         target = tag = ""
-    low = 15 if key in (*RELEASE, "nextcloud", "debian") else 5 if key == "https" else 1
+    low = 15 if key in (*RELEASE, "inventory", "nextcloud", "debian") else 5 if key == "https" else 1
     start = string(row.get("start", ""), 5)
     minutes = number(row.get("minutes"), low, 10080)
     check(
@@ -226,6 +232,7 @@ def watch(row, topics):
             row.get("minimum", 48 if key == "kopia" else 5), 1, {"disk": 95, "kopia": 720, "https": 90}[key]
         )
     include, exclude = (filter_list(row.get(k, [])) for k in ("include", "exclude"))
+    check(key != "inventory" or not (include or exclude), "Filter beim zugehörigen Docker-Bestand einstellen.")
     check(
         not set(include).intersection(exclude), "Denselben Eintrag nicht gleichzeitig ein- und ausschließen."
     )
@@ -253,6 +260,7 @@ def validate(data, old):
         k: string(data.get(k, "")) for k in ("mode", "auth", "username", "quiet_start", "quiet_end", "zone")
     }
     check(cfg["mode"] in ("off", "observe", "selective", "live") and cfg["auth"] in ("none", "token", "basic"))
+    cfg["verify_cache"] = boolean(data.get("verify_cache", old.get("verify_cache", False)))
     try:
         ZoneInfo(cfg["zone"])
     except (ValueError, ZoneInfoNotFoundError):
@@ -301,6 +309,8 @@ def validate(data, old):
         "Jedes Thema und jede Kennung nur einmal verwenden.",
     )
     cfg["watches"] = [watch(row, ids) for row in watches]
+    check(sum(w["kind"] == "inventory" for w in cfg["watches"]) <= 1,
+          "Eine Bestandsprüfung erfasst alle aktiven Docker-Prüfungen.")
     check(len({w["id"] for w in cfg["watches"]}) == len(watches), "Doppelte Prüfkennung.")
     check(len(dump(cfg)) <= 63000, "Einstellungen zu lang. Bitte weniger Filter oder Prüfungen auswählen.")
     return cfg
@@ -420,7 +430,8 @@ def _image(ops, cfg, w, old, now):
     fetched = {}
     wait = 0
     for image in matches:
-        key = image.get("id") or ",".join(image["digests"])
+        key = (image["os"], image["architecture"], image.get("variant", ""),
+               image.get("id") or ",".join(image["digests"]))
         if key not in fetched:
             result = releases35.compare_image(
                 target,
@@ -458,8 +469,14 @@ def _image(ops, cfg, w, old, now):
     )
 
 
-def probe(ops, cfg, w, old, now):
+def probe(ops, cfg, w, old, now, *, preview=False):
     key = w["kind"]
+    if key == "inventory":
+        import images38
+
+        sources = [d for d in cfg["watches"] if d["kind"] == "docker" and active(cfg, d)]
+        rt = runtime(ops)
+        return images38.poll(ops, sources, old, now, rt["cooldown"], preview, status=rt["status"])
     if key == "books":
         return _books(ops, cfg, w, old)
     if key == "https":
@@ -488,10 +505,71 @@ def probe(ops, cfg, w, old, now):
     return ntfy_host35.poll(maintenance22.host, key, w, old)
 
 
+def _read_record(response):
+    """Bound even chunked ntfy responses and distinguish an empty poll from invalid JSON."""
+    data = bytearray()
+    deadline = time.monotonic() + 5
+    for chunk in response.iter_content(chunk_size=1024):
+        if time.monotonic() > deadline or len(data) + len(chunk) > 16384:
+            raise ValueError("Ungültige ntfy-Antwort.")
+        data.extend(chunk)
+    if not data.strip():
+        return None
+    record = json.loads(data)
+    if not isinstance(record, dict):
+        raise ValueError("Ungültiger ntfy-Beleg.")
+    return record
+
+
+def _receipt(record, sent, started, cfg):
+    """Keep only the matching server acknowledgement. Never persist the response body."""
+    if not isinstance(record, dict) or record.get("event") != "message":
+        return None
+    ident, stamp = record.get("id"), record.get("time")
+    if not isinstance(ident, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", ident):
+        return None
+    if any(cfg.get(k) and (cfg[k] == ident or len(cfg[k]) >= 6 and cfg[k] in ident) for k in SECRETS):
+        return None
+    if type(stamp) is not int or not started - 60 <= stamp <= int(time.time()) + 60:
+        return None
+    if any(record.get(k) != sent[k] for k in ("topic", "title", "message")):
+        return None
+    return dict(id=ident, time=stamp, topic=sent["topic"], cache="unchecked")
+
+
+def _verify_cache(session, url, kw, receipt, started, cfg):
+    """Optional readback. Missing read permission must never replay a POST."""
+    params = dict(poll=1, id=receipt["id"], since=receipt["time"] - 1)
+    # ntfy may batch cache writes. Retry only an empty, successful GET once.
+    for attempt in range(2):
+        if attempt:
+            time.sleep(1)
+        with session.request(
+            "GET", url + "/" + receipt["topic"] + "/json", params=params, headers=kw["headers"],
+            allow_redirects=False, timeout=(3, 5), stream=True,
+        ) as result:
+            if result.status_code != 200:
+                return False
+            record = _read_record(result)
+            if record is not None:
+                return _receipt(record, kw["json"], started, cfg) == receipt
+    return False
+
+
+def _fresh_result(rt, item, result):
+    """A replay of a previously acknowledged ID cannot prove a second delivery."""
+    ident = item.get("receipt", {}).get("id")
+    if ident and any(row.get("receipt", {}).get("id") == ident for row in rt["history"]):
+        del item["receipt"]
+        return "unknown"
+    return result
+
+
 def publish(cfg, cat, item):
     """Retry explicit throttling and failed connects only. Never replay a lost receipt."""
     import base64
 
+    item.pop("receipt", None)
     try:
         url = endpoint(cfg["url"])
         options = dict(
@@ -504,17 +582,34 @@ def publish(cfg, cat, item):
             priority=item["priority"],
         )
         channel = dict(kind="ntfy", endpoint=url, options=options)
-        method, url, kw = next(notify24.http_requests(channel, item["body"]))
-        kw["json"]["title"] = item["title"]
+        # ntfy strips surrounding whitespace. Compare exactly what goes on the wire.
+        method, url, kw = next(notify24.http_requests(channel, item["body"].strip()))
+        kw["json"]["title"] = item["title"].strip()
         if kw.pop("auth", None):
             login = (cfg["username"] + ":" + cfg["password"]).encode("utf-8")
             kw["headers"]["Authorization"] = "Basic " + base64.b64encode(login).decode("ascii")
         with requests.Session() as session:
             session.trust_env = False
+            session.headers["Accept-Encoding"] = "identity"
+            started = int(time.time())
             with session.request(
                 method, url, allow_redirects=False, timeout=(3, 5), stream=True, **kw
             ) as result:
                 if 200 <= result.status_code < 300:
+                    try:
+                        receipt = _receipt(_read_record(result), kw["json"], started, cfg)
+                    except Exception:
+                        # Even a timeout at this point may mean ntfy already published.
+                        return "unknown", 0
+                    if not receipt or (item.get("challenge") and item["challenge"] in receipt["id"].lower()):
+                        return "unknown", 0
+                    if item.get("verify_cache", cfg.get("verify_cache")) is True:
+                        try:
+                            confirmed = _verify_cache(session, url, kw, receipt, started, cfg)
+                        except Exception:
+                            confirmed = False
+                        receipt["cache"] = "confirmed" if confirmed else "unconfirmed"
+                    item["receipt"] = receipt
                     return "sent", 0
                 if result.status_code == 429:
                     return "waiting", max(
@@ -566,8 +661,34 @@ def runtime(ops, con=None):
 
 
 def history(rt, now, item, state):
-    rt["history"].insert(0, dict(at=now, title=item["title"], category=item["category"], state=state))
+    entry = dict(at=now, title=item["title"], category=item["category"], state=state)
+    if item.get("watch"):
+        entry.update(watch=item["watch"], delivery_id=item["id"])
+    if state in ("sent", "test") and item.get("receipt"):
+        entry["receipt"] = item["receipt"]
+    rt["history"].insert(0, entry)
     del rt["history"][100:]
+    return entry
+
+
+def _confirm_receipt(rt, payload, now):
+    ident = payload.get("id")
+    entry = next((r for r in rt["history"] if r["state"] == "test" and
+                  r.get("receipt", {}).get("id") == ident and "_device" in r), None)
+    check(entry and entry["at"] <= now < entry["_device"]["until"],
+          "Der Prüfcode ist abgelaufen oder nicht mehr gültig.")
+    challenge = entry["_device"]
+    code = payload.get("code")
+    check(isinstance(code, str) and len(code) <= 64, "Bitte den Prüfcode angeben.")
+    if hmac.compare_digest(digest([ident, code.strip().lower()]), challenge["proof"]):
+        entry["receipt"]["device_at"] = now
+        del entry["_device"]
+        return "Empfang der Testnachricht per Prüfcode bestätigt."
+    challenge["tries"] -= 1
+    if not challenge["tries"]:
+        del entry["_device"]
+        return "Zu viele Fehlversuche. Der Prüfcode ist gesperrt."
+    return "Der Prüfcode stimmt nicht überein."
 
 
 def snapshot(ops, message=""):
@@ -575,11 +696,18 @@ def snapshot(ops, message=""):
         cfg, revision = load(ops, con)
         rt = runtime(ops, con)
     visible = dict(cfg, **{k: "" for k in SECRETS})
+    visible.setdefault("verify_cache", False)
+    now = ops.clock()
+    for entry in rt["history"]:
+        # Never include the private verifier in any GUI response or job result.
+        challenge = entry.pop("_device", None)
+        if challenge and entry["at"] <= now < challenge["until"]:
+            entry["receipt"].update(device_until=challenge["until"], device_tries_left=challenge["tries"])
     statuses = {}
     for wid, row in rt["status"].items():
         statuses[wid] = {
             k: row[k]
-            for k in ("summary", "available", "last", "next", "error", "pending", "images")
+            for k in ("summary", "available", "last", "next", "error", "pending", "images", "inventory", "more")
             if k in row
         }
     for wid, row in rt["preview"].items():
@@ -744,6 +872,8 @@ def _provider(w):
 
 
 def _probe_error(key, exc):
+    if key == "inventory":
+        return "Image-Bestand unvollständig oder widersprüchlich. Docker-Prüfungen kontrollieren."
     if isinstance(exc, releases35.ReleaseError):
         return str(exc)[:180]
     if key == "https":
@@ -761,7 +891,10 @@ def _observe(ops, cfg, revision, w, now, manual=False):
     old = ops.get(source, {})
     provider = _provider(w)
     try:
-        updated, events, details = probe(ops, cfg, w, old, now)
+        if manual and key == "inventory":
+            updated, events, details = probe(ops, cfg, w, old, now, preview=True)
+        else:
+            updated, events, details = probe(ops, cfg, w, old, now)
         if details.get("images_unavailable"):
             details.pop("images", None)
             details["partial"] = "Image-Bestand unvollständig. Der letzte gültige Stand bleibt erhalten."
@@ -800,6 +933,11 @@ def _observe(ops, cfg, revision, w, now, manual=False):
             row["images"] = [dict(name=i["name"], image=i["image"]) for i in details["images"][:1000]]
         elif "images" in previous:
             row["images"] = previous["images"]
+        if key == "inventory":
+            row["inventory"] = details.get("inventory", previous.get("inventory", []))
+            row["more"] = bool(details.get("more"))
+            for registry, until in details.get("registry_pauses", {}).items():
+                rt["cooldown"][registry] = max(rt["cooldown"].get(registry, 0), until)
         if manual:
             row["summary"] = ("Probelauf · " + row["summary"]) if not failure else ""
             rt["preview"][wid] = row
@@ -809,14 +947,18 @@ def _observe(ops, cfg, revision, w, now, manual=False):
             row["next"] = max(now + delay, next_at)
             row["pending_count"] = previous.get("pending_count", 0) + 1 if pending and not deferred else 0
             failures = previous.get("failures", 0)
-            row["failures"] = failures if pending else failures + 1 if failure else 0
+            interim = key == "inventory" and details.get("more") and not failure
+            row["failures"] = failures if pending or interim else failures + 1 if failure else 0
             if not pending and (not failure or details.get("partial")):
                 if updated != old:
                     ops.put(source, updated, con)
                 if "images" in details:
-                    ops.put("ntfy35.images." + wid, dict(at=now, rows=details["images"]), con)
+                    ops.put("ntfy35.images." + wid, dict(at=now, rows=details["images"],
+                                                         containers=details.get("containers", {}),
+                                                         local_ids=details.get("local_ids", {}),
+                                                         disabled=details.get("images_disabled", False)), con)
             # Distinguish provider failure from an individual service incident.
-            if (row["failures"] == 2 and failure) or (failures >= 2 and not pending and not failure):
+            if (row["failures"] == 2 and failure) or (failures >= 2 and not pending and not interim and not failure):
                 label = KINDS[key] + " · " + (w["target"] or wid)
                 events.append(
                     dict(
@@ -876,6 +1018,7 @@ def _deliver(ops, now):
     with ops.transaction() as con:
         rt = runtime(ops, con)
         row = _find(rt["queue"], item["id"])
+        result = _fresh_result(rt, item, result)
         if result == "waiting":
             rt["pause"] = now + delay
             if row["attempts"] >= 5:
@@ -886,7 +1029,7 @@ def _deliver(ops, now):
             if result == "waiting"
             else 0,
         )
-        history(rt, now, row, result)
+        history(rt, now, item, result)
         if result == "sent":
             rt["queue"].remove(row)
         ops.put(RUNTIME, rt, con)
@@ -917,9 +1060,12 @@ def tick(ctx):
 
     ready = [w for w in cfg["watches"] if active(cfg, w) and due(w) <= now]
     if ready:
-        w = min(ready, key=lambda v: (v["kind"] in RELEASE, due(v)))
+        w = min(ready, key=lambda v: (v["kind"] in (*RELEASE, "inventory"), due(v)))
         _observe(ops, cfg, rev, w, now)
-    return 1 if ready or any(x["state"] == "waiting" and x["next"] <= now for x in rt["queue"]) else 5
+    upcoming = [due(w) - now for w in cfg["watches"] if w["kind"] == "inventory" and active(cfg, w)]
+    if ready or any(x["state"] == "waiting" and x["next"] <= now for x in rt["queue"]):
+        return 1
+    return max(1, min([5, *upcoming]))
 
 
 def run(ctx, stop):
@@ -951,6 +1097,8 @@ def handle(action, payload, ctx):
                 message += (
                     f" {count - len(rt['queue'])} ausstehende Nachrichten für bisherige Ziele verworfen."
                 )
+        elif action == "confirm_receipt":
+            message = _confirm_receipt(rt, payload, now)
         elif action in ("retry", "dismiss"):
             item = _find(rt["queue"], payload.get("id"))
             check(item["state"] != "sending", "Der Versand läuft bereits.")
@@ -972,7 +1120,15 @@ def handle(action, payload, ctx):
             message = "Probelauf ohne Versand durchgeführt."
         elif action == "test":
             cat = _find(cfg["categories"], payload.get("id"))
-            check(cfg["mode"] in ("live", "selective") and cat["enabled"], "Zuerst Versand und Kategorie aktivieren.")
+            if cfg["mode"] == "observe":
+                check(payload.get("one_shot") is True and payload.get("verify_cache") is True,
+                      "Einmaligen Test mit Kontrollabruf ausdrücklich bestätigen.")
+                check(cfg["url"] and (cfg["auth"] == "token" and cfg["token"] or
+                                      cfg["auth"] == "basic" and cfg["username"] and cfg["password"]),
+                      "Für diesen Test zuerst den ntfy-Zugang einrichten.")
+            else:
+                check(cfg["mode"] in ("live", "selective"), "Zuerst Versand aktivieren.")
+            check(cat["enabled"], "Zuerst die Kategorie aktivieren.")
         else:
             raise ValueError("Unbekannte ntfy-Aktion.")
         if action not in ("check", "test"):
@@ -980,21 +1136,33 @@ def handle(action, payload, ctx):
     if action == "check":
         _observe(ops, cfg, rev, w, now, True)
     elif action == "test":
+        code = secrets.token_hex(6)
         test = dict(
             title="Books & Audio · Test",
-            body="Testnachricht für " + cat["name"],
+            body="Testnachricht für " + cat["name"] + " · Prüfcode " + code,
+            challenge=code,
             priority=cat["priority"] or 3,
             category=cat["id"],
+            verify_cache=boolean(payload.get("verify_cache", False)),
         )
         result, _ = publish(cfg, cat, test)
         with ops.transaction() as con:
             rt = runtime(ops, con)
-            history(rt, ops.clock(), test, "test" if result == "sent" else result)
+            result = _fresh_result(rt, test, result)
+            entry = history(rt, ops.clock(), test, "test" if result == "sent" else result)
+            if "receipt" in entry:
+                ident = entry["receipt"]["id"]
+                entry["_device"] = dict(proof=digest([ident, code]), until=entry["at"] + 600, tries=5)
             ops.put(RUNTIME, rt, con)
         message = {
-            "sent": "ntfy hat die Testnachricht angenommen.",
+            "sent": "ntfy hat die Testnachricht bestätigt. Der Geräteempfang ist damit offen.",
             "waiting": "Versand begrenzt. Bitte später testen.",
             "unknown": "Keine Bestätigung. Bitte das Thema vor erneutem Test prüfen.",
             "failed": "Test fehlgeschlagen. Server, Thema und Zugangsdaten prüfen.",
         }[result]
+        cache = test.get("receipt", {}).get("cache")
+        if cache == "confirmed":
+            message = "Testnachricht von ntfy bestätigt und zurückgelesen. Der Geräteempfang ist offen."
+        elif cache == "unconfirmed":
+            message = "ntfy hat die Testnachricht bestätigt. Der Kontrollabruf blieb ohne Nachweis."
     return snapshot(ops, message)

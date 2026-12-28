@@ -4,6 +4,26 @@ Die Hostbrücke ist optional. Sie liefert Books & Audio aktuelle Messwerte und f
 
 **Ab Beta 36** sind [Medienvorlagen und Zeitvergleich](BETA36.md) optional verfügbar. Die Vorlage prüft die tatsächliche Aufgabenkennung, die freigegebene Aktion und das Zeitbudget. Der reine Beobachter hat keine Ausführungsrechte. Den Dienst in einem bestehenden Stack zuerst im Vergleichsmodus belassen.
 
+## Ausführung ab Beta 38 prüfen
+
+Unter **Wartung → Nachtlauf im Vergleich → Ausführung auf dem Server** zeigt die App die Verbindung, die auf dem Host genehmigten Aufgaben und die Übereinstimmung der Vorlagen an. **Ausführung testen** fragt über einen fest vorgegebenen Auftrag ausschließlich den Zustand von `media-nightly.timer` ab. Der Host liest dazu mit `systemctl show` die exakte Unit-Kennung und ihren Lade- und Aktivitätszustand. Ein fehlender oder fehlerhafter Timer liefert keinen Erfolgsbeleg.
+
+Die App prüft die direkte Antwort und liest den Beleg mit derselben Auftragskennung erneut aus dem Hostjournal. Ein neuer Prüfauftrag verwendet eine neue Zufallskennung. Der Host speichert höchstens 64 Prüfbelege getrennt von den nächtlichen Aufträgen. Der Test zählt für die Übergabe nur auf der aktuellen Hostverbindung und für den unveränderten Plan, höchstens 24 Stunden. Auch ein fehlgeschlagener erneuter Test macht den vorherigen Beleg unbrauchbar. Der Test ändert weder Timer noch Medien. Die Belege für echte Starts im Parallelvergleich bleiben davon unabhängig.
+
+### Optionaler Prüfbetrieb ohne Rootzugriff
+
+Mit dem separaten Dienst `host38.py` lässt sich der Weg vom Browser über die Auftragswarteschlange zum Host und zurück schon vor der Installation der vollständigen Brücke prüfen. Der Benutzerprozess akzeptiert nur die Statusabfrage und den festgelegten Timerprüfauftrag. Er kann keinen Wartungsauftrag übernehmen. Voraussetzung ist ein vorhandener privater Socket-Ordner des Beobachters mit Modus `0700`. Container und Benutzerprozess müssen dieselbe numerische UID verwenden. Aus dem geprüften Quellverzeichnis als dieser Benutzer starten.
+
+```sh
+install -d -m 0700 "$HOME/.local/share/books-audio-exec38"
+install -m 0600 host22.py host38.py "$HOME/.local/share/books-audio-exec38/"
+/usr/bin/python3 -ISB "$HOME/.local/share/books-audio-exec38/host38.py" \
+  --socket "$HOME/.local/share/books-audio-ntfy35/socket/execute38.sock" \
+  --state "$HOME/.local/share/books-audio-exec38"
+```
+
+In Dockge für den Dienst mit dem vorhandenen Mount des Socket-Ordners unter `/host-bridge` den Eintrag `BA38_EXEC_SOCKET: /host-bridge/execute38.sock` unter `environment` ergänzen. Den grünen Testbeleg im Modus „Prüfbetrieb“ nur für die Verbindung verwenden. Während des Tests bleiben alle echten Nachtlaufaufträge beim bisherigen Timer. Für die spätere Übergabe den Prüfdienst beenden und den Pfad auf die vollständige Brücke umstellen.
+
 ## Voraussetzungen und Installation
 
 Das Beispiel verwendet Linux mit systemd, Python 3.11 oder neuer samt Zeitzonendaten, Docker CLI und lokalen NVMe-Pfaden. Die Hostdateien benötigen nur die Python-Standardbibliothek. Die Brücke läuft mit Hostrechten. Programmdateien, übergeordnete Ordner, Konfiguration, Hilfsprogramme und Zustandsbelege müssen vor Änderungen durch den Container und andere Benutzer geschützt sein.
@@ -13,7 +33,7 @@ Im geprüften Quellverzeichnis als root ausführen.
 ```sh
 install -d -m 0755 /usr/local/lib/books-audio /run/books-audio-host
 install -d -m 0700 /etc/books-audio /var/lib/books-audio-host
-install -o root -g root -m 0644 host22.py host_probe22.py host_resources22.py ntfy_host35.py ntfy_apps35.py ntfy_inputs35.py media_plan36.py media_adapter36.py night_host36.py host_watch36.py /usr/local/lib/books-audio/
+install -o root -g root -m 0644 host22.py host38.py host_probe22.py host_resources22.py ntfy_host35.py ntfy_apps35.py ntfy_inputs35.py media_plan36.py media_adapter36.py night_host36.py host_watch36.py /usr/local/lib/books-audio/
 ```
 
 Vorhandene Timer und Helfer zunächst weiterbetreiben. Die Brücke erwartet die installierten Units `media-nightly.service` und `media-nightly.timer`. Sie liest die alte Planung aus einem fortlaufend aktualisierten Nachtbericht. Wer andere Units oder Berichtsformate nutzt, braucht dafür eine passende lokale Anbindung. Die Installation richtet keinen Ersatz für fehlende Messquellen ein.
@@ -26,6 +46,7 @@ Vorhandene Timer und Helfer zunächst weiterbetreiben. Die Brücke erwartet die 
 {
   "zone": "Europe/Berlin",
   "gid": 1000,
+  "execution38": true,
   "owner": "",
   "stack_root": "/opt/stacks",
   "media_devices": ["sdb", "sdc"],
@@ -176,11 +197,26 @@ In `compose.dockge.yaml` beim gemeinsamen Anwendungsdienst den bereits vorgesehe
 
 Die App verwendet standardmäßig `/host-bridge/agent.sock`. Die Brücke lauscht nur am Unix-Socket mit Eigentümer root und Modus `0660`. Die Host-GID muss der tatsächlich zugeordneten Containergruppe entsprechen. Auch ein schreibgeschützter Mount erlaubt Anfragen an den Socket. Nur dem vorgesehenen Dienst und vertrauenswürdigen Gruppenmitgliedern Zugriff geben. Keinen Docker-Socket, zusätzlichen Netzwerkport oder privilegierten Container einrichten. Nach Hoständerungen die Brücke ausschließlich im Leerlauf neu starten und den Bericht in **Wartung** aktualisieren.
 
+### Gemeinsamer Betrieb mit dem bisherigen Beobachter
+
+Wenn unter `/host-bridge` schon der reine ntfy- und Nachtlaufbeobachter läuft, seinen Mount beibehalten. Die vollständige Brücke mit `"execution38": true` gesondert einbinden. Folgende Einträge unter den bestehenden Schlüsseln ergänzen.
+
+```yaml
+environment:
+  BA38_EXEC_SOCKET: /exec-bridge/agent.sock
+volumes:
+  - /run/books-audio-host:/exec-bridge:ro
+```
+
+Die Bestandsaufnahme und die ntfy-Überwachung bleiben auf `BA22_HOST_SOCKET` mit dem Standardpfad `/host-bridge/agent.sock`. Die neue Verbindung ist allein für Ressourcenbelege, Freigaben, Ausführung und Auftragsrückfragen zuständig. Ist der getrennte Ausführungsdienst nicht erreichbar, bleiben neue Hostaufträge gesperrt. Eine Ausführung über den Beobachter als Ersatz gibt es nicht.
+
+Für den nativen Nachtlauf die unter [Beta 36](BETA36.md) beschriebenen Pfade, Schutzdienste und Programme prüfen. `python3 -B night36.py --templates` erstellt die 28 Vorschläge für `approved`. Die Ausführung erfolgt über `media_adapter36.py` mit der ursprünglichen exklusiven Mediensperre. Die Freigaben müssen zu den tatsächlich verwendeten Vorlagen passen. Der Host selbst behält die Kontrolle über `owner`, Sperren, Programmdateien und Zugänge.
+
 ## Vergleich, Übergabe und Rückkehr
 
 1. **Vergleichen.** Alten Timer eingeschaltet lassen. In der GUI aktive Aufgaben mit passenden Phasennamen, Wochentagen und Ressourcen anlegen. Die Wartungsnacht beginnt um 12 Uhr Ortszeit. Standardmäßig liegt das Importfenster bei 22 bis 0 Uhr. Für den Vergleich den Prüftakt auf 10 bis 30 Sekunden setzen. Früh genug vor dem ersten Start beobachten. Den Schutzplan für Backup, SnapRAID und Speicherwartung beibehalten. Konflikte sperren die betroffenen Ressourcen, die Brücke führt jeweils nur einen Auftrag aus.
 2. **Nachweise prüfen.** Unter Wartung → Vergleich & Laufbericht muss es je aktiver Aufgabe einen passenden echten Start und für den Plan keine abweichende Entscheidung geben. Bei Fehlern Ursache beheben, Vergleich pausieren, „Vergleich neu beginnen“ und fortsetzen. Die alten Ergebnisse werden archiviert. Eine reine Wartezeit genügt nicht.
-3. **Übergabe vorbereiten.** Im Leerlauf nach erfolgreichem Nachtlauf die Plan-Kennung aus „Vergleich & Laufbericht“ in `owner` eintragen. Konfiguration prüfen und `systemctl restart books-audio-host.service` ausführen. Bericht, Ergebnis von `media-nightly.service`, Sperren und offene Aufträge kontrollieren. Der letzte erfolgreiche Lauf muss innerhalb der letzten 48 Stunden begonnen haben.
+3. **Übergabe vorbereiten.** Im Leerlauf nach erfolgreichem Nachtlauf die Plan-Kennung aus „Vergleich & Laufbericht“ in `owner` eintragen. Konfiguration prüfen und `systemctl restart books-audio-host.service` ausführen. Erneut **Ausführung testen** wählen. Die Bestätigung muss vom Ausführungsdienst stammen. Bericht, Ergebnis von `media-nightly.service`, Sperren und offene Aufträge kontrollieren. Der letzte erfolgreiche Lauf muss innerhalb der letzten 48 Stunden begonnen haben.
 4. **Umschalten.** Erst jetzt `systemctl disable --now media-nightly.timer` ausführen. Die Unit installiert lassen. In der GUI „Bestätigten Plan übernehmen“ wählen und „Eigene Planung“ kontrollieren. Bei Ablehnung im Vergleichsmodus verbleiben und den bisherigen Timer wieder einschalten. Vor Änderungen an aktiven Aufgaben oder Zeitgrenzen pausieren und wie in Schritt 5 in den Vergleich zurückkehren. Geänderte Vorlagen erneut auf dem Host bestätigen und den geänderten Plan vergleichen. Berichte und Meldekanäle lassen sich unabhängig davon ändern.
 5. **Zurückwechseln.** „Nach Auftrag pausieren“ wählen und tatsächliche Ausführungsenden abwarten. Bei geklärtem Zustand „Zurück zum Vergleich“ wählen, `owner` leeren und die Hostbrücke im Leerlauf neu starten. Vor `systemctl enable --now media-nightly.timer` bereits erledigte Phasen und mögliche Nachholstarts kontrollieren. Den Vergleich bei Bedarf fortsetzen. „Vorherige Konfiguration laden“ stellt nur die vorherigen GUI-Einstellungen pausiert wieder her.
 

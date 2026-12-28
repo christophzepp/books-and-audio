@@ -310,6 +310,10 @@ class Controller(unittest.TestCase):
         with patch("requests.Session.request") as request:
             resp = request.return_value.__enter__.return_value
             resp.status_code = 200
+            resp.iter_content.side_effect = lambda **_: [
+                json.dumps(dict(request.call_args.kwargs["json"], event="message",
+                                id="ttFiIrrU10", time=int(n.time.time()))).encode()
+            ]
             self.assertEqual("test", self.action("test", id=cat["id"])["history"][0]["state"])
             kw = request.call_args.kwargs
             self.assertEqual(kw["headers"]["Authorization"], "Bearer dummy_token")

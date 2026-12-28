@@ -341,7 +341,15 @@ class Observer:
         output = self.run(["docker", "inspect", "--type", "container", "--format", INSPECT, *ids], 9)
         rows = {}
         for line in output.splitlines():
-            ident, name, status, health, restart, code, oom, policy, project, service, oneoff, image_id, reference = line.split("\t")
+            fields = line.split("\t")
+            override = fields.pop() if len(fields) == 14 else ""
+            ident, name, status, health, restart, code, oom, policy, project, service, oneoff, image_id, reference = fields
+            if override:
+                # The optional reference is a hint only. _images still requires
+                # RepoDigests for this repository on the actual installed image.
+                candidate = json.loads(override)
+                if isinstance(candidate, str) and public_image(candidate):
+                    reference = candidate
             name = name.removeprefix("/")
             require(CID.fullmatch(ident) and NAME.fullmatch(name) and name not in rows)
             require(status in ("running", "created", "paused", "exited", "restarting", "dead", "removing"))
@@ -377,9 +385,14 @@ class Observer:
             _, os_name, arch, variant, manifests = self.images[ident]
             verified = {parts[2] for ref in manifests if (parts := public_image(ref))
                         and parts[0] == repo and parts[2]}
-            if not verified or digest and digest not in verified:
-                continue  # Local builds are not attributed to an unverified registry.
             ref = repo + (":" + tag if tag else "") + ("@" + digest if digest else "")
+            if not verified or digest and digest not in verified:
+                # Optional, exact host grant for a public comparison target only.
+                # A Docker ID is not a RepoDigest. Never infer provenance or follow a pin.
+                if not digest and tag and self.cfg.get("compare_refs", {}).get(name) == ref:
+                    images.append(dict(name=name, image=ref, target=repo, tag=tag, digests=[],
+                                       id=ident, compare_only=True, os=os_name, architecture=arch, variant=variant))
+                continue
             # The config ID is the primary comparison. Keep pinned manifests first and cap
             # supplementary digests to retain the complete inventory on the bounded socket.
             digests = sorted(verified, key=lambda value: (value != digest, value))[:2]
@@ -433,6 +446,12 @@ class Observer:
         data = dict(rows=rows, services=services, errors=errors, pending=pending, events=events,
                     gap=len(events) >= 256 or 0 < since < now - 86400, images=images,
                     images_unavailable=unavailable)
+        if self.cfg.get("images", True) is True and not unavailable:
+            public = {row["name"] for row in images}
+            data["local_ids"] = {name: hashlib.sha256(ident.encode()).hexdigest()
+                                 for name, (ident, _) in refs.items() if name not in public and DIGEST.fullmatch(ident)}
+        if self.cfg.get("images", True) is not True:
+            data["images_disabled"] = True
         if images and len(json.dumps(data)) > 258000:
             for image in images:
                 image["digests"] = image["digests"][:1]
@@ -447,7 +466,8 @@ INSPECT = "\t".join(["{{.ID}}", "{{.Name}}", "{{.State.Status}}", '{{with .State
                     "{{.RestartCount}}", "{{.State.ExitCode}}", "{{.State.OOMKilled}}",
                     "{{.HostConfig.RestartPolicy.Name}}"] +
                     ['{{with .Config.Labels}}{{index . "com.docker.compose.'+key+'"}}{{end}}'
-                     for key in ("project", "service", "oneoff")] + ["{{.Image}}", "{{.Config.Image}}"])
+                     for key in ("project", "service", "oneoff")] + ["{{.Image}}", "{{.Config.Image}}",
+                    '{{with .Config.Labels}}{{with index . "io.christophzepp.registry-reference"}}{{json .}}{{end}}{{end}}'])
 IMAGE = "\t".join(["{{.ID}}", "{{.Os}}", "{{.Architecture}}", '{{.Variant}}',
                   "{{json .RepoDigests}}"])
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
@@ -487,12 +507,29 @@ def planned(row, lease):
         row["status"] == "exited" and row["exit"] in ((0, 143) if cold_copy else (0,)))
 
 
+def canonical_repository(repo, tag):
+    """Resolve two public aliases locally. Never follow a registry-supplied URL."""
+    host, _, path = repo.partition("/")
+    if host == "lscr.io":
+        if path.startswith("linuxserver/") and path.count("/") == 1:
+            return "ghcr.io/" + path
+        return ""
+    if host == "docker.stirlingpdf.com":
+        if path == "stirlingtools/stirling-pdf" and tag in ("", "latest"):
+            return "docker.io/" + path
+        return ""
+    return repo
+
+
 def public_image(reference):
     base, at, digest = reference.partition("@")
     if len(reference) > 400 or (at and not DIGEST.fullmatch(digest)) or DIGEST.fullmatch(base):
         return None
     repo, sep, tag = base.partition(":")
     if sep and (not re.fullmatch(r"[\w][\w.-]{0,127}", tag, re.ASCII) or tag == "local"):
+        return None
+    repo = canonical_repository(repo, tag)
+    if not repo:
         return None
     if "/" not in repo:
         repo = "docker.io/library/" + repo
@@ -716,8 +753,14 @@ class Scan:
                    "Docker-Ereignisse wieder im Prüfintervall")
         down = sum(bool(v.get("down")) for v in current.values())
         images = [image for image in data.get("images", []) if self.watches(image["name"], rows[image["name"]]["target"])]
-        self.details.update(available=sorted(available), images=images,
+        # Host snapshot includes stopped and short-lived containers. Never use
+        # expected services (which may not exist yet) as inventory evidence.
+        containers = {name: row["status"] for name, row in rows.items() if self.watches(name, row["target"])}
+        local_ids = {name: key for name, key in data.get("local_ids", {}).items()
+                     if name in containers and re.fullmatch(r"[a-f0-9]{64}", key)}
+        self.details.update(available=sorted(available), images=images, containers=containers, local_ids=local_ids,
                             images_unavailable=data.get("images_unavailable", False),
+                            images_disabled=data.get("images_disabled", False),
                             summary=f"{len(rows)} Container, {down} aktuelle Probleme." +
                             (" Image-Bestand nicht lesbar." if data.get("images_unavailable") else "") +
                             (" Compose-Bestand wird ergänzt." if data["pending"] else ""))

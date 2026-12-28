@@ -56,6 +56,10 @@ def normalize(kind, target, tag):
                  and tag.count("*") <= 12, "GitHub-Tag oder einfaches Suchmuster wie v2.* verwenden.")
         return target.lower(), tag or "*"
     _require(kind == "image", "Unbekannte Aktualisierungsquelle.")
+    if target.startswith(("lscr.io/", "docker.stirlingpdf.com/")):
+        from ntfy_host35 import canonical_repository
+        target = canonical_repository(target, tag)
+        _require(target, "Dieser öffentliche Registry-Pfad ist nicht freigegeben.")
     head, sep, path = target.partition("/")
     if head in _REGISTRIES:
         hub = head
@@ -112,6 +116,9 @@ def retry_seconds(headers):
     if headers.get("x-ratelimit-remaining") == "0":
         reset = _number(headers.get("x-ratelimit-reset"))
         delay = max(delay, math.ceil(reset - now) if reset > now else 60)
+    window = re.fullmatch(r"0;\s*w=([0-9]{1,12})", headers.get("ratelimit-remaining", ""))
+    if window and not delay:
+        delay = _number(window[1])
     return min(604800, max(0, delay))
 
 
@@ -167,7 +174,8 @@ class _Client:
                 if status == 304 and "If-None-Match" in outgoing:
                     return status, headers, b""
                 if status == 429 or status == 403 and self.delay:
-                    raise ReleaseError("Abfragelimit des Anbieters erreicht.", self.delay or 60)
+                    raise ReleaseError("Abfragelimit des Anbieters erreicht.",
+                                       self.delay or (60 if host == _GITHUB else 6 * 3600))
                 if status in (401, 403, 404):
                     raise ReleaseError("Quelle oder Tag nicht verfügbar. Schreibweise und Leserechte prüfen.",
                                        self.delay or (60 if status == 403 else 0))
@@ -474,8 +482,10 @@ def poll(kind, target, tag, prerelease, previous, github_token=""):
     return result
 
 
-def compare_image(target, tag, os_name, architecture, installed_digest="", installed_id="", variant=""):
+def compare_image(target, tag, os_name, architecture, installed_digest="", installed_id="", variant="", *,
+                  pin="", cached=None):
     """Optional inventory diagnostic. Only OCI manifest JSON, no config, layers, or Docker socket."""
+    _require(not pin or (not tag and _digest(pin)), "Digest ohne Tag prüfen.")
     target, tag = normalize("image", target, tag)
     _require(all(type(v) is str and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", v)
                  for v in (os_name, architecture, *([variant] if variant != "" else []))),
@@ -486,7 +496,17 @@ def compare_image(target, tag, os_name, architecture, installed_digest="", insta
              and (not installed_id or _digest(installed_id)), "Installierten Digest oder Image-ID angeben.")
     client = _Client()
     registry = _Registry(client, target)
-    remote, _, data = registry.manifest(tag, metadata=True)
+    _require(not pin or pin in known, "Installierter Digest fehlt.")
+    if cached and all(_digest(cached.get(k)) for k in ("digest", "platform_digest", "config_id")):
+        # The inventory worker keys these verified manifests by full reference
+        # and platform. Unchanged immutable content needs only a HEAD request.
+        remote, _, _ = registry.manifest(pin or tag)
+        if remote == cached["digest"] and (not pin or remote == pin):
+            platform_digest, config_id = cached["platform_digest"], cached["config_id"]
+            changed = installed_id != config_id if installed_id else not {remote, platform_digest}.intersection(known)
+            return dict(changed=changed, digest=remote, platform_digest=platform_digest, config_id=config_id,
+                        retry_after=client.interval)
+    remote, _, data = registry.manifest(pin or tag, metadata=True)
     platform_digest = remote
     if "manifests" in data:
         _require(type(data["manifests"]) is list and len(data["manifests"]) <= 512)

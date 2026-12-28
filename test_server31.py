@@ -237,6 +237,8 @@ class ServerDistribution(unittest.TestCase):
                 "runtime22.py",
                 "ntfy_inputs35.py",
                 "night36.py", "night_host36.py", "media_adapter36.py", "BETA36.md",
+                "host38.py", "images38.py", "BETA38.md",
+                "test_host38.py", "test_images38.py", "test_ntfy_receipts38.py",
                 "host_ntfy35/observer36.py", "host_ntfy35/collector.py",
                 "host_ntfy35/backup_meta.py",
                 "host_ntfy35/books-meta35.timer",

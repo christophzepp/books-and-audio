@@ -1,6 +1,8 @@
 # Books & Audio
 
-**v0.1.1-beta.37** · [Serverwerte vergleichen](NACHTLAUF37.md) · [Nachtlauf und Wartung](BETA36.md) · [ntfy einrichten](NTFY35.md) · [Hostprüfungen](HOST-NTFY35.md) · [Releases, Sicherungen und Downloads](RELEASES35.md)
+**v0.1.1-beta.38** · [Ausführung, Images und Zustellung](BETA38.md) · [Serverwerte vergleichen](NACHTLAUF37.md) · [Nachtlauf und Wartung](BETA36.md) · [ntfy einrichten](NTFY35.md) · [Hostprüfungen](HOST-NTFY35.md) · [Releases, Sicherungen und Downloads](RELEASES35.md)
+
+Beta 38 zeigt die Freigaben und den Prüfbeleg der Ausführungsbrücke. Eine gemeinsame Prüfung verfolgt die Images des Docker-Bestands. Bei ntfy kannst du die Annahme durch den Server, einen Kontrollabruf und den Empfang einer Testmeldung per Prüfcode nachvollziehen. Das Update schaltet keine Wartungsaufträge und keinen Versand ein.
 
 Unter **Wartung → Nachtlauf & Vorlage** vergleicht Beta 37 zehn geschützte Serverwerte mit dem Entwurf für 25 Medienphasen. Vor der Übernahme zeigt die Vorschau alle Änderungen. Die Messung läuft auf dem Host. Ein bestätigter Entwurf bewahrt eigene Aufgaben. Die laufende Steuerung bleibt auf dem Host, bis Vergleich und Übergabe bestätigt sind.
 

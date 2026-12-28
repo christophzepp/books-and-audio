@@ -66,6 +66,7 @@ def load(base):
         "enabled",
         "nextcloud_container",
         "images",
+        "compare_refs",
         "mounts",
         "services",
         "maintenance_receipts",

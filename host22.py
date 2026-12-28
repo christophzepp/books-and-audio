@@ -22,6 +22,8 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
+import host38
+
 
 def digest(obj):
     return hashlib.sha256(json.dumps(obj,sort_keys=True,ensure_ascii=False,allow_nan=False,
@@ -62,11 +64,15 @@ def guards(paths):
     if len(set(paths))<2:
         raise ValueError("Schutzsperren fehlen")
     with contextlib.ExitStack() as stack:
+        identities=set()
         for path in sorted(set(paths)):
             fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
             stack.callback(os.close,fd)
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            info=os.fstat(fd)
+            identity=(info.st_dev,info.st_ino)
+            if not stat.S_ISREG(info.st_mode) or identity in identities:
                 raise ValueError("Sperrdatei ungültig")
+            identities.add(identity)
             fcntl.flock(fd,fcntl.LOCK_SH|fcntl.LOCK_NB)
         yield
 
@@ -159,7 +165,14 @@ def _run_media(payload):
 
 
 class Bridge:
-    def __init__(self,cfg,db,probe=status):
+    def __init__(self,cfg,db,probe=status,*,check_only=False):
+        if check_only and cfg:
+            raise ValueError("Reiner Prüfbetrieb lädt keine Hostkonfiguration")
+        self.check_only=check_only
+        self.authority=None
+        if check_only or cfg.get("execution38") is True:
+            self.authority=dict(mode="check" if check_only else "host",session=os.urandom(16).hex(),
+                                fingerprint=host38.FINGERPRINT)
         self.cfg,self.db,self.probe=cfg,db,probe
         self.lock=threading.Lock()
         self.observer=None
@@ -176,6 +189,8 @@ class Bridge:
             """)
             if self.observer:
                 c.execute("CREATE TABLE IF NOT EXISTS pause_times(identity TEXT PRIMARY KEY,stamp INTEGER NOT NULL)")
+            if self.authority:
+                c.execute("CREATE TABLE IF NOT EXISTS probes38(id TEXT PRIMARY KEY,session TEXT,stamp INTEGER,active INTEGER)")
 
     @contextlib.contextmanager
     def connect(self):
@@ -184,6 +199,8 @@ class Bridge:
                 yield c
 
     def snapshot(self):
+        if self.check_only:
+            return {"execution38":dict(self.authority)}
         try:
             state=self.probe(self.cfg)
         except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
@@ -194,6 +211,8 @@ class Bridge:
             if c.execute("SELECT id FROM jobs WHERE state IN ('running','unknown')").fetchone():
                 state["inflight"]=True
                 state["heavy_busy"]=True
+        if self.authority:
+            state["execution38"]=dict(self.authority)
         return dict(state,approved=list(dict.fromkeys(self.approved.values())),
                     approved_tasks=dict(self.approved),owner=self.cfg.get("owner",""),
                     night36=self.cfg.get("night36") is True,
@@ -209,6 +228,17 @@ class Bridge:
 
     def dispatch(self,req):
         op=req.get("op")
+        if op=="status":
+            return self.snapshot() if set(req)=={"op"} else {}
+        if self.authority and req.get("task")==host38.TASK and op in ("execute","result"):
+            if type(req.get("id")) is not str or not re.fullmatch("[0-9a-f]{64}",req["id"]):
+                return {}
+            with self.lock,self.connect() as c:
+                return host38.dispatch(c,self.authority,req)
+        if self.check_only:
+            return {}
+        if op=="execute" and self.authority and req.get("authority38")!=self.authority["session"]:
+            return {}
         if op=="night36":
             if self.cfg.get("night36") is not True or set(req)!={"op"}:
                 return {}
@@ -216,8 +246,6 @@ class Bridge:
             return night_host36.snapshot()
         if op=="ntfy35":
             return self.observer.request(req) if self.observer else {"state":"disabled"}
-        if op=="status":
-            return self.snapshot()
         job=req.get("id","")
         if not re.fullmatch("[0-9a-f]{64}",job):
             return {}
@@ -376,7 +404,14 @@ class Request(socketserver.StreamRequestHandler):
     def handle(self):
         self.request.settimeout(4)
         try:
-            obj=json.loads(self.rfile.readline(16384))
+            def unique(pairs):
+                if len(dict(pairs))!=len(pairs):
+                    raise ValueError("Doppelte Felder")
+                return dict(pairs)
+            data=self.rfile.readline(16384)
+            if not data.endswith(b"\n"):
+                return
+            obj=json.loads(data,object_pairs_hook=unique)
             result=self.server.bridge.dispatch(obj)
             if not result and obj.get("op")=="execute":
                 result={"state":"rejected"}

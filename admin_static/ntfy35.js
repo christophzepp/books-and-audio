@@ -18,7 +18,7 @@ window.BAntfy35=async function(root,call){
     retry:'Erneuter Versuch',sent:'Gesendet',dismissed:'Verworfen',observed:'Beobachtet',blocked:'Gesperrt',
     sending:'Wird gesendet',error:'Fehler',deferred:'Zurückgestellt',skipped:'Übersprungen',unknown:'Unklar'};
   const maxWatches=256;
-  const floor=kind=>['github','tags','image','debian','nextcloud'].includes(kind)?15:kind==='https'?5:1;
+  const floor=kind=>['github','tags','image','inventory','debian','nextcloud'].includes(kind)?15:kind==='https'?5:1;
   // The host's version_tag convention preserves both the optional v and the variant suffix.
   const versionTag=tag=>/^v?\d+(?:\.\d+){1,3}(?:-[a-zA-Z][a-zA-Z0-9_.-]*)?$/.test(tag)&&
     !/(alpha|beta|rc|dev|nightly)/i.test(tag);
@@ -43,7 +43,7 @@ window.BAntfy35=async function(root,call){
   const active=()=>!disposed&&view.isConnected&&root.contains(view);
   const secrets=()=>[...view.querySelectorAll('input[type=password]')];
   const wipe=()=>secrets().forEach(e=>{e.value='';});
-  const dirty=()=>!!draft&&(JSON.stringify(draft)!==baseline||secrets().some(e=>e.value));
+  const dirty=()=>!!draft&&(JSON.stringify(draft)!==baseline||secrets().some(e=>e.name!=='receipt_code'&&e.value));
   const guard=()=>!active()||!dirty()||window.confirm(omitWarning);
   const warn=e=>{if(active()&&dirty()){e.preventDefault();e.returnValue='';}};
   function dispose(){
@@ -126,6 +126,7 @@ window.BAntfy35=async function(root,call){
       const payload=op==='state'?{}:{revision:saved.revision,...body,confirm:true};
       const next=await call('ntfy35_'+op,payload);
       if(!active())return;
+      if(op==='test'||op==='confirm_receipt')tab='queue';
       render(next,({save:'Einstellungen gespeichert.',check:'Probelauf abgeschlossen. Keine Nachricht versendet.',
         test:'Testversand abgeschlossen.',retry:'Erneuter Versuch angefordert.',dismiss:'Nachricht verworfen.'})[op]||'');
       if(op==='check'){
@@ -138,7 +139,7 @@ window.BAntfy35=async function(root,call){
     }catch(error){
       if(!active())return;
       const reason=typeof error?.message==='string'?error.message:'';
-      const exposed=['password','token','github_token'].some(k=>body.config?.[k]&&reason.includes(body.config[k]));
+      const exposed=body.code||['password','token','github_token'].some(k=>body.config?.[k]&&reason.includes(body.config[k]));
       message(exposed||!reason?'Die Anfrage ist fehlgeschlagen. Prüfe den gespeicherten Stand.':reason,true);
     }finally{
       busy=false;
@@ -210,6 +211,8 @@ window.BAntfy35=async function(root,call){
     const address=field(controls,'ntfy-Server',draft,'url','url',[],()=>{password.value=token.value='';});address.placeholder='https://ntfy.example.org';
     const auth=field(controls,'Anmeldung',draft,'auth','select',[['none','Ohne Anmeldung'],['basic','Benutzername und Passwort'],['token','Zugriffstoken']],()=>showCredentials());
     const modeText=help(server,modeHelp[draft.mode]);
+    field(controls,'Versand zusätzlich im ntfy-Speicher prüfen',draft,'verify_cache','checkbox');
+    help(server,'Dafür ist Leserecht auf dem jeweiligen Thema erforderlich. Eine fehlende Lesebestätigung löst keinen zweiten Versand aus. Den Empfang einer Testmeldung kannst du mit dem Prüfcode vom Gerät bestätigen.');
     help(server,'Nur HTTPS. Freigabe am Server über BA22_NOTIFY_HOSTS. '+(next.allowed_hosts?.length?'Zugelassen sind '+next.allowed_hosts.join(', ')+'.':'Derzeit ist kein Ziel freigegeben.'));
     const credentials=grid(server);
     const username=field(credentials,'Benutzername',draft,'username','text',[],()=>{password.value='';});
@@ -325,15 +328,20 @@ window.BAntfy35=async function(root,call){
       field(fields,'Kategorie aktiviert',item,'enabled','checkbox');
       help(row,'Kennung · '+item.id);
       const bar=actions(row);
-      const test=button(bar,'Testnachricht senden',()=>send('test',{id:item.id},
-        ['Testnachricht senden?',draft.url+' · '+item.topic+'\nAlle Abonnenten dieses Themas erhalten eine echte Nachricht, auch während der Ruhezeit.','Jetzt senden']));
+      const verify=field(fields,'Für den Test die gespeicherte Nachricht nachlesen',{verify_test:!!draft.verify_cache},'verify_test','checkbox');
+      const test=button(bar,'Testnachricht senden',()=>send('test',{id:item.id,...(verify.checked?{verify_cache:true}:{}),
+        ...(draft.mode==='observe'?{one_shot:true}:{})},
+        ['Testnachricht senden?',draft.url+' · '+item.topic+'\nAlle Abonnenten dieses Themas erhalten eine echte Nachricht, auch während der Ruhezeit. '+
+          (draft.mode==='observe'?'Der automatische Versand bleibt aus. ':'')+'Den Prüfcode anschließend unter „Versand und Verlauf“ eingeben.','Jetzt senden']));
       test.dataset.stored='test';
       removeButton(bar,item,'Kategorie');
       const info=help(row,'');
       row.updateTest=changed=>{
-        test.disabled=changed||!canSend(draft.mode)||!item.enabled;
-        info.textContent=changed?'Für den Testversand zuerst speichern.':test.disabled?
-          'Testversand erfordert eine aktivierte Kategorie und den Betrieb „Versenden“ oder „Versand je Prüfung“.':'Die Testnachricht wird sofort zugestellt, auch in der Ruhezeit.';
+        const once=draft.mode==='observe'&&draft.auth!=='none'&&verify.checked;
+        test.disabled=changed||(!canSend(draft.mode)&&!once)||!item.enabled;
+        info.textContent=changed?'Für den Testversand zuerst speichern.':!item.enabled?'Kategorie deaktiviert.':
+          draft.mode==='observe'?'Einmaliger Test im Beobachtungsmodus mit gespeicherter Anmeldung und aktivierter Leseprüfung möglich.':
+          test.disabled?'Testversand ist ausgeschaltet.':'Der Test wird sofort gesendet, auch in der Ruhezeit.';
       };
     }
     function syncCategories(){
@@ -455,7 +463,7 @@ window.BAntfy35=async function(root,call){
       field(fields,'Quelle',item,'kind','select',kinds,kind=>{
         resetPermission();
         Object.assign(item,defaults(kind));
-        item.minutes=Math.max(floor(kind),item.minutes||1);
+        item.minutes=kind==='inventory'?360:Math.max(floor(kind),item.minutes||1);
         minutes.value=item.minutes;
         configure();
       });
@@ -508,6 +516,11 @@ window.BAntfy35=async function(root,call){
           const stable=field(spec,'Auch neuere stabile Versionen mit gleichem Tag-Zusatz melden',item,'stable','checkbox');
           stable.disabled=!versionTag(item.tag);
           help(extra,'Öffentliches Image auf Docker Hub oder ghcr.io. Name und Tag getrennt eingeben. Der Versionsvergleich ist bei Tags wie v2.1.0 oder 3.13-alpine möglich.');
+        }else if(k==='inventory'){
+          help(extra,'Übernimmt automatisch den Bestand aktiver Docker-Prüfungen samt deren Filtern. Der Probelauf zeigt den Bestand. Die automatische Prüfung fragt die Registrys schrittweise ab und behält nach einem Neustart ihren Fortschritt.');
+          if(!draft.watches.some(w=>w.kind==='docker'&&w.enabled&&draft.categories.some(c=>c.id===w.category&&c.enabled)))
+            create(extra,'p','Zuerst eine Docker-Prüfung in einer aktiven Kategorie einschalten.','notice error');
+          if(matches&&result?.inventory?.length)inventory(extra,result);
         }else if(k==='https'){
           field(spec,'HTTPS-Adresse',item,'target','url',[],resetPermission).placeholder='https://cloud.example.org';
           const days=field(spec,'Mindestens gültig in Tagen',item,'minimum','number');
@@ -535,6 +548,46 @@ window.BAntfy35=async function(root,call){
       const check=button(bar,result?.pending?'Probelauf erneut prüfen':'Probelauf ohne Versand',()=>send('check',{id:item.id}));
       check.dataset.stored='check';
       removeButton(bar,item,'Prüfung');
+    }
+    function inventory(parent,result){
+      const rows=result.inventory;
+      const section=create(parent,'details','','record');
+      create(section,'summary','Image-Bestand · '+rows.length+' Einträge'+(result.more?' · Prüfung läuft':''));
+      const controls=grid(section);
+      const search=create(create(controls,'label','Image oder Container suchen'),'input');
+      search.type='search';
+      const state=create(create(controls,'label','Prüfstatus'),'select');
+      const counts=new Map();
+      for(const row of rows)counts.set(row.state,(counts.get(row.state)||0)+1);
+      options(state,[['','Alle'],...[...counts].map(([key,n])=>[key,key+' ('+n+')'])],'');
+      const counter=help(section,'');
+      counter.setAttribute('role','status');
+      const table=create(create(section,'div','','table-scroll'),'table','','book-table');
+      const head=create(create(table,'thead'),'tr');
+      for(const title of ['Image und Plattform','Container','Ergebnis','Letzter Abruf'])create(head,'th',title).scope='col';
+      const body=create(table,'tbody');
+      const more=button(actions(section),'Weitere Images anzeigen',()=>draw(limit+25));
+      let limit=25;
+      function draw(max=25){
+        limit=max;
+        const term=search.value.trim().toLowerCase();
+        const matches=rows.filter(r=>(!state.value||r.state===state.value)&&
+          [r.image,r.platform,r.detail,...r.containers].join(' ').toLowerCase().includes(term));
+        body.replaceChildren();
+        for(const row of matches.slice(0,limit)){
+          const tr=create(body,'tr');
+          const ref=create(tr,'td',row.image);ref.style.overflowWrap='anywhere';
+          if(row.platform)help(ref,row.platform);
+          create(tr,'td',row.containers.map(n=>n+(row.inactive?.includes(n)?' (inaktiv)':'')).join(', '));
+          const result=create(tr,'td',row.state);
+          if(row.detail)help(result,row.detail);
+          create(tr,'td',date(row.last));
+        }
+        more.hidden=limit>=matches.length;
+        counter.textContent=Math.min(limit,matches.length)+' von '+matches.length+' Treffern';
+      }
+      state.onchange=search.oninput=()=>draw();
+      draw();
     }
     function drawLists(open){
       for(const node of view.querySelectorAll('details[data-record]')){
@@ -577,6 +630,7 @@ window.BAntfy35=async function(root,call){
     }
     create(delivery,'h3','Verlauf');
     if(!next.history.length)help(delivery,'Bisher keine Einträge.');
+    help(delivery,'Die ntfy-ID belegt die Annahme durch den Server. Der Leseabruf prüft den gespeicherten Eintrag. Den Empfang auf einem Gerät bestätigt bei Testnachrichten erst der eingegebene Prüfcode.');
     const history=create(delivery,'div');
     let shown=0;
     const more=button(delivery,'Weitere Einträge anzeigen',()=>showHistory());
@@ -586,6 +640,29 @@ window.BAntfy35=async function(root,call){
         const row=create(history,'div','','record');
         create(row,'strong',entry.title);
         help(row,date(entry.at)+' · '+categoryName(entry.category)+' · '+(states[entry.state]||entry.state));
+        const receipt=entry.receipt;
+        if(receipt){
+          const cache={confirmed:'Im ntfy-Speicher bestätigt',unconfirmed:'Im Speicher nicht bestätigt',unchecked:'Leseprüfung aus'};
+          create(row,'p','Von ntfy angenommen · '+receipt.topic+' · '+date(receipt.time));
+          help(row,'ntfy-ID '+receipt.id+' · '+(cache[receipt.cache]||'Kein Leseergebnis'));
+          if(entry.watch)help(row,'Prüfung '+entry.watch+' · Auftrag '+entry.delivery_id);
+          if(receipt.device_at)create(row,'p','Empfang per Prüfcode bestätigt · '+date(receipt.device_at),'badge good');
+          else if(receipt.device_until){
+            if(receipt.device_until<=Date.now()/1000||!receipt.device_tries_left)help(row,'Die Codeprüfung ist abgelaufen.');
+            else{
+              const line=actions(row);
+              const code=create(create(line,'label','Prüfcode aus der Testmeldung'),'input');
+              code.type='password';code.name='receipt_code';code.autocomplete='off';code.maxLength=12;
+              button(line,'Empfang bestätigen',()=>{
+                const value=code.value.trim();
+                if(!/^[a-f0-9]{12}$/i.test(value)){message('Bitte die zwölf Zeichen des Prüfcodes eingeben.',true);return;}
+                code.value='';
+                return send('confirm_receipt',{id:receipt.id,code:value});
+              }).dataset.stored='confirm_receipt';
+              help(row,'Gültig bis '+date(receipt.device_until)+' · Verbleibende Versuche '+receipt.device_tries_left);
+            }
+          }
+        }else if(['sent','test'].includes(entry.state))help(row,'Kein ntfy-Beleg gespeichert.');
         ++shown;
       }
       more.hidden=shown>=sorted.length;

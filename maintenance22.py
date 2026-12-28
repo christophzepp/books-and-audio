@@ -8,6 +8,7 @@ import re
 import socket
 from zoneinfo import ZoneInfo
 from operations22 import dump, digest
+import host38
 
 DEFAULTS = dict(zone="Europe/Berlin", start="22:00", media_end="00:00", heavy_end="02:30",
                 latest="03:15", end="03:30", tdarr_queue="23:15", tdarr_encode="23:50",
@@ -129,11 +130,11 @@ def validate(config):
     return dict(config,tasks=sorted(tasks,key=lambda t:(-t["priority"],offset(t["start"]),t["id"])))
 
 
-def host(req):
+def _socket_request(path,req):
     try:
         with socket.socket(socket.AF_UNIX) as s:
             s.settimeout(3)
-            s.connect(os.getenv("BA22_HOST_SOCKET","/host-bridge/agent.sock"))
+            s.connect(path)
             s.sendall(dump(req)+b"\n")
             response=json.loads(s.makefile("rb").readline(262144))
             if isinstance(response,dict):
@@ -141,6 +142,93 @@ def host(req):
     except (OSError,ValueError):
         pass
     return {}
+
+
+def host(req):
+    observer=os.getenv("BA22_HOST_SOCKET","/host-bridge/agent.sock")
+    execution=os.getenv("BA38_EXEC_SOCKET","")
+    if not execution or req["op"] in ("night36","ntfy35"):
+        return _socket_request(observer,req)
+    if req["op"]=="status":
+        # A legacy observer may establish inventory only. Never merge its safety,
+        # ownership or dispatch data into a separate executor's report.
+        inventory=_socket_request(observer,req).get("night36") is True
+        snap=_socket_request(execution,req)
+        cap=snap.get("execution38")
+        if not host38.capability(cap):
+            return {"night36":inventory}
+        if cap["mode"]=="check":
+            return {"execution38":cap,"night36":inventory}
+        return dict(snap,night36=inventory)
+    # Neither a lost receipt nor an explicit rejection may fall back to another host.
+    return _socket_request(execution,req)
+
+
+def _run_probe(ctx,snap,plan):
+    cap=snap.get("execution38")
+    job=host38.request(cap)
+    contact=ctx.get("host",host)
+    ops=ctx["ops"]
+    # A failed retry must not leave the previous proof usable for activation.
+    ops.put("execution38",{})
+    ack=contact(job)
+    host38.verify(cap,job,ack,ops.clock())
+    proof=contact(host38.result_query(job))
+    test=host38.verify(cap,job,proof,ops.clock())
+    if ack!=proof:
+        raise ValueError("Hostantwort und gespeicherter Prüfbeleg weichen voneinander ab.")
+    with ops.transaction() as con:
+        ops.put("execution38",dict(session=cap["session"],plan=plan,test=test),con)
+        ops.log(con,"maintenance22",test["id"],"Hostverbindung geprüft","done")
+    return {"ok":True,"test":test}
+
+
+def execution_status(cfg,snap,runs,checks,ops):
+    cap=snap.get("execution38")
+    connected=host38.capability(cap)
+    mode=cap["mode"] if connected else "off"
+    plan=signature(cfg)
+    stamp=ops.clock()
+    previous=ops.get("execution38",{})
+    test=None
+    if (connected and previous.get("session")==cap["session"] and previous.get("plan")==plan
+            and 0<=stamp-previous["test"]["at"]<=86400):
+        test=previous["test"]
+    required={t["id"]:digest(template(t)) for t in cfg["tasks"] if t["enabled"]}
+    approved=snap.get("approved_tasks",{})
+    approved=approved if isinstance(approved,dict) and mode=="host" else {}
+    verified=sum(approved.get(k)==fp for k,fp in required.items())
+    gaps=[]
+    if not connected:
+        gaps.append("Keine Ausführungsbrücke verbunden.")
+    elif mode=="check":
+        gaps.append("Die Prüfbrücke darf nur den Timerstatus abfragen.")
+    if connected and test is None and cfg["mode"]=="compare":
+        gaps.append("Für diesen Plan und diese Verbindung fehlt ein aktueller Prüfbeleg.")
+    if not required:
+        gaps.append("Es sind keine Aufgaben freigegeben.")
+    elif verified!=len(required):
+        gaps.append("Für aktive Aufgaben fehlen passende Hostfreigaben.")
+    if mode=="host":
+        if not safe(snap,stamp):
+            gaps.append("Schutzdienste belegt oder aktuelle Messwerte fehlen.")
+        if snap.get("inflight") is not False or any(r["state"] in ("sent","unknown","running") for r in runs):
+            gaps.append("Laufende oder ungeklärte Aufträge.")
+        if snap.get("timer_active") is not False:
+            gaps.append("Bisheriger Timer aktiv oder ungeklärt.")
+        if snap.get("owner")!=plan:
+            gaps.append("Der Host hat diesen Plan noch nicht übernommen.")
+        if cfg["mode"]=="compare":
+            if snap.get("last_ok") is not True:
+                gaps.append("Ein erfolgreicher Nachtlauf ist noch nicht bestätigt.")
+            with ops.transaction(False) as con:
+                mismatch=con.execute("SELECT 1 FROM comparisons WHERE plan=? AND verdict<>observed LIMIT 1",(plan,)).fetchone()
+            if mismatch or not set(required)<={r["task"] for r in checks if r["observed"]=="start"}:
+                gaps.append("Der Parallelvergleich ist unvollständig oder abweichend.")
+    if cfg["paused"]:
+        gaps.append("Die Planung ist pausiert.")
+    return dict(connected=connected,mode=mode,approved=len(required.keys() & approved.keys()),verified=verified,
+                required=len(required),ready=not gaps,gaps=gaps,test=test)
 
 
 def safe(snapshot, stamp):
@@ -401,9 +489,12 @@ def tick(ctx):
                 if reason=="Rückstellung prüfen":
                     before=now.timestamp()+60
                     deadline=now.timestamp()+min(2,task["duration"])*60
-                response=contact({"op":"execute","id":job,"task":name,"night":day,"attempt":attempt,"plan":ops.get("owner",plan),
+                request={"op":"execute","id":job,"task":name,"night":day,"attempt":attempt,"plan":ops.get("owner",plan),
                          "fingerprint":digest(template(task)), "minutes":max(1,math.ceil((deadline-now.timestamp())/60)),
-                         "before":before,"deadline":deadline})
+                         "before":before,"deadline":deadline}
+                if host38.capability(snap.get("execution38")):
+                    request["authority38"]=snap["execution38"]["session"]
+                response=contact(request)
         if state=="sent":
             if response.get("state")=="rejected":
                 # Explicit negative acknowledgement before submission. No write can
@@ -451,7 +542,7 @@ def handle(action,payload,ctx):
                 "fingerprints":{t["id"]:digest(template(t)) for t in cfg["tasks"]},
                 "host":{k:snap.get(k) for k in ("timestamp","approved","approved_tasks","containers","owner","timer_active","last_ok",
                          "free_gib","backup","snapraid","storage","busy","heavy_busy","all_drives_running")},
-                "night36":data,
+                "night36":data,"execution38":execution_status(cfg,snap,runs,checks,ops),
                 "protected":{"backup":protected["backup_time"],"snapraid":protected["snapraid_time"],
                              "storage":protected["retry_start"]},"today":str(night(now)),"decisions":decisions,"runs":runs,
                 "comparison":checks,"preview":preview(cfg,now),"previous":bool(ops.get("previous"))}
@@ -459,6 +550,10 @@ def handle(action,payload,ctx):
         return ctx["ai"]("maintenance.schedule",{"title":"Nachtlauf","context":str(decisions)[:1500]})
     if payload.get("revision")!=digest(cfg):
         raise ValueError("Zeitplan hat sich geändert. Bitte neu laden.")
+    if action=="probe38":
+        if set(payload)!={"revision","confirm"} or payload["confirm"] is not True:
+            raise ValueError("Ausführungsprüfung ausdrücklich bestätigen.")
+        return _run_probe(ctx,snap,signature(cfg))
     new=cfg.copy()
     if action=="configure":
         if not set(payload["settings"]) <= (set(DEFAULTS)|{"protection36"})-{"mode","reports","tasks","paused"}:
@@ -523,6 +618,10 @@ def handle(action,payload,ctx):
         return {"ok":True}
     elif action=="activate":
         plan=signature(cfg)
+        if "execution38" in snap or os.getenv("BA38_EXEC_SOCKET"):
+            proof=execution_status(cfg,snap,runs,checks,ops)
+            if proof["mode"]!="host" or not proof["test"] or proof["required"]!=proof["verified"]:
+                raise ValueError("Aktueller Prüfbeleg der Ausführungsbrücke fehlt.")
         # Compare actual decisions, not just elapsed wall time.
         if set(snap.get("media36_tasks",[])) & {t["id"] for t in cfg["tasks"] if t["enabled"]}:
             import night36
