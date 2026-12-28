@@ -202,6 +202,13 @@ def main():
                 "test_ntfy_apps35",
                 "test_ntfy_inputs35",
                 "test_releases35",
+                "test_night36",
+                "test_media_plan36",
+                "test_media_adapter36",
+                "test_host36",
+                "test_probe36",
+                "test_protection36",
+                "test_protected37",
             ]
         )
         result = unittest.TextTestRunner(verbosity=1).run(suite)

@@ -74,6 +74,26 @@ def _phase_state(phase, native):
     if (not isinstance(receipt, dict) or receipt.get("may_be_running", False) is not False
             or phase.get("may_be_running", native or status != "completed") is not False):
         return "unknown"
+    from media_plan36 import READARR_RUNTIME, readarr_dispatch_possible, readarr_runtime_deferred
+    if status == READARR_RUNTIME or receipt.get("state") == READARR_RUNTIME:
+        if (status == READARR_RUNTIME and not readarr_dispatch_possible(phase)
+                and readarr_runtime_deferred(phase.get("name"), receipt)):
+            return "deferred"
+        return "unknown"
+    if phase.get("name") == "readarr_files":
+        if status in DEFERRED:
+            from media_plan36 import readarr_native_deferred
+            if readarr_dispatch_possible(phase):
+                return "unknown"
+            if status == "deferred_budget" and not receipt:
+                return "deferred"
+            return "deferred" if readarr_native_deferred(status, receipt) else "unknown"
+        if status == "completed" and (
+                "deadline_no_safe_cancel" in (phase.get("reason"), receipt.get("reason"))
+                or receipt.get("scan_success_verified", True) is not True
+                or receipt.get("state", status) not in ("completed", "Completed")
+                or receipt.get("status", status) not in ("completed", "Completed")):
+            return "unknown"
     if status == "completed":
         return "completed"
     if status in DEFERRED:
@@ -86,10 +106,13 @@ def _phase_state(phase, native):
     return "unknown"
 
 
-def _extra_state(key, item):
+def _extra_state(key, item, night, now):
     status = item.get("status", item.get("state"))
     if status in ("blocked", "blocked_inflight"):
         return "blocked"
+    if key in ("evening", "tail") and "run_id" in item:
+        from media_plan36 import ledger_outcome
+        return ledger_outcome(item, key, night, now, host_result=True)
     if status == "running":
         return "running"
     jobs = item.get("open_jobs")
@@ -189,13 +212,22 @@ def runner(doc, now, zone, neutarr=None, watch=None):
             state = "unknown"
         media_safe &= state in ("completed", "deferred")
         _record(result, name, state, night, now, zone, start, end)
+    embedded = doc.get("neutarr")
+    # after_main can defer only the evening or tail operation, even when
+    # every primary media phase completed. Do not mix in a newer sidecar.
+    deferred = bool(result["deferred"])
+    for key in ("evening", "tail"):
+        if embedded and key in embedded:
+            item = embedded[key]
+            if night != current and _extra_state(key, item, night, now) not in ("completed", "deferred", "not_run"):
+                media_safe = False
+            deferred |= item.get("status") == "deferred"
     if native and status in TERMINAL and (
-            finished is None or bool(result["deferred"]) != (status == "completed_with_deferrals")):
+            finished is None or deferred != (status == "completed_with_deferrals")):
         media_safe = False
     if not media_safe:
         result["inflight"] = True
 
-    embedded = doc.get("neutarr")
     if embedded is not None and embedded.get("night") != night:
         raise ValueError("NeutArr-Nacht stimmt nicht überein")
     if neutarr is not None and neutarr.get("night") != current:
@@ -220,15 +252,16 @@ def runner(doc, now, zone, neutarr=None, watch=None):
     for key in EXTRAS:
         if key in extras:
             item = extras[key]
-            if key in ("evening","tail") and "run_id" in item and item.get("state"):
-                from media_plan36 import ledger_outcome
-                state = ledger_outcome(item,key,current,now)
-            else:
-                state = _extra_state(key, item)
+            state = _extra_state(key, item, current, now)
             start, end = _times(item, current, zone, now)
             if (start is None and end is None and item.get("state") != "already_finished"
                     and key in ("evening", "tail")):
-                start, end = _watched(watch, key, item, current, zone, now) or (None, None)
+                # The observer captured phase() before the host added its
+                # verified summary. All other fields must match exactly.
+                raw = item
+                if ("run_id" in item and "status" in item and state in ("completed","deferred")):
+                    raw = {k: v for k, v in item.items() if k != "status"}
+                start, end = _watched(watch, key, raw, current, zone, now) or (None, None)
             if key == "handoff" and state == "completed" and (start is None or end is None):
                 state = "unknown"
             _record(result, "neutarr_" + key, state, current, now, zone, start, end)

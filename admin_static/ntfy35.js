@@ -12,7 +12,8 @@ window.BAntfy35=async function(root,call){
     for(const [id,title] of items)create(select,'option',title).value=id;
     select.value=value;
   };
-  const modes={off:'Aus',observe:'Nur beobachten',live:'Versenden'};
+  const modes={off:'Aus',observe:'Nur beobachten',selective:'Versand je Prüfung',live:'Versenden'};
+  const canSend=mode=>mode==='live'||mode==='selective';
   const states={test:'Testversand',queued:'Eingereiht',waiting:'Wartet',failed:'Fehlgeschlagen',pending:'Ausstehend',
     retry:'Erneuter Versuch',sent:'Gesendet',dismissed:'Verworfen',observed:'Beobachtet',blocked:'Gesperrt',
     sending:'Wird gesendet',error:'Fehler',deferred:'Zurückgestellt',skipped:'Übersprungen',unknown:'Unklar'};
@@ -25,6 +26,7 @@ window.BAntfy35=async function(root,call){
   const modeHelp={
     off:'Automatische Prüfungen und Versand sind ausgeschaltet.',
     observe:'Die Prüfungen laufen ohne automatischen Versand. Hier kannst du die Ergebnisse kontrollieren.',
+    selective:'Unter „Prüfungen“ gibst du den Versand einzeln frei. Alle übrigen aktiven Prüfungen laufen zur Beobachtung weiter.',
     live:'Aktive Prüfungen können über die zugewiesenen Kategorien Nachrichten an ntfy senden.'
   };
   const list=text=>[...new Set(text.split(/[,\n]/).map(s=>s.trim()).filter(Boolean))];
@@ -157,6 +159,7 @@ window.BAntfy35=async function(root,call){
     for(const k of ['password','token','github_token'])draft[k]='';
     delete draft.clear_github;
     for(const item of draft.watches){
+      if(item.send!==true)delete item.send;
       item.stable=item.kind==='image'&&versionTag(item.tag)&&(item.stable??true);
       item.start=daily(item.minutes)?item.start||'':'';
     }
@@ -175,6 +178,7 @@ window.BAntfy35=async function(root,call){
     const enabled=next.config.watches.filter(w=>w.enabled&&next.config.categories.some(c=>c.id===w.category&&c.enabled));
     for(const [caption,value] of [
       ['Prüfungen aktiviert',enabled.length+' von '+next.config.watches.length],
+      ...(next.config.mode==='selective'?[['Für Versand freigegeben',enabled.filter(w=>w.send===true).length]]:[]),
       ['Mit Fehlern',enabled.filter(w=>status[w.id]?.error).length],
       ['Aktive Kategorien',next.config.categories.filter(c=>c.enabled).length],
       ['Warteschlange',next.queue.length]
@@ -289,9 +293,12 @@ window.BAntfy35=async function(root,call){
       d.open=expanded.has(item.id);
       const heading=create(d,'summary');
       d.sync=()=>{const text=item.kind?
-        [next.kinds[item.kind],item.target,item.tag,categoryName(item.category),item.minutes+' Min.',item.start?'ab '+item.start+' Uhr':'',item.enabled?'':'Pausiert',status[item.id]?.error?'Fehler':status[item.id]?.pending?'Prüfung läuft':''].filter(Boolean).join(' · ')
+        [next.kinds[item.kind],item.target,item.tag,categoryName(item.category),item.minutes+' Min.',item.start?'ab '+item.start+' Uhr':'',item.enabled?'':'Pausiert',
+          draft.mode==='selective'?(item.send===true?'Versand freigegeben':'Nur beobachten'):'',
+          status[item.id]?.error?'Fehler':status[item.id]?.pending?'Prüfung läuft':''].filter(Boolean).join(' · ')
         :[item.name||'Neue Kategorie',item.topic,item.enabled?'':'Pausiert'].filter(Boolean).join(' · ');
         if(text!==heading.textContent)heading.textContent=text;
+        if(d.permission)d.permission.hidden=draft.mode!=='selective';
       };
       d.sync();
       return d;
@@ -324,9 +331,9 @@ window.BAntfy35=async function(root,call){
       removeButton(bar,item,'Kategorie');
       const info=help(row,'');
       row.updateTest=changed=>{
-        test.disabled=changed||draft.mode!=='live'||!item.enabled;
+        test.disabled=changed||!canSend(draft.mode)||!item.enabled;
         info.textContent=changed?'Für den Testversand zuerst speichern.':test.disabled?
-          'Testversand erfordert eine aktivierte Kategorie und den Betrieb „Versenden“.':'Die Testnachricht wird sofort zugestellt, auch in der Ruhezeit.';
+          'Testversand erfordert eine aktivierte Kategorie und den Betrieb „Versenden“ oder „Versand je Prüfung“.':'Die Testnachricht wird sofort zugestellt, auch in der Ruhezeit.';
       };
     }
     function syncCategories(){
@@ -441,18 +448,28 @@ window.BAntfy35=async function(root,call){
       const original=next.config.watches.find(w=>w.id===item.id);
       const result=status[item.id];
       const info=create(row,'div'),fields=grid(row);
+      function resetPermission(){
+        delete item.send;
+        permission.checked=false;
+      }
       field(fields,'Quelle',item,'kind','select',kinds,kind=>{
+        resetPermission();
         Object.assign(item,defaults(kind));
         item.minutes=Math.max(floor(kind),item.minutes||1);
         minutes.value=item.minutes;
         configure();
       });
-      field(fields,'Kategorie',item,'category','select',draft.categories.map(c=>[c.id,c.name||c.id]));
+      field(fields,'Kategorie',item,'category','select',draft.categories.map(c=>[c.id,c.name||c.id]),resetPermission);
       const minutes=field(fields,'Intervall in Minuten',item,'minutes','number',[],()=>cycle());
       minutes.max=10080;
       const start=field(fields,'Startzeit (optional)',item,'start','time');
       start.step=60;
       field(fields,'Prüfung aktiviert',item,'enabled','checkbox');
+      const permission=field(fields,'Automatischen Versand freigeben',item,'send','checkbox',[],v=>{
+        if(!v)delete item.send;
+      });
+      row.permission=permission.parentElement;
+      row.permission.hidden=draft.mode!=='selective';
       const schedule=help(row,'');
       function cycle(){
         start.disabled=!daily(item.minutes);
@@ -477,13 +494,14 @@ window.BAntfy35=async function(root,call){
         }
         const spec=grid(extra);
         if(k==='github'||k==='tags'){
-          field(spec,'GitHub-Projekt',item,'target').placeholder='inhaber/repository';
-          field(spec,'Tag-Muster',item,'tag').placeholder='v2.*';
+          field(spec,'GitHub-Projekt',item,'target','text',[],resetPermission).placeholder='inhaber/repository';
+          field(spec,'Tag-Muster',item,'tag','text',[],resetPermission).placeholder='v2.*';
           if(k==='github')field(spec,'Vorabversionen einschließen',item,'prerelease','checkbox');
           help(extra,'Für alle Tags * eintragen. Das Projekt ohne https://github.com/ angeben.');
         }else if(k==='image'){
-          field(spec,'Container-Image',item,'target').placeholder='docker.io/library/python';
+          field(spec,'Container-Image',item,'target','text',[],resetPermission).placeholder='docker.io/library/python';
           field(spec,'Fester Tag',item,'tag','text',[],tag=>{
+            resetPermission();
             stable.checked=item.stable=versionTag(tag);
             stable.disabled=!item.stable;
           }).placeholder='latest';
@@ -491,7 +509,7 @@ window.BAntfy35=async function(root,call){
           stable.disabled=!versionTag(item.tag);
           help(extra,'Öffentliches Image auf Docker Hub oder ghcr.io. Name und Tag getrennt eingeben. Der Versionsvergleich ist bei Tags wie v2.1.0 oder 3.13-alpine möglich.');
         }else if(k==='https'){
-          field(spec,'HTTPS-Adresse',item,'target','url').placeholder='https://cloud.example.org';
+          field(spec,'HTTPS-Adresse',item,'target','url',[],resetPermission).placeholder='https://cloud.example.org';
           const days=field(spec,'Mindestens gültig in Tagen',item,'minimum','number');
           days.min=1;days.max=90;
           help(extra,'Der Server prüft die verbleibende Gültigkeit des TLS-Zertifikats. Den Zielhost zuerst über BA35_HTTPS_HOSTS freigeben.');
@@ -594,7 +612,7 @@ window.BAntfy35=async function(root,call){
       const fail=(key,reason)=>invalid('server',null,key,reason);
       const c=draft,s=next.config;
       const url=https(c.url);
-      if((c.mode==='live'||c.auth!=='none'||c.url)&&!url)
+      if((canSend(c.mode)||c.auth!=='none'||c.url)&&!url)
         return fail('url','Bitte eine HTTPS-Adresse ohne Zugangsdaten, Abfrage oder Fragment eingeben.');
       if(url&&url.pathname!=='/')return fail('url','Bitte nur den Ursprung des ntfy-Servers ohne Pfad angeben.');
       if(url&&!next.allowed_hosts?.some(host=>url.hostname.replace(/^\[|\]$/g,'')===host.toLowerCase()))
@@ -654,12 +672,16 @@ window.BAntfy35=async function(root,call){
       if(bytes(JSON.stringify(payload))>63000)return message('Die Konfiguration überschreitet 63.000 Byte. Bitte die Namenslisten kürzen oder weniger Prüfungen auswählen.',true);
       const warnings=[];
       if(c.mode==='live')warnings.push(c.url+'\nAktivierte Kategorien und Prüfungen können nach dem Speichern echte Meldungen versenden.');
+      if(c.mode==='selective'){
+        const count=c.watches.filter(w=>w.send===true&&w.enabled&&c.categories.some(x=>x.id===w.category&&x.enabled)).length;
+        warnings.push(c.url+'\nAktive Prüfungen mit Versandfreigabe · '+count+'. Alle übrigen aktiven Prüfungen laufen nur zur Beobachtung weiter.');
+      }
       if(c.clear_github)warnings.push('Der gespeicherte GitHub-Token wird entfernt.');
       if(s.auth!=='none'&&c.auth!==s.auth)warnings.push('Die bisherige ntfy-Anmeldung wird entfernt.');
-      if(next.queue.length)warnings.push(c.mode==='live'?
-        'Bei geänderten Quellen oder Zustellzielen werden betroffene ausstehende Nachrichten verworfen.':
+      if(next.queue.length)warnings.push(canSend(c.mode)?
+        'Bei geänderten Quellen, Zustellzielen oder entzogener Versandfreigabe werden betroffene ausstehende Nachrichten verworfen.':
         'Alle '+next.queue.length+' ausstehenden Nachrichten werden verworfen.');
-      return send('save',{config:payload},warnings.length?['Änderungen speichern?',warnings.join('\n'),c.mode==='live'?'Speichern und aktivieren':'Speichern']:null);
+      return send('save',{config:payload},warnings.length?['Änderungen speichern?',warnings.join('\n'),canSend(c.mode)?'Speichern und aktivieren':'Speichern']:null);
     }
     update=()=>{
       const changed=dirty();
@@ -669,7 +691,7 @@ window.BAntfy35=async function(root,call){
         row.sync();row.updateTest?.(changed);
       }
       for(const b of view.querySelectorAll('button[data-stored]')){
-        if(b.dataset.stored!=='test')b.disabled=changed||(b.dataset.stored==='retry'&&draft.mode!=='live');
+        if(b.dataset.stored!=='test')b.disabled=changed||(b.dataset.stored==='retry'&&!canSend(draft.mode));
       }
     };
     for(const field of secrets())field.onchange=field.oninput=update;

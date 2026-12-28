@@ -135,6 +135,7 @@ class RepairTests(unittest.TestCase):
 
     def test_real_probe_refuses_unsafe_storage_without_chmod_or_network(self):
         root=self.b.root/'pine-media-probes';root.mkdir(mode=0o755)
+        root.chmod(0o755)  # Exercise the same shared mode under restrictive test runners.
         with patch.object(pine_media_probe,'measure') as measure:
             result=PineMetadataRepair(self.b)._measure(URL)
         self.assertEqual(result['reason'],'probe_storage_unavailable')

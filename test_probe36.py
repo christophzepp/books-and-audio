@@ -103,6 +103,48 @@ class ProbeTests(unittest.TestCase):
         row["receipt"]["command_id"] = 42
         self.assertTrue(probe.runner(doc, NOW, ZONE)["inflight"])
 
+    def test_readarr_prior_runtime_needs_its_own_pre_dispatch_proof(self):
+        state = "deferred_readarr_previous_runtime"
+        row = phase("readarr_files", state, -28, -25)
+        receipt = dict(stage="readarr_rescan", state=state, may_be_running=False,
+                       native_task=dict(id=14, interval=1440, previous_seconds=1790.5),
+                       scan_success_verified=False)
+        def result(proof, **kwargs):
+            doc = media()
+            doc["phases"].append(dict(row, receipt=proof, **kwargs))
+            return probe.runner(doc, NOW, ZONE)
+        report = result(receipt)
+        self.assertTrue(report["last_ok"])
+        self.assertIn("readarr_files", report["deferred"][NIGHT])
+        self.assertNotIn("readarr_files", report["completed"][NIGHT])
+        self.assertEqual(report["observed"]["readarr_files"]["decision"], "wait")
+        for key in ("native_task", "state", "may_be_running", "scan_success_verified"):
+            self.assertTrue(result({k:v for k,v in receipt.items() if k != key})["inflight"])
+        for change in (dict(may_be_running=True), dict(scan_success_verified=0),
+                       dict(command_id=42), dict(dispatch_attempted=True),
+                       dict(native_task=dict(receipt["native_task"], previous_seconds=0))):
+            self.assertFalse(result(dict(receipt, **change))["last_ok"])
+        for change in (dict(name="bookshelf_files"), dict(may_be_running=True),
+                       dict(command_id=42), dict(status="completed"), dict(reason="deadline_no_safe_cancel")):
+            self.assertTrue(result(receipt, **change)["inflight"])
+        for flag, reason in (("blocked", "deadline_no_safe_cancel"), ("failed", "error")):
+            for label in (flag, "completed"):
+                failed = result(dict(command_id=42, state=flag, reason=reason, may_be_running=False),
+                                status=label)
+                self.assertTrue(failed["inflight"])
+                self.assertNotIn("readarr_files", failed["completed"][NIGHT])
+                self.assertNotIn("readarr_files", failed["deferred"][NIGHT])
+
+    def test_readarr_schedule_cannot_clear_a_previous_submission(self):
+        state = "deferred_native_scheduled"
+        row = phase("readarr_files", state, -28, -25)
+        receipt = dict(stage="readarr_rescan", state=state, may_be_running=False)
+        self.assertEqual(probe._phase_state(dict(row,receipt=receipt), True), "deferred")
+        for change in (dict(submission_intent=True), dict(command_id=12), dict(may_be_running=True),
+                       dict(reason="deadline_no_safe_cancel")):
+            self.assertEqual(probe._phase_state(dict(row,receipt=receipt,**change),True), "unknown")
+            self.assertEqual(probe._phase_state(dict(row,receipt=dict(receipt,**change)),True), "unknown")
+
     def test_continuation_does_not_republish_original_dispatch(self):
         doc = dict(media(), continued_from="older", started=iso(-700))
         doc["phases"][0]["reconciled_from"] = "older"
@@ -143,6 +185,70 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(result["observed"]["neutarr_tail"], dict(night=NIGHT, at=NOW-30, decision="start"))
         self.data["active.json"]["neutarr"]["tail"]["open_jobs"] = 1
         self.assertTrue(self.snapshot()["legacy_active"])
+
+    def test_neutarr_host_summary_preserves_ledger_and_original_watch_timestamp(self):
+        row = dict(phase="tail", finished=NOW-15, reason="window_closed")
+        raw = dict(run_id=NIGHT, open_jobs=[], phases=[row], state="window_closed")
+        wrapped = dict(raw, status="completed")
+        doc = dict(media(), phases=[phase("ta_metadata", start=-900, end=-600)], status="completed",
+                   neutarr=dict(night=NIGHT, tail=wrapped))
+        hashes = {}
+        host = SimpleNamespace(phase=lambda ctx,key: raw, before_main=lambda ctx: None,
+                               inspect_engine=lambda mode: {}, night=lambda: NIGHT,
+                               log_state=lambda *args: None)
+        engine = SimpleNamespace(neutarr_night=host, Chain=SimpleNamespace(save=lambda _:None),
+                                 main=lambda: host.phase(None,"tail"))
+        watch.observe(engine,"c"*32,hashes.__setitem__,iter([NOW-33,NOW-12]).__next__)
+        report = probe.runner(doc, NOW, ZONE, watch=hashes)
+        self.assertTrue(report["last_ok"])
+        self.assertIn("neutarr_tail", report["completed"][NIGHT])
+        self.assertEqual(report["observed"]["neutarr_tail"]["at"], NOW-33)
+        wrapped["more"] = "changed"
+        self.assertNotIn("neutarr_tail", probe.runner(doc,NOW,ZONE,watch=hashes)["observed"])
+        for change in (dict(status="deferred"), dict(open_jobs=[1]), dict(lidarr_before={"status":"deferred"}),
+                       dict(status="blocked"), dict(state="lease_closed"), dict(phases=[])):
+            doc["neutarr"]["tail"] = dict(raw, **{"status":"completed", **change})
+            state = probe.runner(doc,NOW,ZONE)
+            self.assertTrue(state["inflight"])
+            self.assertNotIn("neutarr_tail", state["completed"][NIGHT])
+
+    def test_only_neutarr_may_have_been_deferred_by_after_main(self):
+        doc = dict(media(), phases=[phase("ta_metadata")])
+        timeline = dict(run_id=NIGHT, open_jobs=[], phases=[], status="deferred")
+        for name in ("evening", "tail"):
+            for reason in ("outside_window", "lease_closed", "provider_wait", "window_closed"):
+                receipt = dict(timeline, state=reason)
+                if reason in ("provider_wait", "window_closed"):
+                    receipt["phases"] = [dict(phase=name, finished=NOW-10, reason=reason)]
+                if reason == "window_closed":
+                    receipt["lidarr_after"] = {"status":"deferred"}
+                doc["neutarr"] = {"night":NIGHT,name:receipt}
+                report = probe.runner(doc,NOW,ZONE)
+                self.assertTrue(report["last_ok"], (name, reason))
+                self.assertIn("neutarr_"+name, report["deferred"][NIGHT])
+                self.assertNotIn("neutarr_"+name, report["completed"][NIGHT])
+                self.assertNotIn("neutarr_"+name, report["observed"])
+                self.assertFalse(probe.runner(dict(doc,status="completed"),NOW,ZONE)["last_ok"])
+                receipt["open_jobs"] = ["job"]
+                self.assertFalse(probe.runner(doc,NOW,ZONE)["last_ok"])
+        doc["neutarr"] = dict(night=NIGHT, tail=dict(timeline, state="outside_window", status="completed"))
+        self.assertFalse(probe.runner(doc,NOW,ZONE)["last_ok"])
+        doc["neutarr"] = dict(night=NIGHT, tail=dict(timeline, state="outside_window", status="blocked_inflight"))
+        self.assertEqual(probe.runner(doc,NOW,ZONE)["phase_states"]["neutarr_tail"], "blocked")
+
+    def test_prior_host_summary_does_not_authorize_unproved_work(self):
+        night = "2026-12-25"
+        previous = dict(media(), started=iso(-86000), finished=iso(-85800),
+                        phases=[phase("ta_metadata", start=-85900, end=-85860)])
+        after = dict(run_id=night, state="outside_window", status="deferred", phases=[], open_jobs=[])
+        previous["neutarr"] = dict(night=night, tail=after)
+        state = probe.runner(previous, NOW, ZONE)
+        self.assertTrue(state["last_ok"])
+        self.assertNotIn("neutarr_tail", state["phase_states"])
+        self.assertNotIn("media_finished", state)
+        for change in (dict(open_jobs=[42]), dict(status="blocked"), dict(run_id=NIGHT)):
+            previous["neutarr"]["tail"] = dict(after, **change)
+            self.assertTrue(probe.runner(previous,NOW,ZONE)["inflight"])
 
     def test_evening_sidecar_can_belong_to_new_night(self):
         previous = dict(media(), started=iso(-86000), finished=iso(-85800), status="completed",

@@ -234,6 +234,7 @@ def watch(row, topics):
         kind=key,
         category=row["category"],
         enabled=boolean(row.get("enabled")),
+        **({"send": True} if boolean(row.get("send", False)) else {}),
         minutes=minutes,
         start=start,
         stable=stable,
@@ -251,7 +252,7 @@ def validate(data, old):
     cfg = {
         k: string(data.get(k, "")) for k in ("mode", "auth", "username", "quiet_start", "quiet_end", "zone")
     }
-    check(cfg["mode"] in ("off", "observe", "live") and cfg["auth"] in ("none", "token", "basic"))
+    check(cfg["mode"] in ("off", "observe", "selective", "live") and cfg["auth"] in ("none", "token", "basic"))
     try:
         ZoneInfo(cfg["zone"])
     except (ValueError, ZoneInfoNotFoundError):
@@ -264,7 +265,7 @@ def validate(data, old):
     url = string(data.get("url", ""), 512)
     cfg["url"] = endpoint(url) if url else ""
     check(
-        cfg["url"] or (cfg["mode"] != "live" and cfg["auth"] == "none"), "Zuerst die ntfy-Adresse eintragen."
+        cfg["url"] or (cfg["mode"] in ("off", "observe") and cfg["auth"] == "none"), "Zuerst die ntfy-Adresse eintragen."
     )
     for name in SECRETS:
         raw = data.get(name, "")
@@ -539,6 +540,17 @@ def active(cfg, w):
     return cfg["mode"] != "off" and w["enabled"] and categories(cfg)[w["category"]]["enabled"]
 
 
+def sends(cfg, w):
+    return bool(w and active(cfg, w) and (
+        cfg["mode"] == "live" or (cfg["mode"] == "selective" and w.get("send") is True)
+    ))
+
+
+def _permitted(cfg, item):
+    return any(w["id"] == item.get("watch") and w["category"] == item.get("category") and sends(cfg, w)
+               for w in cfg["watches"])
+
+
 def route(cfg, w):
     cat = categories(cfg)[w["category"]]
     return (cfg["url"], cfg["auth"], cfg["username"], cat["id"], cat["topic"], cat["priority"], cat["tags"])
@@ -610,8 +622,12 @@ def _record(rt, cfg, w, events, now, baseline):
     cat = categories(cfg)[w["category"]]
     items = []
     seen = rt["seen"]
+    deliver = sends(cfg, w)
     for event in events:
         key = digest([cat["topic"], event["id"]])
+        # A shadow check must not consume the live check's deduplication key.
+        if cfg["mode"] == "selective" and not deliver:
+            key = digest(["observed", w["id"], key])
         if key in seen:
             continue
         seen[key] = now
@@ -626,7 +642,7 @@ def _record(rt, cfg, w, events, now, baseline):
             priority=cat["priority"] or event["priority"],
             next=now,
         )
-        if cfg["mode"] == "observe":
+        if not deliver:
             history(rt, now, item, "observed")
         elif baseline and event["kind"] not in ("problem", "recovery"):
             history(rt, now, item, "skipped")
@@ -649,7 +665,7 @@ def _record(rt, cfg, w, events, now, baseline):
 
 
 def _source(w):
-    return {k: v for k, v in w.items() if k not in ("enabled", "category", "minutes", "start")}
+    return {k: v for k, v in w.items() if k not in ("enabled", "category", "minutes", "start", "send")}
 
 
 def _due_after(cfg, w, now):
@@ -701,7 +717,7 @@ def _save(ops, con, cfg, new, rt, now):
         check(
             item["state"] != "sending", "Eine Nachricht wird gerade gesendet. Bitte gleich erneut speichern."
         )
-        if item["watch"] in invalid or new["mode"] != "live":
+        if item["watch"] in invalid or not _permitted(new, item):
             history(rt, now, item, "dismissed")
         else:
             pending.append(item)
@@ -835,10 +851,12 @@ def _claim(ops, now):
                 history(rt, now, item, "unknown")
                 dirty = True
         chosen = None
-        if cfg["mode"] == "live" and rt.get("pause", 0) <= now:
+        if cfg["mode"] in ("live", "selective") and rt.get("pause", 0) <= now:
             quiet = _quiet(cfg, now)
             for item in sorted(rt["queue"], key=lambda x: -x["priority"]):
                 if item["state"] != "waiting" or item["next"] > now or quiet and item["priority"] < 4:
+                    continue
+                if not _permitted(cfg, item):
                     continue
                 chosen = item
                 item.update(state="sending", next=now, attempts=item["attempts"] + 1)
@@ -941,7 +959,7 @@ def handle(action, payload, ctx):
                 history(rt, now, item, "dismissed")
                 message = "Nachricht verworfen."
             else:
-                check(item["state"] in ("failed", "unknown") and cfg["mode"] == "live")
+                check(item["state"] in ("failed", "unknown") and _permitted(cfg, item))
                 item.update(state="waiting", attempts=0, next=now)
                 history(rt, now, item, "retry")
                 message = "Nachricht erneut vorgemerkt."
@@ -954,7 +972,7 @@ def handle(action, payload, ctx):
             message = "Probelauf ohne Versand durchgeführt."
         elif action == "test":
             cat = _find(cfg["categories"], payload.get("id"))
-            check(cfg["mode"] == "live" and cat["enabled"], "Zuerst Versand und Kategorie aktivieren.")
+            check(cfg["mode"] in ("live", "selective") and cat["enabled"], "Zuerst Versand und Kategorie aktivieren.")
         else:
             raise ValueError("Unbekannte ntfy-Aktion.")
         if action not in ("check", "test"):

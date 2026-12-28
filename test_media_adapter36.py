@@ -249,6 +249,71 @@ class Adapter(unittest.TestCase):
         self.call(req, "unknown")
         self.runner.run_tdarr.assert_called_once()
 
+    def test_tdarr_integer_template_edges_and_locked_margin(self):
+        bounds = dict(max_files=(1, 3), max_source_gib=(1, 50), cache_limit_gib=(11, 150),
+                      min_free_gib=(200, 100000), min_age_hours=(24, 87600),
+                      min_saving_percent=(15, 99), finalization_minutes=(10, 59))
+        for key, (low, high) in bounds.items():
+            for value in (low, high, low - 1, high + 1, True, float(low), str(low), None):
+                with self.subTest(key=key, value=value):
+                    req = self.req("tdarr_video")
+                    req["template"]["params"][key] = value
+                    if type(value) is int and value in (low, high):
+                        adapter.validate(req, self.plan, self.clock())
+                    else:
+                        self.call(req, "failed")
+        req = self.req("tdarr_video")
+        req["template"]["params"]["cache_margin_gib"] = 9
+        self.call(req, "failed")
+        self.assertFalse(self.journal.exists())
+        self.runner.Chain.assert_not_called()
+
+    def test_tdarr_controller_rejects_ambiguous_types_missing_or_invalid_thresholds(self):
+        params = self.tasks["tdarr_video"]["params"]
+        gib = 2**30
+        invalid = dict(enabled=[1, False], max_files=[True, 1.0, 0, 4],
+                       max_source_bytes=[True, 0, 1.5, 50 * gib + 1],
+                       cache_limit_bytes=[float(150 * gib), 150 * gib - 1, 150 * gib + 1],
+                       free_reserve_bytes=[float(200 * gib), 200 * gib - 1, 200 * gib + 1],
+                       minimum_age_seconds=[86400.0, 86399, float("inf")],
+                       minimum_saving_ratio=[True, .149999999, 1.0, float("inf"), float("nan")])
+        for key, values in invalid.items():
+            without = {k: v for k, v in self.cfg.items() if k != key}
+            for config in [without, *(dict(self.cfg, **{key: v}) for v in [None, "1", *values])]:
+                with self.subTest(key=key, value=config.get(key, "missing")):
+                    with patch.object(adapter, "read", return_value=config), self.assertRaises(ValueError):
+                        adapter.tdarr_policy(params)
+        adapter.TDARR.chmod(0o644)
+        with self.assertRaises(ValueError):
+            adapter.tdarr_policy(params)
+
+    def test_tdarr_controller_at_limits_can_run_without_rounding(self):
+        req = self.req("tdarr_video")
+        req["template"]["params"].update(min_age_hours=87600, min_saving_percent=99)
+        adapter.commit(adapter.TDARR, dict(self.cfg, max_files=3, max_source_bytes=50 * 2**30,
+                                           minimum_age_seconds=87600 * 3600, minimum_saving_ratio=.99))
+        self.prerequisites("tdarr_video")
+        self.call(req, "done")
+        self.runner.run_tdarr.assert_called_once()
+
+    def test_tdarr_stricter_draft_and_native_veto_prevent_dispatch(self):
+        for changes, host in (
+            ({"cache_limit_gib": 149}, {}), ({"min_free_gib": 201}, {}),
+            ({"cache_limit_gib": 149}, {"cache_limit_bytes": 149 * 2**30}),
+            ({"min_free_gib": 201}, {"free_reserve_bytes": 201 * 2**30}),
+            ({"min_age_hours": 25}, {"minimum_age_seconds": 25 * 3600 - 1}),
+            ({"min_saving_percent": 20}, {"minimum_saving_ratio": .1999999999}),
+            ({"max_source_gib": 45}, {"max_source_bytes": 45 * 2**30 + 1}),
+            ({}, {"enabled": False}), ({}, {"max_files": True}),
+        ):
+            with self.subTest(changes=changes, host=host):
+                adapter.commit(adapter.TDARR, dict(self.cfg, **host))
+                req = self.req("tdarr_video")
+                req["template"]["params"].update(changes)
+                self.prerequisites("tdarr_video")
+                self.call(req, "unknown")
+                self.runner.run_tdarr.assert_not_called()
+
     def test_safe_and_unverified_folder_deferral(self):
         req = self.req("lidarr_files")
         for attempted, expected in ((True, "unknown"), (False, "deferred")):
@@ -260,6 +325,77 @@ class Adapter(unittest.TestCase):
         self.prerequisites("lidarr_files")
         self.native.run_folder_scan.return_value = dict(state="deferred_new_reason", may_be_running=False)
         self.call(req, "unknown")
+
+    def test_readarr_prior_runtime_is_not_an_authorization_or_a_success(self):
+        task = dict(id=19, interval=1440, previous_seconds=50037.2)
+        proof = dict(state="deferred_readarr_previous_runtime", native_task=task,
+                     scan_success_verified=False, may_be_running=False)
+        for duration in (50037.2, 1800, 1799):
+            self.prerequisites("readarr_files")
+            self.native.run_folder_scan.return_value = dict(proof, native_task=dict(task, previous_seconds=duration))
+            self.call(self.req("readarr_files"), "deferred")
+        # A verified no-dispatch allows the next job, never a repeated Readarr POST.
+        self.call(self.req("readarr_files"), "deferred")
+        self.assertEqual(self.native.run_folder_scan.call_count, 3)
+        self.call(self.req("bookorbit_audiobooks"), "done")
+        for name in ("lidarr_files", "bookshelf_files", "chaptarr_files"):
+            self.prerequisites(name)
+            self.call(self.req(name), "unknown")
+        for change in (dict(command_id=42), dict(scan_success_verified=True),
+                       dict(stage="lidarr_rescan"), dict(may_be_running=True),
+                       dict(dispatch_attempted=True), dict(submission_intent=True),
+                       dict(status="blocked"), dict(native_task=None),
+                       dict(native_task=dict(task, interval=1)), dict(native_task=dict(task, id=True)),
+                       dict(native_task=dict(task, previous_seconds=float("inf"))),
+                       dict(native_task=dict(task, previous_seconds=-1)),
+                       dict(native_task=dict(task, previous_seconds=True))):
+            with self.subTest(change=change):
+                self.prerequisites("readarr_files")
+                self.native.run_folder_scan.return_value = dict(proof, **change)
+                self.call(self.req("readarr_files"), "unknown")
+        # A conflicting callback from the same invocation overrides a later summary.
+        def dispatched(*args):
+            self.native.receipt(dict(state="started", command_id=42, may_be_running=True))
+            return proof
+        self.prerequisites("readarr_files")
+        self.native.run_folder_scan.side_effect = dispatched
+        self.call(self.req("readarr_files"), "unknown")
+
+    def test_readarr_native_deferral_never_masks_an_attempt(self):
+        state = "deferred_native_scheduled"
+        proof = dict(state=state, may_be_running=False)
+        for change, expected in (({}, "deferred"), (dict(command_id=42), "unknown"),
+                                 (dict(state="deferred_book_pilot"), "unknown"),
+                                 (dict(reason="deadline_no_safe_cancel"), "unknown"),
+                                 (dict(status="failed"), "unknown")):
+            self.prerequisites("readarr_files")
+            self.native.run_folder_scan.return_value = dict(proof, **change)
+            self.call(self.req("readarr_files"), expected)
+        for earlier in (dict(may_be_running=True), dict(submission_intent=True), dict(command_id=42)):
+            self.prerequisites("readarr_files")
+            def deferred(*args):
+                self.native.receipt(earlier)
+                return proof
+            self.native.run_folder_scan.side_effect = deferred
+            self.call(self.req("readarr_files"), "unknown")
+
+    def test_readarr_blocked_then_failed_cannot_be_relabelled(self):
+        self.prerequisites("readarr_files")
+        self.native.run_folder_scan.return_value = dict(
+            state="blocked", command_id=42, reason="deadline_no_safe_cancel", may_be_running=True)
+        self.call(self.req("readarr_files"), "unknown")
+        self.native.run_folder_scan.return_value = dict(
+            state="failed", command_id=42, may_be_running=False, scan_success_verified=False)
+        self.call(self.req("readarr_files"), "unknown")
+        self.native.run_folder_scan.assert_called_once()
+        self.call(self.req("bookorbit_audiobooks"), "unknown")
+        self.native.run_book.assert_not_called()
+        for change in (dict(state="failed"), dict(state="completed", status="failed"),
+                       dict(state="completed", reason="deadline_no_safe_cancel"),
+                       dict(state="completed", scan_success_verified=False)):
+            self.prerequisites("readarr_files")
+            self.native.run_folder_scan.return_value = dict(command_id=42, may_be_running=False, **change)
+            self.call(self.req("readarr_files"), "unknown")
 
     def test_throttled_providers_suppress_upgrade(self):
         self.prerequisites("bazarr_missing_movies")
@@ -328,6 +464,26 @@ class Adapter(unittest.TestCase):
                 self.host.phase.return_value=dict(reply,state=reason)
                 self.host.inspect_engine.return_value=reply
                 self.call(self.req("neutarr_evening"),wanted)
+
+    def test_no_neutarr_dispatch_requires_second_read_and_quiet_lidarr(self):
+        self.clock.return_value = self.at("20:00")
+        idle = dict(run_id=str(self.date), open_jobs=[], phases=[])
+        for reason in ("outside_window", "lease_closed"):
+            self.host.phase.return_value = dict(idle, state=reason)
+            for change, expected in (({}, "deferred"), ({"open_jobs": [1]}, "unknown"),
+                                     ({"run_id": "2030-10-10"}, "unknown"),
+                                     ({"phases": [dict(phase="evening")]}, "unknown")):
+                self.prerequisites("neutarr_evening")
+                self.host.inspect_engine.return_value = dict(idle, **change)
+                self.call(self.req("neutarr_evening"), expected)
+        full = dict(idle, phases=[dict(phase="evening", finished=self.at("19:58"), reason="window_closed")])
+        self.host.inspect_engine.return_value = full
+        for step, expected in ((dict(status="deferred"), "deferred"),
+                               (dict(status="deferred", may_be_running=True), "unknown"),
+                               (dict(status="blocked"), "unknown")):
+            self.prerequisites("neutarr_evening")
+            self.host.phase.return_value = dict(full, state="window_closed", lidarr_before=step)
+            self.call(self.req("neutarr_evening"), expected)
 
     def test_neutarr_cannot_expand_or_fake_fixed_lease_or_post_backup_window(self):
         self.clock.return_value = self.at("01:45")

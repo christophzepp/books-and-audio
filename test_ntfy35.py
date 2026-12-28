@@ -215,6 +215,63 @@ class Controller(unittest.TestCase):
         self.step(60)
         self.assertFalse(n.runtime(self.ops)["queue"])
 
+    def test_selective_observation_preserves_cursor_and_does_not_replay(self):
+        self.cfg["mode"] = "selective"
+        self.save()
+        self.step()
+        self.ops.notify("one", "Vor Übergabe", "critical")
+        self.step(60)
+        cursor = self.ops.get("ntfy35.source.books")
+        self.assertEqual(self.action("state")["history"][0]["state"], "observed")
+        self.assertFalse(n.runtime(self.ops)["queue"])
+        self.w["send"] = True
+        self.save()
+        self.assertEqual(cursor, self.ops.get("ntfy35.source.books"))
+        self.step(60)
+        self.assertFalse(n.runtime(self.ops)["queue"])
+        self.ops.notify("two", "Nach Übergabe", "critical")
+        self.step(60)
+        self.assertEqual([x["body"] for x in n.runtime(self.ops)["queue"]], ["Nach Übergabe"])
+        self.w["send"] = False
+        self.save()
+        self.assertFalse(n.runtime(self.ops)["queue"])
+        self.assertEqual(self.action("state")["history"][0]["state"], "dismissed")
+        self.assertGreater(self.ops.get("ntfy35.source.books")["seq"], cursor["seq"])
+
+    def test_selective_overlapping_observer_cannot_suppress_delivery(self):
+        self.cfg["mode"] = "selective"
+        self.cfg["watches"].append(dict(self.w, id="other", send=True))
+        self.save()
+        self.step()
+        self.step()
+        self.ops.notify("example", "test", "info")
+        with patch.object(n, "publish", return_value=("sent", 0)) as sent:
+            self.step(60)
+            self.step(1)
+            self.assertEqual([x["watch"] for x in n.runtime(self.ops)["queue"]], ["other"])
+            self.step(1)
+            sent.assert_called_once()
+
+    def test_selective_validates_permission_target_and_retry(self):
+        self.cfg["mode"] = "selective"
+        self.w["send"] = 1
+        with self.assertRaises(ValueError):
+            self.save()
+        self.w["send"] = True
+        self.cfg["url"] = ""
+        with self.assertRaises(ValueError):
+            self.save()
+        self.cfg["url"] = "https://n.test"
+        ident = self.enqueue()
+        rt = n.runtime(self.ops)
+        rt["queue"][0]["watch"] = "missing"
+        self.ops.put(n.RUNTIME, rt)
+        self.assertIsNone(n._claim(self.ops, self.now)[1])
+        rt["queue"][0]["state"] = "failed"
+        self.ops.put(n.RUNTIME, rt)
+        with self.assertRaises(ValueError):
+            self.action("retry", id=ident)
+
     def test_quiet_hours_and_priority(self):
         self.cfg.update(quiet_start="22:00", quiet_end="06:00")
         self.enqueue()

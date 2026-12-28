@@ -22,14 +22,14 @@ INTEGRATION33.html INTEGRATION33.csv PARITY33-INVENTAR.md PARITY33-BEETS.md
 PARITY33-BIBLIOTHEK.md TESTBETRIEB33.md ENTWICKLUNG34.md NTFY35.md RELEASES35.md HOST-NTFY35.md
 PARITY31-ARR.md PARITY31-BEETS.md PARITY31-MCP.md PARITY31-KATALOG.md PARITY31-DATENBANK.md
 INTEGRATION31.csv INTEGRATION31.html ORIGINALMODULE.md INTEGRATION24.md
-BETA36.md DOCKGE.md BETRIEB.md DIENSTE26.md HOST22.md MIGRATION22.md RESTORE.md
+BETA36.md NACHTLAUF37.md DOCKGE.md BETRIEB.md DIENSTE26.md HOST22.md MIGRATION22.md RESTORE.md
 AI22.md BETA30.md BETA27.md BETA28.md LIDARR29.md CARDCAL26.md LIVETV26.md DAV26.md
 TRACKING.md TRACKING26.md SERIES22.md MUSIC22.md
 CARE23.md CARE24.md CARE25.md DISCOVERY23.md DISCOVERY24.md DISCOVERY25.md
 IMPORTS23.md IMPORTS24.md IMPORTS25.md DIREKT25.md CODECTOOLS25.md
 """.split()
 CHECKS = """
-test_night36.py test_media_plan36.py test_media_adapter36.py test_host36.py test_probe36.py test_protection36.py
+test_night36.py test_media_plan36.py test_media_adapter36.py test_host36.py test_probe36.py test_protection36.py test_protected37.py
 test_catalogue33.py test_inventory33.py test_library33.py test_music_blocks33.py
 test_connections34.py test_care34.py test_library34.py
 test_ntfy35.py test_ntfy_host35.py test_ntfy_apps35.py test_ntfy_inputs35.py test_releases35.py
@@ -69,7 +69,7 @@ def files(root):
         yield name, body
     # Optional, separately installed Linux reporters, never copied into the image.
     for name in ("collector.py", "observer36.py", "backup_meta.py", "books-kernel35.service", "books-kernel35.timer",
-                 "books-meta35.service", "books-meta35.timer", "README.md"):
+                 "books-meta35.service", "books-meta35.timer", "books-night37.service", "books-night37.timer", "README.md"):
         path = "host_ntfy35/" + name
         yield path, asset(root, path)
     for name in EXTRA:

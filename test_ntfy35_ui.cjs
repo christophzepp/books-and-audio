@@ -100,6 +100,46 @@ browser('Testversand erfordert eine aktivierte Kategorie, Live-Betrieb und bewus
   await press('Testnachricht senden',row('infra'));
   assert.deepEqual(calls[1],{op:'ntfy35_test',p:{revision:'rev1',id:'infra',confirm:true}});
 });
+browser('Einzelfreigabe behält Beobachtung, zählt nur aktive Freigaben und setzt geänderte Ziele zurück',async t=>{
+  const s=state();
+  s.config.watches.push({...s.config.watches[0],id:'pause',enabled:false,send:true});
+  const {calls,press,change,input,row,asked,root}=await mount(t,s);
+  assert.ok(input('send',row('docker')).parentElement.hidden);
+  change('mode','selective');
+  assert.equal(input('send',row('docker')).parentElement.hidden,false);
+  assert.equal(input('send',row('docker')).checked,false);
+  assert.match(row('docker').firstChild.textContent,/Nur beobachten/);
+  change('send',true,row('docker'));
+  await press('Prüfung hinzufügen');
+  await press('Änderungen speichern');
+  assert.match(asked[0][0],/Versandfreigabe · 1/);
+  const list=calls[1].p.config.watches;
+  assert.equal(list[0].send,true);
+  assert.equal(list[2].send,undefined);
+  assert.match(root.textContent,/Für Versand freigegeben/);
+  change('kind','github',row('docker'));
+  assert.equal(input('send',row('docker')).checked,false);
+  change('send',true,row('docker'));
+  change('target','firma/projekt',row('docker'));
+  assert.equal(input('send',row('docker')).checked,false);
+  change('mode','live');
+  assert.ok(input('send',row('docker')).parentElement.hidden);
+});
+browser('Versand je Prüfung benötigt eine Adresse und bestätigt Testnachrichten sowie erneute Versuche',async t=>{
+  const s=state('selective');
+  s.queue=[{id:'q',category:'infra',state:'failed',title:'Test',attempts:1}];
+  const {calls,press,button,change,root,agree,asked}=await mount(t,s);
+  assert.equal(button('Testnachricht senden').disabled,false);
+  assert.equal(button('Erneut versuchen').disabled,false);
+  agree(false);
+  await press('Testnachricht senden');
+  await press('Erneut versuchen');
+  assert.equal(asked.length,2);
+  change('url','');
+  await press('Änderungen speichern');
+  assert.match(root.textContent,/HTTPS-Adresse/);
+  assert.equal(calls.length,1);
+});
 browser('Entwürfe bleiben bei Tabwechsel erhalten. Navigation, Neu laden und ungespeicherte Testläufe sind geschützt.',async t=>{
   const {w,root,press,change,calls,input,agree,button}=await mount(t);
   await press('Verbindung');

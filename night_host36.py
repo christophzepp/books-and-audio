@@ -165,38 +165,160 @@ def snapshot(read=read_fixed, units=system_units):
         doc["phases"] = phases(read("/usr/local/lib/media-nightly/runner.py"))
     except (OSError, SyntaxError, ValueError, TypeError, RecursionError):
         pass
-    # Return only the numerical policy needed to compare the GUI with the running host.
-    for prefix, path, keys in (
-        ("tdarr", "/etc/tdarr-nightly.json", ("enabled","max_files","max_source_bytes","cache_limit_bytes",
-                                             "free_reserve_bytes","minimum_age_seconds","minimum_saving_ratio")),
-        ("maintenance","/etc/snapraid-guard/maintenance.json", ("enabled","weekly_scrub_day")),
-        ("guard","/etc/snapraid-guard/config.json", ("sync_enabled",)),
-    ):
+    observed = protected_sample(read)
+    source = "direct"
+    now = int(time.time())
+    if not observed["settings"] and "last" not in observed:
+        source = "unknown"
         try:
-            values = json.loads(read(path))
-            doc["settings"][prefix] = {k:values[k] for k in keys if k in values and
-                    type(values[k]) in (int,float,bool) and 0 <= values[k] <= 2**53}
-            if prefix=="maintenance":
-                date = values.get("one_time_full_scrub") or {}
-                if (isinstance(date,dict) and re.fullmatch(r"\d{4}-\d\d-\d\d",str(date.get("date")))
-                        and CLOCK.fullmatch(str(date.get("not_before")))):
-                    doc["settings"]["full"] = dict(date=date["date"],not_before=date["not_before"])
-        except (ValueError, OSError, TypeError, AttributeError):
+            candidate = json.loads(read(SUMMARY), object_pairs_hook=unique)
+            if (type(candidate.get("version")) is int and candidate["version"] == 1
+                    and type(candidate.get("timestamp")) is int
+                    and 0 <= now - candidate["timestamp"] <= MAX_AGE):
+                observed = clean_sample(candidate)
+                source = "collector"
+        except (ValueError, TypeError, OSError, AttributeError, RecursionError):
             pass
-    try:
-        log=json.loads(read("/var/lib/media-nightly/active.json"))
-        if isinstance(log,dict) and log.get("status") in ("blocked","blocked_inflight"):
-            phases_seen=log.get("phases",[])
-            if isinstance(phases_seen,list) and phases_seen and isinstance(phases_seen[-1],dict):
-                last=phases_seen[-1]
-                if (last.get("name") in doc["phases"] and last.get("status") in ("blocked","blocked_inflight")
-                        and type(last.get("may_be_running")) is bool):
-                    doc["blocked"]=dict(id=last["name"],inflight=last["may_be_running"])
-    except (ValueError,OSError,TypeError):
-        pass
-    doc["timestamp"] = int(time.time())
+    doc["settings"] = observed["settings"]
+    doc["settings_source"] = source
+    if observed["settings"]:
+        doc["settings_at"] = observed["timestamp"]
+    last = observed.get("last")
+    if last:
+        doc["last"] = last
+        if last["status"] in ("blocked","blocked_inflight") and (
+                last["phase"] in doc["phases"] or last["phase"] == "neutarr_tail"):
+            doc["blocked"] = dict(id=last["phase"], inflight=last["inflight"])
+    doc["timestamp"] = now
     return doc
 
 
-if __name__ == "__main__":
-    print(json.dumps(snapshot(), allow_nan=False))
+SUMMARY = "/run/books-night37/summary.json"
+MAX_AGE = 60
+SOURCES = {
+    "tdarr": ("/etc/tdarr-nightly.json", ("enabled","max_files","max_source_bytes","cache_limit_bytes",
+                                         "free_reserve_bytes","minimum_age_seconds","minimum_saving_ratio")),
+    "maintenance": ("/etc/snapraid-guard/maintenance.json", ("enabled","weekly_scrub_day")),
+    "guard": ("/etc/snapraid-guard/config.json", ("sync_enabled",)),
+}
+
+
+def unique(pairs):
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError()
+    return values
+
+
+def public_last(last):
+    """Send only identifiers, timestamps and closed-set state. Never return log messages."""
+    if type(last) is not dict or last.get("status") not in (
+            "running","blocked","blocked_inflight","completed","completed_with_deferrals"):
+        return None
+
+    def safe(key, pattern):
+        value = last.get(key)
+        return value if type(value) is str and re.fullmatch(pattern, value) else ""
+
+    return dict(status=last["status"], started=safe("started",r"[0-9T.:+Z-]{16,40}"),
+                finished=safe("finished",r"[0-9T.:+Z-]{16,40}"),
+                phase=safe("phase",r"[a-z][a-z0-9_-]{0,62}"),
+                reason=safe("reason",r"[a-z][a-z0-9_]{0,75}"),
+                inflight=last["status"]=="blocked_inflight" or last.get("inflight") is not False)
+
+
+def summarize_run(log):
+    if type(log) is not dict:
+        return None
+    phases = log.get("phases")
+    last = phases[-1] if type(phases) is list and phases and type(phases[-1]) is dict else {}
+    extra = log.get("neutarr")
+    tail = extra.get("tail") if type(extra) is dict else None
+    if type(tail) is dict and tail.get("status") in ("running","blocked","blocked_inflight","deferred"):
+        last = dict(tail, name="neutarr_tail")
+    outstanding = (type(phases) is not list or any(type(p) is not dict or
+                   p.get("may_be_running") is not False for p in phases))
+    return public_last(dict(status=log.get("status"), started=log.get("started"),
+                            finished=log.get("finished"), phase=last.get("name"),
+                            reason=last.get("reason") or last.get("state"),
+                            inflight=outstanding or last.get("status") in ("running","blocked_inflight")
+                            or last.get("may_be_running",False) is not False or bool(last.get("open_jobs"))))
+
+
+def clean_sample(raw):
+    result = dict(version=1, timestamp=raw["timestamp"], settings={})
+    settings = raw.get("settings")
+    if type(settings) is not dict:
+        raise ValueError()
+    for prefix, (_, keys) in SOURCES.items():
+        values = settings.get(prefix)
+        if type(values) is not dict:
+            continue
+        selected = {}
+        for key in keys:
+            v = values.get(key)
+            if key in ("enabled","sync_enabled"):
+                valid = type(v) is bool
+            else:
+                valid = (type(v) is int or (key=="minimum_saving_ratio" and type(v) is float)) and 0 <= v <= 2**53
+            if valid:
+                selected[key] = v
+        if selected:
+            result["settings"][prefix] = selected
+    full = settings.get("full")
+    if (type(full) is dict and re.fullmatch(r"\d{4}-\d\d-\d\d",str(full.get("date")))
+            and CLOCK.fullmatch(str(full.get("not_before")))):
+        result["settings"]["full"] = dict(date=str(full["date"]),not_before=str(full["not_before"]))
+    last = public_last(raw.get("last"))
+    if last:
+        result["last"] = last
+    return result
+
+
+def protected_sample(read=read_fixed):
+    def get(path):
+        try:
+            value = json.loads(read(path),object_pairs_hook=unique)
+            if isinstance(value,dict):
+                return value
+        except (ValueError, OSError, TypeError, RecursionError):
+            pass
+        return {}
+    stamp = int(time.time())
+    settings = {key:get(spec[0]) for key,spec in SOURCES.items()}
+    settings["full"] = settings["maintenance"].get("one_time_full_scrub")
+    last = summarize_run(get("/var/lib/media-nightly/active.json"))
+    return clean_sample(dict(timestamp=stamp,settings=settings,last=last))
+
+
+def collect():
+    """Root-only systemd oneshot. Its private runtime directory is on tmpfs."""
+    import tempfile
+    folder = os.path.dirname(SUMMARY)
+    st = os.lstat(folder)
+    if (os.geteuid() != 0 or st.st_uid != 0 or not stat.S_ISDIR(st.st_mode)
+            or stat.S_IMODE(st.st_mode) != 0o750 or st.st_gid != os.getegid()):
+        raise PermissionError()
+    sample = protected_sample()
+    data = json.dumps(sample, allow_nan=False).encode()
+    with tempfile.NamedTemporaryFile(dir=folder,delete=False) as handle:
+        try:
+            handle.write(data)
+            handle.flush()
+            os.fchmod(handle.fileno(),0o640)
+            os.replace(handle.name,SUMMARY)
+        finally:
+            if os.path.exists(handle.name):
+                os.unlink(handle.name)
+    if any(len(sample["settings"].get(k,{})) != len(spec[1]) for k,spec in SOURCES.items()):
+        raise ValueError("Protected settings incomplete")
+
+
+if __name__=="__main__":
+    import sys
+    if sys.argv[1:] == ["--collect"]:
+        collect()
+    elif len(sys.argv)==1:
+        print(json.dumps(snapshot(), allow_nan=False))
+    else:
+        sys.exit(2)

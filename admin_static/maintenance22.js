@@ -136,7 +136,8 @@ window.BAmaintenance22=async function(root,call){
     if(target==='bookorbit'&&key==='library_id')return [1,2147483647];
     if(target==='tdarr'){
       if(['max_files','max_source_gib'].includes(key))return [1,v];
-      const maxima={min_age_hours:87600,min_saving_percent:99,finalization_minutes:59};
+      if(key==='cache_limit_gib')return [11,v];
+      const maxima={min_free_gib:100000,min_age_hours:87600,min_saving_percent:99,finalization_minutes:59};
       if(Object.hasOwn(maxima,key))return [v,maxima[key]];
     }
     return null;
@@ -215,7 +216,10 @@ window.BAmaintenance22=async function(root,call){
     if(ref){
       create(box,'h3','Vorgaben des Originalmoduls');
       help(box,'Gesperrte Felder sind feste Prüfvorgaben. Anpassungen müssen innerhalb der angegebenen Grenzen liegen. Jede Änderung der Vorlage erfordert eine passende Hostfreigabe.');
-      if(ref.target==='tdarr')help(box,'Der Tdarr-Controller muss mindestens dieselben Grenzen für Anzahl, Größe, Alter und Ersparnis einhalten. Bei aktiver oder ungeklärter Wiedergabe wartet die Aufgabe.');
+      if(ref.target==='tdarr'){
+        help(box,'Der Tdarr-Controller muss mindestens dieselben Grenzen für Anzahl, Größe, Alter und Ersparnis einhalten. Bei aktiver oder ungeklärter Wiedergabe wartet die Aufgabe.');
+        help(box,'Der aktuelle Controller verwendet fest 150 GiB Cache und 200 GiB freien Platz. Bei abweichenden Werten im Entwurf bleibt die Ausführung gesperrt, bis der Server die strengeren Grenzen unterstützt.');
+      }
       if(ref.target==='bookorbit')help(box,'Je Bibliotheks-ID ist nur ein Scan pro Nacht zulässig.');
       const read=parameterFields(box,params,ref);
       return ()=>{
@@ -344,26 +348,80 @@ window.BAmaintenance22=async function(root,call){
       c.tasks.filter(t=>t.enabled&&(t.target===key||t.target.endsWith('/'+key))).map(t=>t.start).join(', ')||'–'
     ]));
   }
+  function lastNight(parent,last){
+    if(!last)return;
+    const when=value=>{
+      const ms=Date.parse(value);
+      return Number.isFinite(ms)?new Date(ms).toLocaleString('de-DE',{timeZone:'Europe/Berlin',dateStyle:'medium',timeStyle:'medium'}):'–';
+    };
+    const labels={blocked:'Blockiert',blocked_inflight:'Blockiert bei ungeklärtem Auftrag',running:'Läuft',
+      completed:'Abgeschlossen',completed_with_deferrals:'Mit Rückstellungen abgeschlossen',failed:'Fehlgeschlagen'};
+    create(parent,'h3','Letzter Nachtlauf auf dem Server');
+    const label=Object.hasOwn(labels,last.status)?labels[last.status]:last.status||'Unbekannt';
+    create(parent,'strong',label);
+    help(parent,'Start '+when(last.started)+' · Ende '+when(last.finished)+' · Berliner Zeit');
+    if(last.phase||last.reason)create(parent,'p',[last.phase&&'Phase '+last.phase,last.reason&&'Grund '+last.reason].filter(Boolean).join(' · '));
+    if(last.phase==='readarr_files'&&last.reason==='deadline_no_safe_cancel'){
+      help(parent,'Readarr hat das Zeitlimit überschritten. Der Scan ließ sich nicht sicher abbrechen.');
+      if(last.status==='blocked'&&last.inflight===false){
+        help(parent,'Der Server meldet keinen offenen Auftrag mehr. Der letzte Nachtlauf bleibt als fehlgeschlagen vermerkt.');
+      }
+    }
+    if(last.inflight)create(parent,'p','Ein Auftrag ist möglicherweise noch aktiv. Prüfe den Dienst vor einem erneuten Start.','notice');
+  }
+  function protectedValues(info,comparison,display){
+    const box=card(root,'Geschützte Servereinstellungen');
+    const source=info.source==='collector'?'Lokaler Prüfbericht':info.source==='direct'?'Direkt vom Server':'Messwerte fehlen';
+    help(box,source+(Number.isFinite(info.timestamp)?' · '+date(info.timestamp)+' · '+data.config.zone:''));
+    help(box,'Die Freigaben unter „Zeiten & Vorschau“ beschreiben den erwarteten Zustand. Die Übernahme ändert weder Serverrechte noch die Einplanung von „tdarr_video“. Die Tdarr-Grenzen bearbeitest du unter „Aufgaben“.');
+    const rows=info.rows||[],different=rows.filter(r=>r.state==='different');
+    comparison(box,rows,['Einstellung','Sollwert','Serverwert','Vergleich']);
+    if(info.reason)create(box,'p',info.reason,'notice');
+    const complete=rows.length===10&&new Set(rows.map(r=>r.id)).size===10&&rows.every(r=>['match','different'].includes(r.state));
+    if(data.config.mode!=='compare'||!complete||!different.length||different.length!==info.changes||
+        typeof info.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(info.fingerprint))return;
+    const summary=different.map(r=>(r.label||r.id)+' '+display(r.expected,r.id)+' → '+display(r.actual,r.id)).join(' · ');
+    button(actions(box),'Serverwerte in Entwurf übernehmen',async()=>{
+      if(!await confirmation('Serverwerte in den Entwurf übernehmen?',summary+'. Die Servereinstellungen und die Ausführung bleiben unverändert.','Entwurf speichern'))return;
+      if(!box.isConnected||data.night36?.protected37!==info)return;
+      await changes('protected37',{confirm:true,fingerprint:info.fingerprint});
+      if(tab==='night'){
+        const notice=create(root,'p','Serverwerte im Entwurf gespeichert. Der Zeitplan auf dem Server bleibt unverändert.','notice success');
+        notice.setAttribute('role','status');
+        root.prepend(notice);
+        notice.scrollIntoView?.({block:'nearest'});
+      }
+    },true);
+  }
   function night(){
     const n=data.night36,c=data.config;
     const overview=card(root,'Nachtlauf im Vergleich');
     help(overview,'Medienplan in '+c.zone+' · Geschützte Termine in Berliner Ortszeit. Sicherung, SnapRAID und Speicherwartung bleiben auf dem Host gesteuert.');
     const states={match:'Stimmt überein',different:'Abweichung',unavailable:'Nicht prüfbar',missing:'Fehlt',extra:'Zusätzlich',disabled:'Pausiert'};
-    const display=value=>value===true?'Ja':value===false?'Nein':Array.isArray(value)?value.join(', '):value===''?'–':value;
-    for(const gap of n.gaps||[])create(overview,'p',gap,'notice');
-    for(const [title,entries] of [['Geschützte Hosttermine',n.actual],['Medienaufgaben',n.media]]){
-      if(!entries?.length)continue;
-      const group=create(overview,'details','','record');
-      group.open=entries.length<=6;
-      const count=entries.filter(item=>item.state==='match').length;
-      create(group,'summary',title+' · '+count+' von '+entries.length+' stimmen überein');
-      const body=table(group,['Vorgang','Erwartet','Festgestellt','Vergleich'],entries.map(r=>[
-        r.label||r.id,display(r.expected),display(r.actual),''
+    function display(value,id){
+      if(id==='maintenance.weekly_scrub_day'&&Number.isInteger(value)&&weekdays[value])return weekdays[value][1];
+      return value===true?'Ja':value===false?'Nein':Array.isArray(value)?value.join(', '):value===''?'–':value;
+    }
+    function comparison(group,entries,head=['Vorgang','Erwartet','Festgestellt','Vergleich']){
+      const body=table(group,head,entries.map(r=>[
+        r.label||r.id,display(r.expected,r.id),display(r.actual,r.id),''
       ]));
       entries.forEach((entry,i)=>{
         const status=body.rows[i].cells[3];
         create(status,'span',states[entry.state]||entry.state,entry.state==='match'?'badge good':'badge warning');
       });
+    }
+    lastNight(overview,n.protected37?.last);
+    for(const gap of n.gaps||[])create(overview,'p',gap,'notice');
+    const protectedIds=new Set(n.protected37?.rows?.map(row=>row.id));
+    const actual=n.actual?.filter(row=>!protectedIds.has(row.id));
+    for(const [title,entries] of [['Geschützte Hosttermine',actual],['Medienaufgaben',n.media]]){
+      if(!entries?.length)continue;
+      const group=create(overview,'details','','record');
+      group.open=entries.length<=6;
+      const count=entries.filter(item=>item.state==='match').length;
+      create(group,'summary',title+' · '+count+' von '+entries.length+' stimmen überein');
+      comparison(group,entries);
     }
     if(n.calendar?.length){
       const calendar=create(overview,'details','','record');
@@ -378,6 +436,7 @@ window.BAmaintenance22=async function(root,call){
         help(rules,description);
       }
     }
+    if(n.protected37)protectedValues(n.protected37,comparison,display);
     const preset=n.preset;
     if(!preset)return;
     const box=card(root,'Vorlage für den Nachtlauf');
@@ -471,8 +530,17 @@ window.BAmaintenance22=async function(root,call){
     if(n?.protection){
       create(box,'h3','Sicherung, SnapRAID und Speicherwartung');
       help(box,'Diese Angaben dienen der Vorschau und dem Vergleich. Die Timer auf dem Host bleiben unverändert. Laufende Wartung sperrt betroffene Aufgaben weiterhin.');
-      const labels=Object.fromEntries(Object.keys(n.protection).map(key=>[key,n.fields?.[key]||key]));
-      readProtection=settings(box,labels,n.protection,true);
+      const expected=['expect_storage_enabled','expect_sync_enabled','expect_tdarr_enabled'];
+      const labels=keys=>Object.fromEntries(keys.map(key=>[key,n.fields?.[key]||key]));
+      const schedule=settings(box,labels(Object.keys(n.protection).filter(key=>!expected.includes(key))),n.protection,true);
+      const switches=expected.filter(key=>typeof n.protection[key]==='boolean');
+      readProtection=schedule;
+      if(switches.length){
+        create(box,'h3','Erwartete Freigaben auf dem Server');
+        help(box,'Die Schalter ändern den Sollvergleich. Ob eine Aufgabe ausgeführt werden darf, entscheidet der Server.');
+        const permissions=settings(box,labels(switches),n.protection,true);
+        readProtection=()=>({...schedule(),...permissions()});
+      }
     }
     if(!locked())button(actions(box),'Zeitgrenzen speichern',()=>{
       const settings=readTimes();

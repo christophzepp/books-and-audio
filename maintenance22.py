@@ -101,7 +101,13 @@ def validate(config):
         raise ValueError("Unbekannte Einstellung")
     if "protection36" in config:
         import protection36
-        config=dict(config,protection36=protection36.validate(config["protection36"]))
+        policy=protection36.validate(config["protection36"])
+        # A pause or a report edit must not implicitly migrate a previously
+        # approved plan. Missing comparison flags inherit their display defaults.
+        for key in protection36.SWITCHES:
+            if key not in config["protection36"]:
+                policy.pop(key)
+        config=dict(config,protection36=policy)
     if (type(config["interval"]) is not int or type(config["min_free"]) is not int
             or type(config["paused"]) is not bool or not isinstance(config["tasks"],list)):
         raise ValueError("Ungültige Planeinstellungen")
@@ -461,6 +467,13 @@ def handle(action,payload,ctx):
     elif action=="preset36":
         import night36
         new=night36.merge(cfg,payload)
+    elif action=="protected37":
+        import night36
+        if cfg["mode"]!="compare" or snap.get("night36") is not True:
+            raise ValueError("Für die Übernahme sind der Vergleichsmodus und aktuelle Serverwerte erforderlich.")
+        observed=ctx.get("host",host)({"op":"night36"})
+        now=dt.datetime.fromtimestamp(ops.clock(),ZoneInfo(cfg["zone"]))
+        new=night36.adopt(cfg,payload,now,observed)
     elif action=="reports":
         from reports22 import configure
         new["reports"]=configure(payload["settings"],cfg["reports"])
@@ -470,8 +483,8 @@ def handle(action,payload,ctx):
     elif action=="upsert":
         t=task_definition(payload["task"])
         new["tasks"]=[r for r in cfg["tasks"] if r["id"]!=t["id"]]+[t]
-        if t["id"] in snap.get("media36_tasks",[]):
-            import night36
+        import night36
+        if t["id"] in snap.get("media36_tasks",[]) or night36.native_template(t):
             night36.verify_task(t)
     elif action=="remove":
         new["tasks"]=[r for r in cfg["tasks"] if r["id"]!=payload["id"]]
@@ -539,12 +552,12 @@ def handle(action,payload,ctx):
     with ops.transaction() as con:
         if digest(ops.get("schedule",DEFAULTS,con))!=payload["revision"]:
             raise ValueError("Stand veraltet")
-        if action in ("compare","activate","preset36") and con.execute(
+        if action in ("compare","activate","preset36","protected37") and con.execute(
                 "SELECT 1 FROM runs WHERE state IN ('sent','unknown','running') LIMIT 1").fetchone():
             raise ValueError("Zuerst laufende Aufträge klären")
         if action=="activate":
             ops.put("owner",plan,con)
-        if action in ("configure","upsert","remove","reports","preset36"):
+        if action in ("configure","upsert","remove","reports","preset36","protected37"):
             ops.put("previous",cfg,con)
         if action in ("reports","restore"):
             import direct25

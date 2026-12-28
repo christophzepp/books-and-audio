@@ -5,6 +5,7 @@ its own matching host approval and a native completion check. The durations are
 upper bounds. The legacy runner admits work using shorter, separate reserves.
 """
 from datetime import datetime, timedelta
+import math
 
 
 DESCRIPTIONS = {
@@ -30,7 +31,7 @@ DESCRIPTIONS = {
     "jellyfin_chapters": "Kapitelbilder bei freier Wiedergabe erzeugen.",
     "jellyfin_trickplay": "Vorschaubilder für das Spulen bei freier Wiedergabe erzeugen.",
     "jellyfin_segments": "Mediensegmente in Jellyfin extrahieren und den Abschluss prüfen.",
-    "readarr_files": "Readarr-Ordner ohne Umbenennen prüfen und den nativen Tageslauf berücksichtigen.",
+    "readarr_files": "Readarr-Ordner ohne Umbenennen prüfen. Reicht die Restzeit für die letzte Laufzeit und eine Statusabfrage nicht aus, wird vor dem Start zurückgestellt.",
     "bookorbit_audiobooks": "Die Hörbuchbibliothek in BookOrbit prüfen und den angenommenen Auftrag verfolgen.",
     "bookorbit_books": "Die Buchbibliothek in BookOrbit nach dem Hörbuchlauf prüfen.",
     "bookshelf_files": "Freigaben, Ordner und Importregeln vor dem Bookshelf-Scan kontrollieren.",
@@ -169,35 +170,111 @@ def preset():
     return plan
 
 
-def ledger_outcome(answer, name, night, now, confirmed=None):
+READARR_RUNTIME = "deferred_readarr_previous_runtime"
+
+
+def readarr_dispatch_possible(row):
+    return (row.get("command_id") is not None
+            or row.get("reason") == "deadline_no_safe_cancel"
+            or any(row.get(k, False) is not False for k in (
+                "submission_intent", "dispatch_attempted", "command_id_present", "inflight",
+                "submitted", "may_be_running")))
+
+
+def readarr_native_deferred(state, receipt):
+    """A native scheduling decision cannot close an attempted manual submission."""
+    return (state in ("deferred_native_due", "deferred_native_scheduled", "deferred_recent_native_task")
+            and type(receipt) is dict and receipt.get("may_be_running") is False
+            and not readarr_dispatch_possible(receipt)
+            and receipt.get("stage", "readarr_rescan") == "readarr_rescan"
+            and receipt.get("state", receipt.get("status")) == state
+            and receipt.get("status", state) == state
+            and receipt.get("scan_success_verified", False) is False
+            and receipt.get("started", False) is False)
+
+
+def readarr_runtime_deferred(name, receipt):
+    """Only Readarr can certify this no-POST outcome before baseline capture.
+
+    The native guard compares previous_seconds + poll_interval with the *remaining*
+    budget, which may be shorter than the full 30-minute phase.
+    """
+    if (name != "readarr_files" or type(receipt) is not dict
+            or receipt.get("state") != READARR_RUNTIME
+            or receipt.get("status", READARR_RUNTIME) != READARR_RUNTIME
+            or receipt.get("stage", "readarr_rescan") != "readarr_rescan"
+            or receipt.get("scan_success_verified") is not False
+            or receipt.get("may_be_running") is not False
+            or receipt.get("started", False) is not False or readarr_dispatch_possible(receipt)):
+        return False
+    task = receipt.get("native_task")
+    if (type(task) is not dict or type(task.get("id")) is not int or task["id"] <= 0
+            or type(task.get("interval")) is not int or task["interval"] != 1440):
+        return False
+    duration = task.get("previous_seconds")
+    return (type(duration) is int or type(duration) is float and math.isfinite(duration)) and duration > 0
+
+
+def ledger_outcome(answer, name, night, now, confirmed=None, *, host_result=False):
     """Match the native coordinator's status to its dated, closed phase."""
     from zoneinfo import ZoneInfo
     if name not in ("evening","tail") or not isinstance(answer,dict):
         return "unknown"
+    # The host journal adds a summary status after observing phase(). Verify
+    # that label against the underlying ledger, including Lidarr deferrals.
+    wrapped = answer.get("status") if host_result else None
+    if wrapped in ("completed", "deferred"):
+        answer = {k: v for k, v in answer.items() if k != "status"}
+    delayed = False
+    for key in ("lidarr_before", "lidarr_after"):
+        if key in answer:
+            step = answer[key]
+            if (type(step) is not dict or step.get("status") not in ("completed", "deferred")
+                    or step.get("may_be_running", False) is not False):
+                return "unknown"
+            delayed |= step["status"] == "deferred"
     reason=answer.get("state")
     evidence=None
+    absent = False
     for report in (answer,confirmed) if confirmed is not None else (answer,):
         if (not isinstance(report,dict) or report.get("run_id")!=night or report.get("open_jobs")!=[]
                 or report.get("may_be_running",False) is not False or report.get("status")
                 or not isinstance(report.get("phases"),list)):
             return "unknown"
-        matches=[r for r in report["phases"] if type(r) is dict and r.get("phase")==name]
-        if len(matches)!=1:
+        if any(type(r) is not dict or r.get("phase") not in ("evening","tail") for r in report["phases"]):
+            return "unknown"
+        matches=[r for r in report["phases"] if r.get("phase")==name]
+        # A pre-dispatch return has no ledger row. Require an independent
+        # same-night read on execution, or the host's explicit no-work result
+        # for the read-only comparison. Never infer a successful dispatch.
+        if (not matches and evidence is None and (confirmed is not None or wrapped == "deferred")
+                and reason in ("outside_window","lease_closed")
+                and report.get("state",reason)==reason):
+            absent=True
+            continue
+        if absent or len(matches)!=1:
             return "unknown"
         phase=matches[0]
         stamp=phase.get("finished")
         if (type(stamp) not in (int,float) or not 0<stamp<=now or phase.get("status") or phase.get("state")
                 or (evidence is not None and evidence!=phase)):
             return "unknown"
-        local=datetime.fromtimestamp(stamp, ZoneInfo("Europe/Berlin"))
+        try:
+            local=datetime.fromtimestamp(stamp, ZoneInfo("Europe/Berlin"))
+        except (OverflowError, OSError, ValueError):
+            return "unknown"
         if str(local.date()-timedelta(days=int(local.hour<12)))!=night:
             return "unknown"
         evidence=phase
+    if absent:
+        return "deferred" if wrapped in (None, "deferred") else "unknown"
     actual=evidence.get("reason")
     if reason not in ("already_finished",actual):
         return "unknown"
     if actual in ("no_further_eligible_work","window_closed"):
-        return "completed"
-    if actual in ("scene_grab_budget","lease_closed","receipt_reserve","provider_wait","sab_backlog_disk","sab_paused"):
-        return "deferred"
-    return "unknown"
+        outcome = "deferred" if delayed else "completed"
+    elif actual in ("scene_grab_budget","lease_closed","receipt_reserve","provider_wait","sab_backlog_disk","sab_paused"):
+        outcome = "deferred"
+    else:
+        return "unknown"
+    return outcome if wrapped in (None, outcome) else "unknown"

@@ -9,7 +9,9 @@ from zoneinfo import ZoneInfo
 
 
 _BERLIN = ZoneInfo("Europe/Berlin")
+SWITCHES = ("expect_storage_enabled", "expect_sync_enabled", "expect_tdarr_enabled")
 _DEFAULTS = {
+    **dict.fromkeys(SWITCHES, True),
     "backup_time": "01:30",
     "snapraid_time": "04:00",
     "retry_start": "04:15",
@@ -24,6 +26,9 @@ _DEFAULTS = {
 }
 
 FIELDS = {
+    "expect_storage_enabled": "Speicherwartung am Server erwartet",
+    "expect_sync_enabled": "SnapRAID-Abgleich am Server erwartet",
+    "expect_tdarr_enabled": "Tdarr-Verarbeitung am Server erwartet",
     "backup_time": "Kopia-Sicherung",
     "snapraid_time": "SnapRAID-Abgleich",
     "retry_start": "Erste Nachholprüfung",
@@ -38,6 +43,9 @@ FIELDS = {
 }
 
 HELP = {
+    "expect_storage_enabled": "Vergleichswert für die Speicherwartung. Die tatsächliche Freigabe erteilt der Host.",
+    "expect_sync_enabled": "Vergleichswert für den Paritätsabgleich. Sperren und Timer bleiben unverändert.",
+    "expect_tdarr_enabled": "Vergleichswert für die Verarbeitung. Die Leerlaufprüfung bleibt ein eigener Schritt.",
     "backup_time": "Täglich in Berliner Ortszeit. Der Host holt einen verpassten Timerstart nach.",
     "snapraid_time": "Beginn der Vorprüfung. Ein Abgleich hängt von den tatsächlichen Sperren ab.",
     "retry_start": "Frühestens 04:15 Uhr, danach zur vollen Viertelstunde.",
@@ -149,6 +157,9 @@ def validate(raw):
     if type(raw) is not dict or raw.keys() - _DEFAULTS.keys():
         raise ValueError("Unbekannte Einstellung im Schutzplan.")
     cfg = {**_DEFAULTS, **raw}
+    for key in SWITCHES:
+        if type(cfg[key]) is not bool:
+            raise ValueError(f"{FIELDS[key]} erfordert Ja oder Nein.")
     for key, low, high in (
         *((name,1,86400) for name in WATCHES),
         ("retry_interval", 15, 165), ("retry_limit", 1, 8),
@@ -233,12 +244,14 @@ def calendar(cfg, day):
         rows.append({"time": time, "id": identifier, "label": label})
 
     add(cfg["backup_time"], "backup", "Kopia · Exporte und Sicherungen, verpasster Timerstart wird nachgeholt")
-    add(sync, "snapraid", "SnapRAID · Sperren und Speicher prüfen, danach bei Bedarf abgleichen")
-    if cfg["full_scrub_date"] == morning.isoformat():
+    enabled = cfg["expect_storage_enabled"] and cfg["expect_sync_enabled"]
+    add(sync, "snapraid", "SnapRAID · Sperren und Speicher prüfen, danach bei Bedarf abgleichen"
+        if enabled else "SnapRAID · Timer prüfen, laut Entwurf kein Abgleich freigegeben")
+    if enabled and cfg["full_scrub_date"] == morning.isoformat():
         # This is checked at sync completion, never an independent timer.
         add(sync, "scrub-full", f"Nach Abgleich ab {cfg['full_scrub_time']} Uhr · einmalig 100 % prüfen, "
             "nur ohne bisherigen Versuch")
-    elif morning.weekday() == cfg["weekly_scrub_day"]:
+    elif enabled and morning.weekday() == cfg["weekly_scrub_day"]:
         add(sync, "scrub-weekly", "Nach Abgleich · 8 % der mehr als sechs Tage alten Blöcke prüfen, "
             "falls in dieser ISO-Woche noch offen")
     observed = dt.datetime.combine(morning, dt.time.fromisoformat(sync), _BERLIN)

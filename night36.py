@@ -1,6 +1,8 @@
 """Compare the effective host schedule with the GUI. No commands or secrets in a preset."""
 import datetime as dt
 import json
+from decimal import Decimal
+from night_host36 import public_last, MAX_AGE
 from zoneinfo import ZoneInfo
 
 import media_plan36 as media
@@ -102,28 +104,107 @@ def timer(key,label,times,timers,berlin=True):
     return row(key,label,expected,display(observed,info["persistent"],info["active"]))
 
 
-def _settings(items,host,options,video,day):
-    s=obj(host.get("settings"))
-    for source,key,label,expected,scale in (
-        ("maintenance","weekly_scrub_day","Teilprüfung · Wochentag ab Montag (0)",options["weekly_scrub_day"],1),
-        ("maintenance","enabled","Speicherwartung freigegeben",True,1),
-        ("guard","sync_enabled","SnapRAID-Abgleich freigegeben",True,1),
-        ("tdarr","enabled","Tdarr freigegeben",video["enabled"],1),
-        ("tdarr","max_files","Tdarr · Höchstzahl",video["params"].get("max_files"),1),
-        ("tdarr","max_source_bytes","Tdarr · Quelle (GiB)",video["params"].get("max_source_gib"),2**30),
-        ("tdarr","cache_limit_bytes","Tdarr · Cache (GiB)",video["params"].get("cache_limit_gib"),2**30),
-        ("tdarr","free_reserve_bytes","Tdarr · Reserve (GiB)",video["params"].get("min_free_gib"),2**30),
-        ("tdarr","minimum_age_seconds","Tdarr · Mindestalter (Stunden)",video["params"].get("min_age_hours"),3600),
-        ("tdarr","minimum_saving_ratio","Tdarr · Mindestersparnis (%)",video["params"].get("min_saving_percent"),.01),
-    ):
-        value=obj(s.get(source)).get(key)
-        if type(expected) is bool:
-            actual=value if type(value) is bool else None
-        elif (type(value) in (float,int) and 0<=value<=2**53 and type(expected) is int):
-            actual=round(value/scale,6)
+# Exact conversions for the only settings accepted from the privileged projection.
+# A value smaller by even one byte must never round to a matching policy.
+_FIELDS = (
+    ("maintenance","weekly_scrub_day","Teilprüfung · Wochentag ab Montag (0)","weekly_scrub_day",1),
+    ("maintenance","enabled","Speicherwartung freigegeben","expect_storage_enabled",1),
+    ("guard","sync_enabled","SnapRAID-Abgleich freigegeben","expect_sync_enabled",1),
+    ("tdarr","enabled","Tdarr freigegeben","expect_tdarr_enabled",1),
+    ("tdarr","max_files","Tdarr · Höchstzahl","max_files",1),
+    ("tdarr","max_source_bytes","Tdarr · Quelle (GiB)","max_source_gib",2**30),
+    ("tdarr","cache_limit_bytes","Tdarr · Cache (GiB)","cache_limit_gib",2**30),
+    ("tdarr","free_reserve_bytes","Tdarr · Reserve (GiB)","min_free_gib",2**30),
+    ("tdarr","minimum_age_seconds","Tdarr · Mindestalter (Stunden)","min_age_hours",3600),
+    ("tdarr","minimum_saving_ratio","Tdarr · Mindestersparnis (%)","min_saving_percent",.01),
+)
+
+
+def native_template(task):
+    return any(all(task[k]==t[k] for k in ("id","target","kind","action")) for t in media.preset()["tasks"])
+
+
+def _convert(value, key, scale):
+    if key in protection.SWITCHES:
+        return value if type(value) is bool else None
+    if key=="min_saving_percent":
+        if type(value) not in (int,float) or not 0 <= value < 1:
+            return None
+    elif type(value) is not int or not 0 <= value <= 2**53:
+        return None
+    if scale >= 1:
+        whole, remainder = divmod(value,scale)
+        if not remainder:
+            return whole
+        return str(value) + (" Sekunden" if scale==3600 else " Bytes")
+    actual=Decimal(str(value))*100
+    return int(actual) if actual==int(actual) else str(actual)+" %"
+
+
+def _project(cfg,host,now):
+    import maintenance22 as m
+    options=protection.validate(cfg.get("protection36",{}))
+    current=next((t for t in cfg["tasks"] if t["id"]=="tdarr_video"),None)
+    standard=next(t for t in media.preset()["tasks"] if t["id"]=="tdarr_video")
+    video=current if current and native_template(current) else standard
+    stamp=host.get("settings_at",host.get("timestamp"))
+    fresh=(type(host.get("version")) is int and host["version"]==1
+           and all(type(t) in (float,int) and 0<=now.timestamp()-t<=MAX_AGE
+            for t in (stamp,host.get("timestamp"))))
+    source=host.get("settings_source","direct")
+    if not fresh or source not in ("direct","collector") or (source=="collector" and "settings_at" not in host):
+        source="unknown"
+    actuals=obj(host.get("settings")) if source!="unknown" else {}
+    rows=[]
+    values={}
+    for section,key,label,dest,scale in _FIELDS:
+        expected=(options if dest in options else video["params"]).get(dest)
+        actual=_convert(obj(actuals.get(section)).get(key),dest,scale)
+        if type(actual) in (bool,int):
+            values[dest]=actual
+        rows.append(row(section+"."+key,label,expected,actual))
+    count=sum(r["state"]=="different" for r in rows)
+    view=dict(rows=rows,changes=count,source=source,timestamp=stamp if source!="unknown" else None,
+              fingerprint=None,reason="",last=public_last(host.get("last")) if fresh else None)
+    if len(values)!=len(_FIELDS):
+        view["reason"]="Für die Übernahme müssen alle zehn Werte aktuell und ohne Rundung darstellbar sein."
+    elif "settings_at" not in host or "settings_source" not in host:
+        view["reason"]="Die Hostanbindung meldet noch keine eigene Messzeit und Herkunft für die Übernahme."
+    elif cfg["mode"]!="compare":
+        view["reason"]="Die Übernahme ist nur im Vergleichsmodus möglich."
+    elif current is None:
+        view["reason"]="Zuerst die Nachtlaufvorlage mit der Tdarr-Aufgabe als Entwurf übernehmen."
+    elif video is not current:
+        view["reason"]="Die gleichnamige eigene Aufgabe bleibt unverändert. Die native Tdarr-Vorlage fehlt."
+    else:
+        changes={k:v for k,v in values.items() if k in options}
+        params={k:v for k,v in values.items() if k not in options}
+        replacement=dict(video,params={**video["params"],**params})
+        try:
+            projection=protection.validate({**options,**changes})
+            verify_task(replacement)
+        except ValueError:
+            view["reason"]="Die Serverwerte liegen außerhalb der erlaubten Vorlage. Freigaben separat prüfen."
         else:
-            actual=None
-        items.append(row(source+"."+key,label,expected,actual))
+            if count:
+                view["fingerprint"]=m.digest([source,values])
+                return view,dict(cfg,protection36=projection,tasks=[
+                    replacement if t["id"]=="tdarr_video" else t for t in cfg["tasks"]])
+    return view,None
+
+
+def adopt(cfg, payload, now, host):
+    if (set(payload)!={"revision","confirm","fingerprint"} or payload["confirm"] is not True
+            or type(payload["fingerprint"]) is not str):
+        raise ValueError("Übernahme der Serverwerte ausdrücklich bestätigen.")
+    view, updated=_project(cfg,obj(host),now)
+    if updated is None or view["fingerprint"]!=payload["fingerprint"]:
+        raise ValueError("Die Serverwerte sind nicht vollständig, nicht mehr aktuell oder geändert. Bitte neu laden.")
+    return updated
+
+
+def _full_scrub(items,host,options,day):
+    s=obj(host.get("settings"))
     full=obj(s.get("full"))
     try:
         date=dt.date.fromisoformat(full.get("date"))
@@ -176,7 +257,8 @@ def report(cfg,now,evidence):
     stored={t["id"]:t for t in cfg["tasks"]}
     standard={t["id"]:t for t in plan["tasks"]}
     stamp=obj(evidence).get("timestamp")
-    live=(type(stamp) in (int,float) and 0<=now.timestamp()-stamp<=60 and evidence.get("version")==1)
+    live=(type(stamp) in (int,float) and 0<=now.timestamp()-stamp<=MAX_AGE and
+          type(evidence.get("version")) is int and evidence["version"]==1)
     host=evidence if live else {}
     gaps=[]
     if not live:
@@ -217,7 +299,14 @@ def report(cfg,now,evidence):
             and type(blocked.get("inflight")) is bool):
         gaps.append("Zuletzt blockierte Phase · "+blocked["id"]+
                     (". Laufende Arbeit ist weiterhin möglich." if blocked["inflight"] else "."))
-    _settings(items,host,options,stored.get("tdarr_video",standard["tdarr_video"]),day)
+    info,_=_project(cfg,host,now)
+    items.extend(info["rows"])
+    _full_scrub(items,host,options,day)
+    video=stored.get("tdarr_video")
+    if video and native_template(video) and (video["params"].get("cache_limit_gib")!=150
+            or video["params"].get("min_free_gib")!=200):
+        gaps.append("Der aktuelle Controller setzt 150 GiB Cache und 200 GiB Reserve voraus. Abweichende Vorgaben sperren den Start.")
+
     _phases(items,host,[t for t in plan["tasks"] if t["target"]!="neutarr"])
     if live and any(r["state"]=="unavailable" for r in items):
         gaps.append("Einzelne Hostwerte sind nicht belegt. Fehlende Daten gelten als ungeprüft.")
@@ -244,7 +333,7 @@ def report(cfg,now,evidence):
             if t["enabled"] and day.weekday() in t["days"]:
                 calendar.append(dict(id=key,time=t["start"],label=label+(" · Vorlage" if key not in stored else "")))
         calendar.sort(key=lambda t:m.offset(t["time"]))
-    return dict(preset=plan,descriptions=media.DESCRIPTIONS,protection=options,fields=protection.FIELDS,
+    return dict(preset=plan,protected37=info,descriptions=media.DESCRIPTIONS,protection=options,fields=protection.FIELDS,
                 help=protection.HELP,policies=protection.POLICIES,calendar=calendar,actual=items,media=result,
                 gaps=gaps,timestamp=stamp if live else None)
 

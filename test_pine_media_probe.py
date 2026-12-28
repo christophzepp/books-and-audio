@@ -175,6 +175,7 @@ class RuntimeProbeTests(unittest.TestCase):
             base=Path(outer).resolve();private=base/'private';private.mkdir(mode=0o700)
             link=base/'link';link.symlink_to(private,target_is_directory=True)
             shared=base/'shared';shared.mkdir(mode=0o755)
+            shared.chmod(0o755)  # Keep the unsafe fixture unsafe even under umask 077.
             file=base/'file';file.write_text('data')
             for root in (Path('relative'),base/'missing',link,shared,file):
                 with self.subTest(root=root):

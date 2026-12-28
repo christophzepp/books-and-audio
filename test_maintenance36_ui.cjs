@@ -96,12 +96,18 @@ browser('Ohne Auswahl bleibt jede eigene Aufgabe erhalten. Auch Wiederherstellen
 
 browser('Uhrzeiten, Reserven, Schutzfenster, Wochentag und optionales Datum behalten ihren Datentyp.',async t=>{
   const initial=status();
+  Object.assign(initial.night36.protection,{expect_tdarr_enabled:false,expect_storage_enabled:true,expect_sync_enabled:true});
   const {root,click,calls,input}=await mount(t,initial);
   await click('Zeiten & Vorschau');
   const protect=k=>input('protection36.'+k);
   assert.equal(protect('backup_time').type,'time');
   assert.equal(protect('full_scrub_date').type,'date');
   assert.equal(protect('weekly_scrub_day').selectedOptions[0].textContent,'Sonntag');
+  for(const key of ['expect_tdarr_enabled','expect_storage_enabled','expect_sync_enabled']){
+    assert.equal(protect(key).type,'checkbox');
+    assert.equal(protect(key).checked,initial.night36.protection[key]);
+  }
+  protect('expect_sync_enabled').checked=false;
   assert.ok(root.textContent.includes('Nur ein Planungstermin.'));
   assert.ok(root.textContent.includes('Timer auf dem Host bleiben unverändert'));
   protect('weekly_scrub_day').value='0';
@@ -112,7 +118,79 @@ browser('Uhrzeiten, Reserven, Schutzfenster, Wochentag und optionales Datum beha
   await click('Zeitgrenzen speichern');
   const {tasks,paused,mode,reports,...settings}=initial.config;
   assert.deepEqual(calls,[{action:'configure',payload:{revision:'initial',settings:{...settings,min_free:240,tdarr_queue:'23:05',
-    protection36:{...initial.night36.protection,weekly_scrub_day:0,full_scrub_date:'2027-01-03',retry_interval:30}}}}]);
+    protection36:{...initial.night36.protection,expect_sync_enabled:false,weekly_scrub_day:0,full_scrub_date:'2027-01-03',retry_interval:30}}}}]);
+});
+
+function hostValues(){
+  const data=status(),n=data.night36;
+  const rows=[
+    ['maintenance.weekly_scrub_day','Teilprüfung',6,0],['maintenance.enabled','Speicherwartung',true,true],
+    ['guard.sync_enabled','SnapRAID-Abgleich',true,true],['tdarr.enabled','Tdarr-Freigabe',true,false],
+    ['tdarr.max_files','Dateizahl',3,2],['tdarr.max_source_bytes','Quelle',50,50],
+    ['tdarr.cache_limit_bytes','Cache',150,150],['tdarr.free_reserve_bytes','Reserve',200,200],
+    ['tdarr.minimum_age_seconds','Alter',24,24],['tdarr.minimum_saving_ratio','Ersparnis',15,15]
+  ].map(([id,label,expected,actual])=>({id,label,expected,actual,state:expected===actual?'match':'different'}));
+  n.actual.push(...rows);
+  n.protected37={rows,changes:3,source:'collector',fingerprint:'a'.repeat(64),timestamp:1798419906,last:{
+    status:'blocked_inflight',started:'2026-12-27T21:00:01Z',finished:'2026-12-28T01:05:06Z',
+    phase:'bookorbit_books',reason:'<img src=x>',inflight:true
+  }};
+  return data;
+}
+
+browser('Zehn Serverwerte erscheinen einmal. Die Übernahme bestätigt nur tatsächliche Änderungen und sendet keine Werte zurück.',async t=>{
+  const data=hostValues();
+  const {root,click,calls,asked,agree}=await mount(t,data);
+  await click('Nachtlauf & Vorlage');
+  const text=root.textContent;
+  for(const phrase of ['Geschützte Servereinstellungen','Lokaler Prüfbericht','Letzter Nachtlauf auf dem Server',
+                       'Blockiert bei ungeklärtem Auftrag','02:05:06','bookorbit_books','<img src=x>','möglicherweise noch aktiv']){
+    assert.ok(text.includes(phrase),phrase);
+  }
+  assert.equal(root.querySelector('img'),null);
+  assert.equal(text.split('Tdarr-Freigabe').length,2);
+  await click('Serverwerte in Entwurf übernehmen');
+  assert.equal(calls.length,0);
+  assert.match(asked[0][1],/Teilprüfung Sonntag → Montag/);
+  assert.match(asked[0][1],/Dateizahl 3 → 2/);
+  assert.match(asked[0][1],/Tdarr-Freigabe Ja → Nein/);
+  assert.doesNotMatch(asked[0][1],/Speicherwartung|Cache/);
+  agree();
+  await click('Serverwerte in Entwurf übernehmen');
+  assert.deepEqual(calls,[{action:'protected37',payload:{revision:'initial',confirm:true,fingerprint:'a'.repeat(64)}}]);
+  assert.match(root.querySelector('[role=status]').textContent,/im Entwurf gespeichert/);
+});
+
+browser('Ein beendeter Readarr-Auftrag ändert den Fehler des letzten Nachtlaufs nicht.',async t=>{
+  for(const inflight of [true,false]){
+    const data=hostValues();
+    Object.assign(data.night36.protected37.last,{status:inflight?'blocked_inflight':'blocked',
+      inflight,phase:'readarr_files',reason:'deadline_no_safe_cancel'});
+    const {root,click}=await mount(t,data);
+    await click('Nachtlauf & Vorlage');
+    assert.match(root.textContent,/Readarr hat das Zeitlimit überschritten/);
+    assert.equal(root.textContent.includes('als fehlgeschlagen vermerkt'),!inflight);
+    assert.equal(root.textContent.includes('möglicherweise noch aktiv'),inflight);
+  }
+});
+
+browser('Unvollständige, veraltete, identische und aktive Stände lassen sich nicht übernehmen.',async t=>{
+  const invalid=[
+    p=>{p.rows.pop();},p=>{p.rows[2]=p.rows[1];},p=>{p.rows[2].state='unavailable';},
+    p=>{p.fingerprint=null;},p=>{p.fingerprint='ungueltig';},p=>{p.changes=1;},
+    p=>{p.changes=0;for(const row of p.rows)row.state='match';},(p,c)=>{c.mode='active';}
+  ];
+  for(const change of invalid){
+    const data=hostValues(),p=data.night36.protected37;
+    p.source='direct';p.last=null;p.reason='Schutzbericht prüfen.';
+    change(p,data.config);
+    const {root,click,button,calls}=await mount(t,data);
+    await click('Nachtlauf & Vorlage');
+    assert.ok(root.textContent.includes('Direkt vom Server'));
+    assert.ok(root.textContent.includes('Schutzbericht prüfen.'));
+    assert.equal(button('Serverwerte in Entwurf übernehmen'),undefined);
+    assert.equal(calls.length,0);
+  }
 });
 
 browser('Leere oder ungültige Zahlen werden nicht als Null gespeichert.',async t=>{
@@ -180,7 +258,7 @@ browser('Tdarr-Felder und JSON-Ansicht teilen denselben Entwurf und übergeben f
 
 browser('Beim Originalmodul bleiben feste Prüfvorgaben gesperrt. Tdarr darf Grenzen nur verschärfen.',async t=>{
   const data=status();
-  const params={min_free_gib:200,max_files:3,poll_seconds:5,min_saving_percent:15,playback:true,
+  const params={min_free_gib:200,cache_limit_gib:150,max_files:3,poll_seconds:5,min_saving_percent:15,playback:true,
     min_start_minutes:0,encoder_end:'23:50',latest_dispatch:'23:15',finish_by:'00:00'};
   const original={...task('tdarr_video',params),kind:'app'};
   data.night36.preset.tasks=[original];
@@ -189,10 +267,14 @@ browser('Beim Originalmodul bleiben feste Prüfvorgaben gesperrt. Tdarr darf Gre
   await click('Bearbeiten');
   assert.ok(root.textContent.includes('feste Prüfvorgaben'));
   assert.ok(input('params.playback').disabled);
-  assert.ok(input('params.min_free_gib').disabled);
+  assert.ok(root.textContent.includes('150 GiB Cache und 200 GiB freien Platz'));
+  assert.ok(!input('params.min_free_gib').disabled);
+  assert.ok(!input('params.cache_limit_gib').disabled);
   assert.equal(button('Als JSON bearbeiten'),undefined);
   assert.equal(button('Parameter hinzufügen'),undefined);
   for(const [key,value] of [['max_files',4],['poll_seconds',6],['min_saving_percent',14],
+                            ['min_free_gib',199],['min_free_gib',100001],['cache_limit_gib',10],
+                            ['cache_limit_gib',151],['cache_limit_gib',115.5],
                             ['finish_by','00:01'],['encoder_end','23:14']]){
     const control=input('params.'+key);
     control.value=value;
@@ -201,10 +283,12 @@ browser('Beim Originalmodul bleiben feste Prüfvorgaben gesperrt. Tdarr darf Gre
     control.value=params[key];
   }
   input('params.playback').checked=false;
+  input('params.min_free_gib').value='245';
+  input('params.cache_limit_gib').value='110';
   input('params.max_files').value='2';
   input('params.finish_by').value='23:59';
   await click('Vorlage speichern');
-  assert.deepEqual(calls[0].payload.task.params,{...params,max_files:2,finish_by:'23:59'});
+  assert.deepEqual(calls[0].payload.task.params,{...params,max_files:2,min_free_gib:245,cache_limit_gib:110,finish_by:'23:59'});
 });
 
 browser('NeutArr-Suche behält alle vorgegebenen Parameter. BookOrbit erlaubt positive Bibliotheks-IDs.',async t=>{

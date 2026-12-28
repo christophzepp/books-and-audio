@@ -1,0 +1,11 @@
+[Unit]
+Description=Books & Audio - Nachtlaufwerte im Arbeitsspeicher erneuern
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=books-night37.service
+
+[Install]
+WantedBy=timers.target

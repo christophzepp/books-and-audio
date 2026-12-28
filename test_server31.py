@@ -241,6 +241,8 @@ class ServerDistribution(unittest.TestCase):
                 "host_ntfy35/backup_meta.py",
                 "host_ntfy35/books-meta35.timer",
                 "host_ntfy35/books-kernel35.timer",
+                "host_ntfy35/books-night37.service", "host_ntfy35/books-night37.timer",
+                "NACHTLAUF37.md", "test_protected37.py",
             ):
                 self.assertTrue((out / name).is_file(), name)
 

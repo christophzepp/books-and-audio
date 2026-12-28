@@ -23,6 +23,18 @@ from zoneinfo import ZoneInfo
 NATIVE = Path("/usr/local/lib/media-nightly")
 LOCK = Path("/run/lock/media-nightly.lock")
 TDARR = Path("/etc/tdarr-nightly.json")
+GIB = 2**30
+# The controller reserves 10 GiB inside its cache before admitting any work.
+# These are limits on the *requested* policy. They do not reconfigure the host.
+TDARR_BOUNDS = {
+    "max_files": (1, 3),
+    "max_source_gib": (1, 50),
+    "cache_limit_gib": (11, 150),
+    "min_free_gib": (200, 100000),
+    "min_age_hours": (24, 87600),
+    "min_saving_percent": (15, 99),
+    "finalization_minutes": (10, 59),
+}
 ZONE = ZoneInfo("Europe/Berlin")
 ID = re.compile(r"[0-9a-f]{64}\Z")
 TERMINAL = ("done", "deferred")
@@ -60,6 +72,8 @@ def read(path):
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
         trusted(info)
+        if path == TDARR:
+            require(stat.S_IMODE(info.st_mode) == 0o600)
         require(0 < info.st_size <= 2**20)
         raw = stream.read(info.st_size + 1)
         require(len(raw) == info.st_size and os.fstat(fd).st_ctime_ns == info.st_ctime_ns)
@@ -149,11 +163,13 @@ def check_template(task, template, day):
             require(default <= value <= 3600)
         elif task["target"] == "bookorbit" and key == "library_id":
             require(1 <= value < 2**31)
-        elif task["target"] == "tdarr" and key in ("max_files", "max_source_gib"):
-            require(1 <= value <= default)
-        elif task["target"] == "tdarr" and key in ("min_age_hours", "min_saving_percent", "finalization_minutes"):
-            require(default <= value <= {"min_age_hours": 87600, "min_saving_percent": 99,
-                                         "finalization_minutes": 59}[key])
+        elif task["target"] == "tdarr" and key in TDARR_BOUNDS:
+            low, high = TDARR_BOUNDS[key]
+            require(type(value) is int and low <= value <= high)
+            if key in ("max_files", "max_source_gib", "cache_limit_gib"):
+                require(value <= default)
+            else:
+                require(value >= default)
         else:
             require(value == default)
     start, dispatch, finish = (clock(day, t) for t in (task["start"], p["latest_dispatch"], p["finish_by"]))
@@ -196,13 +212,23 @@ def phase_selector(task, p):
 
 def tdarr_policy(p):
     cfg = read(TDARR)
-    gib = 2**30
-    require(cfg["enabled"] is True and 1 <= cfg["max_files"] <= p["max_files"]
-            and 0 < cfg["max_source_bytes"] <= p["max_source_gib"] * gib
-            and cfg["cache_limit_bytes"] == p["cache_limit_gib"] * gib
-            and cfg["free_reserve_bytes"] >= p["min_free_gib"] * gib
-            and cfg["minimum_age_seconds"] >= p["min_age_hours"] * 3600
-            and cfg["minimum_saving_ratio"] >= p["min_saving_percent"] / 100)
+    require(type(cfg) is dict and cfg.get("enabled") is True)
+    # In Python a bool compares equal to an int, and JSON can contain Infinity.
+    # Only the saving ratio is fractional. No rounding of host thresholds.
+    for key in ("max_files", "max_source_bytes", "cache_limit_bytes",
+                "free_reserve_bytes", "minimum_age_seconds"):
+        require(type(cfg.get(key)) is int)
+    saving = cfg.get("minimum_saving_ratio")
+    require(type(saving) is float and math.isfinite(saving)
+            and p["min_saving_percent"] / 100 <= saving < 1)
+    require(1 <= cfg["max_files"] <= p["max_files"]
+            and 0 < cfg["max_source_bytes"] <= p["max_source_gib"] * GIB
+            and cfg["minimum_age_seconds"] >= p["min_age_hours"] * 3600)
+    # The installed controller's load_config currently pins these two values.
+    # A stricter draft must never fall back to a less restrictive native run.
+    require(cfg["cache_limit_bytes"] == 150 * GIB and cfg["free_reserve_bytes"] == 200 * GIB)
+    require(cfg["cache_limit_bytes"] <= p["cache_limit_gib"] * GIB
+            and cfg["free_reserve_bytes"] >= p["min_free_gib"] * GIB)
 
 
 def neutarr(runner, name, job, previous):
@@ -262,6 +288,7 @@ def media(runner, limits, job, previous, save):
     chain.phase = dict(name=task["id"], status="running", may_be_running=False)
     chain.record["phases"].append(chain.phase)
     original_check = chain.checkpoint
+    readarr_dispatched = False
 
     def checkpoint(intensive=False):
         if time.time() >= deadline:
@@ -269,12 +296,16 @@ def media(runner, limits, job, previous, save):
         original_check(intensive)
 
     def receipt(item):
+        nonlocal readarr_dispatched
         # The native helper calls this *before* any submission. Do not write
         # active.json or impersonate a completed run of the legacy scheduler.
         chain.phase["receipt"] = item
         job["proof"] = digest(item)
         if kind == "ta":
             job["continuation"] = {key: item[key] for key in ("task_name", "task_id", "epoch") if key in item}
+        if kind == "folder_scan" and value == "readarr":
+            from media_plan36 import readarr_dispatch_possible
+            readarr_dispatched |= readarr_dispatch_possible(item)
         save()
 
     chain.receipt = receipt
@@ -352,6 +383,18 @@ def media(runner, limits, job, previous, save):
     job["proof"] = digest(proof)
     require(proof.get("may_be_running", False) is False)
     state = proof.get("state", proof.get("status"))
+    if kind == "folder_scan" and value == "readarr":
+        from media_plan36 import READARR_RUNTIME, readarr_native_deferred, readarr_runtime_deferred
+        if state == READARR_RUNTIME:
+            require(not readarr_dispatched and readarr_runtime_deferred(task["id"], proof))
+            return "deferred"
+        if state in DEFERRED:
+            require(not readarr_dispatched and readarr_native_deferred(state, proof))
+            return "deferred"
+        if state in ("completed", "Completed"):
+            require(proof.get("scan_success_verified", True) is True
+                    and proof.get("status", state) in ("completed", "Completed")
+                    and proof.get("reason") != "deadline_no_safe_cancel")
     if kind == "ta":
         require(state == "SUCCESS" and proof["reason"] == "COMPLETED" and proof["task_name"] == value
                 and proof["workers"] == 1 and proof.get("task_id") and not any(proof[k] for k in

@@ -37,7 +37,7 @@ Folgende Felder unter `ntfy35` mit der vorhandenen Hostkonfiguration zusammenfü
 
 ## Geschützte Berichte
 
-Die beiden Timer arbeiten unabhängig. Für SABnzbd ist keiner der beiden Timer erforderlich. Installation und Aktualisierung erfolgen auf dem Host durch die Administration aus geprüften, ausschließlich von root beschreibbaren Dateien. Die Beispiele verwenden die in den Units festgelegten Pfade.
+Die Timer für Kernel und Kopia arbeiten unabhängig. Für SABnzbd ist keiner der beiden Timer erforderlich. Der optionale [Nachtlaufbericht](../NACHTLAUF37.md) hat einen eigenen Timer. Installation und Aktualisierung erfolgen auf dem Host durch die Administration aus geprüften, ausschließlich von root beschreibbaren Dateien. Die Beispiele verwenden die in den Units festgelegten Pfade.
 
 | Dienst | Quelle und Ausgabe | Takt |
 |---|---|---|
