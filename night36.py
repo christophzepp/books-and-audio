@@ -2,7 +2,7 @@
 import datetime as dt
 import json
 from decimal import Decimal
-from night_host36 import public_last, MAX_AGE
+from night_host36 import public_last, tdarr_summary, MAX_AGE
 from zoneinfo import ZoneInfo
 
 import media_plan36 as media
@@ -333,7 +333,8 @@ def report(cfg,now,evidence):
             if t["enabled"] and day.weekday() in t["days"]:
                 calendar.append(dict(id=key,time=t["start"],label=label+(" · Vorlage" if key not in stored else "")))
         calendar.sort(key=lambda t:m.offset(t["time"]))
-    return dict(preset=plan,protected37=info,descriptions=media.DESCRIPTIONS,protection=options,fields=protection.FIELDS,
+    return dict(preset=plan,protected37=info,tdarr39=tdarr_summary(host.get("tdarr39"), now.timestamp()),
+                descriptions=media.DESCRIPTIONS,protection=options,fields=protection.FIELDS,
                 help=protection.HELP,policies=protection.POLICIES,calendar=calendar,actual=items,media=result,
                 gaps=gaps,timestamp=stamp if live else None)
 

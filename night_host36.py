@@ -155,6 +155,25 @@ def phases(source):
     return result
 
 
+def tdarr_summary(value, now):
+    """Only closed-set progress fields may cross from the host to the GUI."""
+    apps = ("sonarr", "radarr", "whisparr", "whisparr-v3")
+    if type(value) is not dict or value.get("state") not in (
+            "ready","collecting","publishing","completed","deferred","failed","unknown"):
+        return None
+    stops = value.get("stops")
+    if (type(stops) is not dict or set(stops) != set(apps)
+            or any(type(v) is not int or v not in (0, 1) for v in stops.values())
+            or any(type(value.get(k)) is not int for k in ("at","prepared","published"))
+            or not 0 < value["at"] <= now or not 0 <= value["published"] <= value["prepared"] <= 3):
+        return None
+    state = value["state"]
+    if state in ("collecting","publishing") and now - value["at"] > 3600:
+        state = "unknown"
+    return dict(state=state,at=value["at"],prepared=value["prepared"],published=value["published"],
+                stops=dict(stops))
+
+
 def snapshot(read=read_fixed, units=system_units):
     doc = dict(version=1, timers={}, units={}, phases={}, settings={})
     try:
@@ -190,6 +209,12 @@ def snapshot(read=read_fixed, units=system_units):
                 last["phase"] in doc["phases"] or last["phase"] == "neutarr_tail"):
             doc["blocked"] = dict(id=last["phase"], inflight=last["inflight"])
     doc["timestamp"] = now
+    try:
+        receipt = json.loads(read("/run/books-audio-tdarr39/status.json"), object_pairs_hook=unique)
+        if summary := tdarr_summary(receipt, now):
+            doc["tdarr39"] = summary
+    except (OSError, ValueError, TypeError, RecursionError, KeyError):
+        pass
     return doc
 
 

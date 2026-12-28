@@ -11,6 +11,11 @@ import subprocess
 import threading
 import time
 
+try:
+    import tdarr_notice39
+except ImportError:
+    tdarr_notice39 = None  # Older standalone observers keep reporting every outage.
+
 KEYS = ("docker", "systemd", "disk", "debian", "nextcloud", "storage", "kopia", "sabnzbd")
 TIMED = ("docker", "storage", "kopia", "sabnzbd")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
@@ -342,6 +347,9 @@ class Observer:
         rows = {}
         for line in output.splitlines():
             fields = line.split("\t")
+            require(len(fields) in (13, 14, 16))
+            dates = fields[14:]
+            fields = fields[:14]
             override = fields.pop() if len(fields) == 14 else ""
             ident, name, status, health, restart, code, oom, policy, project, service, oneoff, image_id, reference = fields
             if override:
@@ -362,6 +370,8 @@ class Observer:
             rows[name] = dict(id=ident, status=status, health=health, restarts=int(restart), exit=int(code),
                               oom=oom == "true", target=target if not oneoff else "", persistent=persistent,
                               _image=(image_id, reference))
+            if tdarr_notice39 and name in tdarr_notice39.APPS and len(dates) == 2:
+                rows[name]["_dates"] = dates
         require({row["id"] for row in rows.values()} == set(ids))
         return rows
 
@@ -442,9 +452,22 @@ class Observer:
         services, errors, pending = self._expected()
         events = self._events(since, now)
         rows = self._inspect(self.run(["docker", "ps", "-aq", "--no-trunc"]).split())
-        unhealthy = [row["id"] for row in rows.values() if row["health"] == "unhealthy"]
-        if unhealthy:
-            rows.update(self._inspect(unhealthy))
+        # A manager can resume while Docker is inspecting other containers.
+        # Confirm a clean exit before interpreting the short-lived stop receipt.
+        confirm = [row["id"] for row in rows.values() if row["health"] == "unhealthy"
+                   or ("_dates" in row and row["status"] == "exited" and row["exit"] == 0)]
+        if confirm:
+            rows.update(self._inspect(confirm))
+        stopped = self._pauses(now)
+        for name, row in rows.items():
+            dates = row.pop("_dates", None)
+            if row["id"] in stopped and planned(row, stopped[row["id"]]):
+                row["planned"] = True
+                row["deadline"] = stopped[row["id"]][1]
+            elif dates and row["persistent"]:
+                until = tdarr_notice39.planned(name, dict(row, started=dates[0], finished=dates[1]))
+                if until:
+                    row.update(planned=True, tdarr=True, deadline=until)
         refs = {name: row.pop("_image") for name, row in rows.items()}
         images, unavailable = [], False
         if self.cfg.get("images", True) is True:
@@ -452,11 +475,6 @@ class Observer:
                 images = self._images(refs)
             except Exception:
                 unavailable = True
-        stopped = self._pauses(now)
-        for row in rows.values():
-            if row["id"] in stopped and planned(row, stopped[row["id"]]):
-                row["planned"] = True
-                row["deadline"] = stopped[row["id"]][1]
         data = dict(rows=rows, services=services, errors=errors, pending=pending, events=events,
                     gap=len(events) >= 256 or 0 < since < now - 86400, images=images,
                     images_unavailable=unavailable)
@@ -481,7 +499,8 @@ INSPECT = "\t".join(["{{.ID}}", "{{.Name}}", "{{.State.Status}}", '{{with .State
                     "{{.HostConfig.RestartPolicy.Name}}"] +
                     ['{{with .Config.Labels}}{{index . "com.docker.compose.'+key+'"}}{{end}}'
                      for key in ("project", "service", "oneoff")] + ["{{.Image}}", "{{.Config.Image}}",
-                    '{{with .Config.Labels}}{{with index . "io.christophzepp.registry-reference"}}{{json .}}{{end}}{{end}}'])
+                    '{{with .Config.Labels}}{{with index . "io.christophzepp.registry-reference"}}{{json .}}{{end}}{{end}}',
+                    "{{.State.StartedAt}}", "{{.State.FinishedAt}}"])
 IMAGE = "\t".join(["{{.ID}}", "{{.Os}}", "{{.Architecture}}", '{{.Variant}}',
                   "{{json .RepoDigests}}"] +
                  ['{{with .Config}}{{with .Labels}}{{json (index . "com.docker.compose.' + key +
@@ -662,7 +681,10 @@ class Scan:
             was_down = bool(old.get("down"))
             oom = row["oom"] and not same.get("oom") or ("oom" in recent and not same.get("oom"))
             raised = same and row["restarts"] > same.get("count", 0)
-            planned = bool(row.get("planned"))
+            # Tdarr performs a clean stop/start. An OOM, restart or nonzero
+            # death in this polling interval is always an independent failure.
+            tdarr = bool(row.get("tdarr"))
+            planned = bool(row.get("planned")) and not (tdarr and (recent or raised))
             # Never double-count the same event when a bulk inspection just preceded our cursor.
             restart = raised or ("restart" in recent and not same.get("just_restarted") and not planned)
             checkpoint = dict(id=ident, target=target, count=row["restarts"], oom=row["oom"], expected=target in services,
@@ -686,9 +708,11 @@ class Scan:
             if planned:
                 checkpoint["planned"] = True
                 checkpoint["grace"] = row.get("deadline", now + 90)
+                if tdarr:
+                    checkpoint["tdarr"] = True
             elif health == "starting" and status == "running" and "grace" in same:
                 checkpoint["grace"] = same["grace"]
-                down = now >= same["grace"]
+                down = bool(same.get("tdarr")) or now >= same["grace"]
             reason = []
             if oom:
                 reason.append("Docker meldet Speichermangel (OOM).")
@@ -711,7 +735,7 @@ class Scan:
                               "Der Container läuft wieder. Für diesen Dienst ist kein Docker-Healthcheck definiert.",
                               "recovery")
                 elif ("die" in recent and not was_down and not reason and not same.get("just_restarted")
-                      and not same.get("planned")):
+                      and (not same.get("planned") or same.get("tdarr"))):
                     reason.append(f"Ein Prozess wurde mit Exitcode {recent['die'][1]} beendet.")
             if reason:
                 title = "Speichermangel" if oom else ("Container-Neustart" if restart else "Dienst prüfen")
@@ -726,7 +750,8 @@ class Scan:
             if "oom" in recent and not (old.get("id") == ident and old.get("oom")):
                 self.emit(name, "Speichermangel · " + name, "Docker meldet einen OOM-Vorfall.", token=recent["oom"][0])
                 removed.add(name)
-            elif "die" in recent and name not in rows and not old.get("down") and not old.get("planned"):
+            elif ("die" in recent and name not in rows and not old.get("down")
+                  and (not old.get("planned") or old.get("tdarr"))):
                 self.emit(name, "Container beendet · " + name,
                           f"Exitcode {recent['die'][1]}. Der Container wurde bereits entfernt.", token=recent["die"][0])
                 removed.add(name)

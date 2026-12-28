@@ -69,6 +69,59 @@ browser('Hosttermine und Medien zeigen Abweichungen und Lücken. Die Vorschau ve
   assert.deepEqual(calls,[]);
 });
 
+async function tdarrPanel(t,report,mode='compare'){
+  const data=status();
+  if(report!==undefined)data.night36.tdarr39=report;
+  data.config.mode=mode;
+  const {root,click,calls}=await mount(t,data);
+  await click('Nachtlauf & Vorlage');
+  const panel=root.querySelector('section[aria-labelledby="tdarr39-report"]');
+  assert.equal(panel.querySelector('h3').textContent,'Tdarr-Sammelaustausch');
+  assert.equal(panel.querySelector('button,input,select,a,textarea,img'),null);
+  assert.deepEqual(calls,[]);
+  return panel;
+}
+
+browser('Ohne Serverbeleg erklärt die Oberfläche den Sammelaustausch und lässt die Installation offen.',async t=>{
+  for(const report of [null,undefined]){
+    const panel=await tdarrPanel(t,report);
+    assert.match(panel.textContent,/Installation auf dem Server ist noch nicht bestätigt/);
+    assert.match(panel.textContent,/höchstens einmal stoppen/);
+    assert.equal(panel.querySelector('time,dl,.badge'),null);
+  }
+});
+
+const tdarrReport={state:'completed',at:Date.parse('2026-12-28T22:35:12Z')/1000,prepared:3,published:2,
+  stops:{sonarr:1,radarr:0,whisparr:0,'whisparr-v3':1}};
+browser('Tdarr zeigt den Zeitpunkt in Berlin, beide Dateizahlen und jeden Dienst getrennt an.',async t=>{
+  for(const mode of ['compare','active']){
+    const panel=await tdarrPanel(t,tdarrReport,mode);
+    assert.equal(panel.querySelector('time').dateTime,'2026-12-28T22:35:12.000Z');
+    assert.match(panel.querySelector('time').textContent,/28\.12\.2026.*23:35:12.*Berliner Zeit/);
+    assert.match(panel.textContent,/3 vorbereitet · 2 ausgetauscht/);
+    assert.match(panel.textContent,/Sonarr 1 · Radarr 0 · Whisparr 0 · Whisparr v3 1/);
+  }
+});
+
+browser('Tdarr trennt den Status des Serverbelegs von der Freigabe zur Ausführung.',async t=>{
+  for(const [state,label] of Object.entries({ready:'Bereit',collecting:'Dateien werden vorbereitet',
+    publishing:'Austausch läuft',completed:'Austausch abgeschlossen',deferred:'Austausch verschoben',
+    failed:'Austausch fehlgeschlagen',unknown:'Status unbekannt'})){
+    const panel=await tdarrPanel(t,{...tdarrReport,state});
+    assert.equal(panel.querySelector('.badge').textContent,label);
+    assert.doesNotMatch(panel.textContent,/aktiviert|freigegeben/i);
+  }
+});
+
+browser('Unvollständige Tdarr-Belege erzeugen weder Erfolgsmeldungen noch erfundene Nullwerte.',async t=>{
+  for(const change of [{at:1e30},{at:'heute'},{state:'<img src=x>'},{state:'constructor'},
+    {prepared:-1},{published:1.5},{stops:{}},{stops:{...tdarrReport.stops,radarr:2}}]){
+    const panel=await tdarrPanel(t,{...tdarrReport,...change});
+    assert.match(panel.textContent,/Status unbekannt/);
+    assert.equal(panel.querySelector('time,dl,.badge'),null);
+  }
+});
+
 browser('Der Entwurf ersetzt nur einzeln bestätigte Aufgaben und sendet weder Meldungen noch Zeitplan zurück.',async t=>{
   const {root,click,calls,asked,agree}=await mount(t);
   await click('Nachtlauf & Vorlage');

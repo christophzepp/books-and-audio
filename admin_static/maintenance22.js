@@ -369,6 +369,37 @@ window.BAmaintenance22=async function(root,call){
     }
     if(last.inflight)create(parent,'p','Ein Auftrag ist möglicherweise noch aktiv. Prüfe den Dienst vor einem erneuten Start.','notice');
   }
+  function tdarrExchange(parent,report){
+    const box=create(parent,'section','','record');
+    const title=create(box,'h3','Tdarr-Sammelaustausch');
+    title.id='tdarr39-report';
+    box.setAttribute('aria-labelledby',title.id);
+    const labels={ready:'Bereit',collecting:'Dateien werden vorbereitet',publishing:'Austausch läuft',
+      completed:'Austausch abgeschlossen',deferred:'Austausch verschoben',failed:'Austausch fehlgeschlagen',unknown:'Status unbekannt'};
+    const services={sonarr:'Sonarr',radarr:'Radarr',whisparr:'Whisparr','whisparr-v3':'Whisparr v3'};
+    if(report==null){
+      create(box,'strong','Die Installation auf dem Server ist noch nicht bestätigt.');
+    }else{
+      const {state,at,prepared,published,stops}=report;
+      const stamp=new Date(Number.isFinite(at)?at*1000:NaN);
+      const valid=typeof state==='string'&&Object.hasOwn(labels,state)&&Number.isFinite(at)&&at>0&&Number.isFinite(stamp.getTime())&&
+        [prepared,published].every(v=>Number.isSafeInteger(v)&&v>=0)&&
+        Object.keys(services).every(key=>[0,1].includes(stops?.[key]));
+      if(valid){
+        const style=state==='completed'?'badge good':['failed','deferred','unknown'].includes(state)?'badge warning':'badge';
+        create(box,'span',labels[state],style);
+        const when=stamp.toLocaleString('de-DE',{timeZone:'Europe/Berlin',dateStyle:'medium',timeStyle:'medium'});
+        const details=create(box,'dl','','case-facts');
+        create(details,'dt','Serverbeleg');
+        create(create(details,'dd'),'time',when+' · Berliner Zeit').dateTime=stamp.toISOString();
+        create(details,'dt','Dateien');
+        create(details,'dd',prepared+' vorbereitet · '+published+' ausgetauscht');
+        create(details,'dt','Stopps');
+        create(details,'dd',Object.entries(services).map(([key,name])=>name+' '+stops[key]).join(' · '));
+      }else create(box,'strong','Status unbekannt. Der Serverbeleg ist unvollständig oder ungültig.');
+    }
+    help(box,'Tdarr bereitet die Dateien einzeln vor. Für den gemeinsamen Austausch muss der Server jeden betroffenen Dienst höchstens einmal stoppen.');
+  }
   function protectedValues(info,comparison,display){
     const box=card(root,'Geschützte Servereinstellungen');
     const source=info.source==='collector'?'Lokaler Prüfbericht':info.source==='direct'?'Direkt vom Server':'Messwerte fehlen';
@@ -437,6 +468,7 @@ window.BAmaintenance22=async function(root,call){
     }
     execution(overview);
     lastNight(overview,n.protected37?.last);
+    tdarrExchange(overview,n.tdarr39);
     for(const gap of n.gaps||[])create(overview,'p',gap,'notice');
     const protectedIds=new Set(n.protected37?.rows?.map(row=>row.id));
     const actual=n.actual?.filter(row=>!protectedIds.has(row.id));

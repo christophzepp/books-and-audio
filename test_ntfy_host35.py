@@ -1,6 +1,7 @@
 """No Docker daemon, systemd, media mounts, secrets, registry or other network connection."""
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -12,6 +13,7 @@ from unittest.mock import patch, Mock
 
 import host22
 import ntfy_host35 as n
+import tdarr_notice39 as t
 
 
 A = "a" * 64
@@ -182,6 +184,26 @@ class Sample(unittest.TestCase):
         self.assertEqual(len(self.d(docker(health="starting"))), 1)
         self.assertFalse(self.d(docker(health="starting")))
         self.assertEqual(self.d(docker())[0]["kind"], "recovery")
+
+    def test_tdarr_only_filters_clean_stops_even_across_poll_boundaries(self):
+        planned = docker(status="exited", planned=True, tdarr=True, deadline=NOW + 300)
+        self.assertFalse(self.d(docker()))
+        self.assertFalse(self.d(planned))
+        self.assertFalse(self.d(docker(health="starting", planned=True, tdarr=True, deadline=NOW + 210)))
+        self.assertFalse(self.d(docker()))
+        self.assertFalse(self.d(planned))
+        self.assertIn("Exitcode 1", self.d(docker(), [[1, A, "server", "die", 1]])[0]["message"])
+        self.assertFalse(self.d(planned))
+        self.assertIn("OOM", self.d(planned, [[2, A, "server", "oom", 0]])[0]["message"])
+        self.assertIn("Neustart", self.d(planned, [[3, A, "server", "restart", 0]])[0]["message"])
+        self.assertIn("Neustart", self.d(dict(planned, restarts=1))[0]["message"])
+
+    def test_tdarr_hung_startup_or_exit_is_reported_once_if_receipt_is_lost(self):
+        for state in (docker(status="exited"), docker(health="starting")):
+            self.assertFalse(self.d(dict(state, planned=True, tdarr=True, deadline=self.time + 300)))
+            self.assertEqual(self.d(state)[0]["kind"], "problem")
+            self.assertFalse(self.d(state))
+            self.assertEqual(self.d(docker())[0]["kind"], "recovery")
 
     def test_filters_by_compose_id_and_name(self):
         self.options.update(include=["other/service"])
@@ -513,6 +535,119 @@ class LocalAgent(unittest.TestCase):
         self.assertEqual(n.bounded([sys.executable, "-c", "print('ok')"]), "ok\n")
         with self.assertRaises(TimeoutError):
             n.bounded([sys.executable, "-c", "import time; time.sleep(2)"], 0.02)
+
+
+class TdarrReceipts(unittest.TestCase):
+    request = "11111111-2222-4333-8444-555555555555"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.path = self.root / t._DIR / "sonarr.json"
+        self.sec = NOW
+        self.old = self.stamp(-60)
+        self.new = self.stamp(5)
+        self.stop = self.stamp(3)
+        self.row = docker("exited", health="", started=self.old, finished=self.stop)
+        self.ticks = Mock(return_value=111)
+        clock = SimpleNamespace(time_ns=lambda: self.sec * 10**9)
+        for obj, key, value in ((t, "_RUN", str(self.root)), (t, "_ROOT", os.geteuid()),
+                                (t, "_ticks", self.ticks), (t, "time", clock), (os, "getpid", lambda: 4123)):
+            patcher = patch.object(obj, key, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def stamp(offset):
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(NOW + offset)) + ".123456789Z"
+
+    def begin(self, app="sonarr", deadline=NOW + 1800):
+        self.assertTrue(t.begin(app, A, self.old, self.request, deadline))
+        self.sec += 4
+
+    def test_target_identity_owner_and_evidence(self):
+        for name in sorted(t.APPS):
+            self.sec = NOW
+            self.begin(name)
+            self.assertEqual(t.planned(name, self.row), NOW + 300)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(self.path.parent.stat().st_mode & 0o777, 0o755)
+        self.assertIsNone(t.planned("sabnzbd", self.row))
+        for change in (dict(id=B), dict(oom=True), dict(exit=143), dict(exit=137), dict(exit=1),
+                       dict(started=self.new), dict(finished=self.old), dict(finished=self.new),
+                       dict(status="dead"), dict(status="restarting"), dict(status="paused"),
+                       dict(status="running", health="unhealthy"), dict(status="running", health="starting")):
+            self.assertIsNone(t.planned("sonarr", dict(self.row, **change)))
+        self.ticks.return_value = 112
+        self.assertIsNone(t.planned("sonarr", self.row))
+        self.ticks.side_effect = FileNotFoundError
+        self.assertIsNone(t.planned("sonarr", self.row))
+
+    def test_resume_bound_to_new_run_and_hard_deadline(self):
+        self.begin(deadline=NOW + 25)
+        self.sec += 3
+        starting = docker(health="starting", started=self.new)
+        self.assertEqual(t.planned("sonarr", starting), NOW + 25)
+        self.assertTrue(t.finish("sonarr", self.request, True, resumed_started=self.new))
+        self.ticks.side_effect = FileNotFoundError
+        self.assertEqual(t.planned("sonarr", starting), NOW + 25)
+        self.assertIsNone(t.planned("sonarr", self.row))
+        self.assertIsNone(t.planned("sonarr", dict(starting, started=self.stamp(6))))
+        self.sec = NOW + 25
+        self.assertIsNone(t.planned("sonarr", starting))
+
+    def test_restore_failure_expiry_and_stale_callback(self):
+        self.begin()
+        self.assertFalse(t.finish("sonarr", self.request.replace("111", "222"), False))
+        self.assertEqual(t.planned("sonarr", self.row), NOW + 300)
+        self.sec = NOW + 300
+        self.assertIsNone(t.planned("sonarr", self.row))
+        self.assertTrue(t.finish("sonarr", self.request, False))
+        self.assertFalse(self.path.exists())
+        self.sec = NOW
+        self.begin()
+        self.assertFalse(t.finish("sonarr", self.request, True, resumed_started=self.old))
+        self.assertIsNone(t.planned("sonarr", self.row))
+
+    def test_unsafe_or_malformed_receipts_are_ignored(self):
+        for value in (float("inf"), float("nan"), NOW - 1):
+            self.assertFalse(t.begin("sonarr", A, self.old, self.request, value))
+        self.assertFalse(t.begin("../other", A, self.old, self.request, NOW + 1))
+        self.begin()
+        self.path.chmod(0o666)
+        self.assertIsNone(t.planned("sonarr", self.row))
+        self.path.chmod(0o644)
+        alternate = self.root / "other"
+        self.path.rename(alternate)
+        self.path.symlink_to(alternate)
+        self.assertIsNone(t.planned("sonarr", self.row))
+        self.path.unlink()
+        self.path.write_text("invalid")
+        self.path.chmod(0o644)
+        self.assertIsNone(t.planned("sonarr", self.row))
+        self.path.parent.chmod(0o777)
+        self.assertFalse(t.begin("sonarr", A, self.old, self.request, NOW + 15))
+
+    def test_observer_uses_private_inspection_fields_without_expanding_ipc(self):
+        self.begin()
+        self.sec += 2
+        def scan(status, health, started):
+            line = inspect(status=status, health=health).replace("/server", "/sonarr").strip()
+            reply = line + "\t\t" + started + "\t" + self.stop + "\n"
+            run = Mock(side_effect=[A + "\n", reply, reply])
+            agent = n.Observer({"ntfy35": {"images": False}}, run=run)
+            row = agent.docker(0, self.sec)["rows"]["sonarr"]
+            self.assertNotIn("_dates", row)
+            self.assertNotIn(started, json.dumps(row))
+            return row
+        self.assertTrue(scan("exited", "", self.old)["tdarr"])
+        self.assertTrue(t.finish("sonarr", self.request, True, resumed_started=self.new))
+        self.assertEqual(scan("running", "starting", self.new)["deadline"], self.sec + 90)
+        self.assertNotIn("tdarr", scan("running", "healthy", self.new))
+        self.assertNotIn("tdarr", scan("exited", "", self.new))
+        self.sec += 90
+        self.assertNotIn("tdarr", scan("running", "starting", self.new))
 
 
 if __name__ == "__main__":
