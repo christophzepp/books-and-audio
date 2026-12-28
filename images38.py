@@ -2,6 +2,7 @@
 from collections import defaultdict
 import re
 
+import hibiscus38
 import releases35
 from ntfy_host35 import NAME, public_image
 from operations22 import digest
@@ -12,12 +13,14 @@ PLATFORM = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
 PIN = re.compile(r"sha256:[a-f0-9]{64}")
 
 
-def plan(rows, containers=()):
+def plan(rows, containers=(), *, hibiscus_reference=""):
     """Pure inventory reconciliation, also usable on a saved host snapshot.
 
     Different installations of the same image on the same platform share *one*
     registry observation. Each installation keeps its own comparison evidence.
     """
+    if hibiscus_reference and not hibiscus38.REFERENCE.fullmatch(hibiscus_reference):
+        raise ValueError("Ungültige Hibiscus-Referenz")
     names = set(containers)
     if not all(isinstance(n, str) and NAME.fullmatch(n) for n in names):
         raise ValueError("Ungültige Containerliste")
@@ -49,6 +52,11 @@ def plan(rows, containers=()):
         key = digest(spec)
         ref = target + (":" + tag if tag else "") + ("@" + pinned if pinned else "")
         version = digest([target, tag]) if releases35.version_tag(tag) else ""
+        reference = hibiscus_reference if target == hibiscus38.IMAGE else ""
+        if reference:
+            # Local proof and upstream releases must never reuse a registry result.
+            key = digest(["local", reference, ref, platform])
+            version = digest(["vendor", reference, ref])
         entry = dict(image=ref, platform=platform, manifest=key, version=version, compare_only=compare_only,
                      id=row.get("id", ""), digests=[pinned] if pinned else sorted(set(known)))
         if name in installed:
@@ -61,6 +69,18 @@ def plan(rows, containers=()):
                           os=system, arch=arch, variant=variant, sample=name)
         if version:
             tasks[version] = dict(target=target, tag=tag, stable=True)
+        if reference:
+            entry["reference"] = reference
+            tasks[key].update(reference=reference, members=groups[(ref, platform)])
+            tasks[version].update(reference=reference)
+    # Invalidate the local proof on replacement even midway through a scan.
+    for key, task in list(tasks.items()):
+        if "members" in task:
+            members = sorted(task["members"])
+            fresh = digest([key, [(n, installed[n]["id"], installed[n]["digests"]) for n in members]])
+            tasks[fresh] = tasks.pop(key)
+            for name in members:
+                installed[name]["manifest"] = fresh
     return dict(installed=installed, groups=groups, tasks=tasks, unverified=sorted(names - installed.keys()))
 
 
@@ -70,9 +90,20 @@ def _event(key, title, body, kind="update"):
 
 def _query(task, installed, prior):
     target, tag = task["target"], task["tag"]
+    reference = task.get("reference")
+    if reference:
+        expected, pin = reference.split("@")
+        if tag != expected:
+            raise releases35.ReleaseError("Hibiscus-Version geändert. Installierte Version und Referenz prüfen.")
+        if not task.get("stable"):
+            if any(pin not in installed[name]["digests"] for name in task["members"]):
+                raise releases35.ReleaseError("Lokaler Hibiscus-Digest fehlt oder weicht von der bestätigten Referenz ab.")
+            return dict(local_verified=True), [], 0
     if task.get("stable"):
-        versions, events, info = releases35.stable(target, tag, prior.get("versions", {}))
-        return dict(versions=versions, newer=info["newer"], latest=info["latest"]), events, info.get("retry_after", 0)
+        old = prior.get("versions", {})
+        versions, events, info = (hibiscus38.stable(tag, old) if reference else releases35.stable(target, tag, old))
+        proof = {k: info[k] for k in ("project", "digest", "archive_sha256", "github_retry_after") if k in info}
+        return dict(versions=versions, newer=info["newer"], latest=info["latest"], **proof), events, info.get("retry_after", 0)
     example = installed[task["sample"]]
     result = releases35.compare_image(
         target, tag, task["os"], task["arch"], installed_digest=",".join(example["digests"]),
@@ -113,13 +144,23 @@ def _view(plan, statuses, results, remaining, pauses, now):
                 updates.setdefault(key, ([], current["config_id"]))[0].extend(changed)
         if "@" in image:
             detail.append("Digest festgelegt")
-        if stable.get("newer"):
+        local = bool(item.get("reference"))
+        if local:
+            detail.append("Lokaler Image-Vergleich · Keine öffentliche Registry-Prüfung")
+            if current.get("local_verified") and not current.get("error") and key not in remaining:
+                detail.append("Installierter Digest bestätigt")
+            if stable.get("archive_sha256") and not stable.get("error") and version not in remaining:
+                detail.append("Anwendung beim Hersteller " + stable["latest"] + " (kein Docker-Release)")
+        elif stable.get("project") and not stable.get("error") and version not in remaining:
+            detail.append("GitHub-Release " + stable["latest"] + " mit GHCR-Manifest bestätigt")
+        elif stable.get("newer"):
             detail.append("Neuere stabile Version " + stable["latest"])
         if problem:
             detail.append(problem)
-        if waiting and pauses.get(image.split("/")[0], 0) > now:
-            detail.append("Abfragepause der Registry")
+        if any(u in remaining and _available(plan["tasks"][u], pauses) > now for u in keys):
+            detail.append("Abfragepause der Quelle")
         state = ("Ausstehend" if waiting else "Prüffehler" if problem else
+                 "Programm-Update" if local and stable.get("newer") else "Lokal geprüft" if local else
                  "Update" if changed or stable.get("newer") else "Aktuell")
         rows.append(dict(image=image, platform=platform, containers=names,
                          inactive=[n for n in names if statuses.get(n) not in (None, "running")],
@@ -131,13 +172,28 @@ def _view(plan, statuses, results, remaining, pauses, now):
     return rows, updates
 
 
-def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None):
+def _provider(task):
+    if task.get("reference"):
+        return hibiscus38.HOST if task.get("stable") else ""
+    return task["target"].split("/")[0]
+
+
+def _available(task, pauses):
+    until = pauses.get(_provider(task), 0)
+    if task.get("stable") and releases35.stable_project(task["target"], task["tag"]):
+        until = max(until, pauses.get("github", 0))
+    return until
+
+
+def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None, hibiscus_reference=""):
     """Advance exactly one job, persisting progress and retiring obsolete jobs."""
-    p = plan(rows, containers)
+    p = plan(rows, containers, hibiscus_reference=hibiscus_reference)
     tasks = p["tasks"]
     results = {k: v for k, v in old.get("results", {}).items() if k in tasks}
     cycle = old.get("cycle", 0)
-    if not old.get("more") and not preview:
+    if old.get("recheck"):
+        results = {k: dict(v, cycle=-1) if v.get("error") else v for k, v in results.items()}
+    elif not old.get("more") and not preview:
         cycle += 1
     remaining = {k for k in tasks if results.get(k, {}).get("cycle") != cycle}
     pauses = dict(cooldown)
@@ -157,26 +213,28 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None)
                                      ", ".join(sorted(selection))))
     # Oldest first, regardless of inventory order or restarts. A provider with a
     # cooldown cannot starve independent registries.
-    def provider(k):
-        return tasks[k]["target"].split("/")[0]
-
-    eligible = [k for k in remaining if pauses.get(provider(k), 0) <= now]
+    eligible = [k for k in remaining if _available(tasks[k], pauses) <= now]
     if eligible and not preview:
         k = min(eligible, key=lambda x: (results.get(x, {}).get("last", 0), bool(tasks[x].get("stable")), x))
         task, old_result = tasks[k], results.get(k, {})
+        provider = _provider(task)
         ref = task["target"] + (":" + task["tag"] if task["tag"] else "@" + task["pin"])
         try:
             result, extra, delay = _query(task, p["installed"], old_result)
+            github_wait = result.pop("github_retry_after", 0)
+            if github_wait:
+                pauses["github"] = max(pauses.get("github", 0), now + github_wait)
             events.extend(extra)
             if old_result.get("error"):
                 events.append(_event([k, now, "ok"], "Image-Prüfung wieder verfügbar", ref, "recovery"))
         except releases35.ReleaseError as exc:
             delay = exc.retry_after
+            provider = exc.provider or provider
             result = dict(old_result, error=str(exc)[:180])
             if not old_result.get("error"):
                 events.append(_event([k, now, "error"], "Image-Prüfung fehlgeschlagen", ref + " · " + result["error"], "problem"))
-        if delay:
-            pauses[provider(k)] = now + delay
+        if delay and provider:
+            pauses[provider] = max(pauses.get(provider, 0), now + delay)
         results[k] = dict(result, cycle=cycle, last=now)
         remaining.remove(k)
     view, updates = _view(p, containers, results, remaining, pauses, now)
@@ -196,19 +254,21 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None)
                                  "Andere Version verfügbar für " + ", ".join(names)))
     inactive = sum(len(r["inactive"]) for r in view)
     errors = sum(bool(r.get("error")) for r in results.values())
+    apps = sum(r["state"] == "Programm-Update" for r in view)
     summary = (f"{len(identities)} Container ({inactive} inaktiv), {len(p['groups'])} Image-/Plattformgruppen, "
                f"{len(p['unverified'])} ohne Registry · {len(tasks)-len(remaining)}/{len(tasks)} Prüfungen, "
-               f"{sum(r['state'] == 'Update' for r in view)} Updates, {errors} Fehler.")
+               f"{sum(r['state'] == 'Update' for r in view)} Updates, "
+               + (f"{apps} Programm-Update{'s' if apps != 1 else ''}, " if apps else "") + f"{errors} Fehler.")
     more = bool(remaining)
     details = dict(inventory=view, summary=summary, more=more, registry_pauses=pauses)
     if more:
-        details["retry_after"] = max(0, min(pauses.get(provider(k), 0) for k in remaining) - now)
+        details["retry_after"] = max(0, min(_available(tasks[k], pauses) for k in remaining) - now)
     if errors and not more:
-        details["partial"] = f"{errors} Registry-Prüfungen nicht erfolgreich. Details im Image-Bestand."
+        details["partial"] = f"{errors} Image-Prüfungen nicht erfolgreich. Details im Image-Bestand."
     return dict(cycle=cycle, more=more, identities=identities, results=results, updates=changes), events, details
 
 
-def poll(ops, watches, old, now, cooldown, preview=False, *, status=None):
+def poll(ops, watches, old, now, cooldown, preview=False, *, status=None, hibiscus_reference=""):
     """Read only complete Docker snapshots. A gap must never remove containers."""
     rows, statuses, local_ids = [], {}, {}
     with ops.transaction(False) as con:
@@ -227,7 +287,8 @@ def poll(ops, watches, old, now, cooldown, preview=False, *, status=None):
     if not watches:
         return old, [], dict(more=True, retry_after=60, partial="Zuerst eine Docker-Prüfung aktivieren.")
     try:
-        return step(rows, statuses, old, now, cooldown, preview, local_ids=local_ids)
+        return step(rows, statuses, old, now, cooldown, preview, local_ids=local_ids,
+                    hibiscus_reference=hibiscus_reference)
     except (ValueError, KeyError, TypeError):
         # Two overlapping Docker filters may briefly straddle a replacement.
         return old, [], dict(more=True, retry_after=60, partial="Docker-Bestand unvollständig oder widersprüchlich.",

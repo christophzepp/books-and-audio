@@ -643,6 +643,62 @@ browser('Bestand filtert alle Einträge über Seiten hinweg, kennzeichnet Inakti
   assert.equal(el.querySelectorAll('tbody tr').length,1);
 });
 
+browser('Hibiscus-Referenz ist optional, gilt nur für den Bestand und bleibt ohne Eingabe aus der Konfiguration',async t=>{
+  const s=state('selective');
+  s.kinds.inventory='Docker-Image-Bestand';
+  s.config.watches.push({...s.config.watches[0],id:'fleet',kind:'inventory',minutes:360,send:true});
+  const {row,button,press,change,calls,input}=await mount(t,s);
+  const key='hibiscus_reference',fleet=()=>row('fleet'),ref='2.12.4@sha256:'+'1a'.repeat(32);
+  assert.equal(input(key,row('docker')),null);
+  assert.equal(input(key,fleet()).value,'');
+  assert.ok(button('Änderungen speichern').disabled);
+  assert.match(fleet().textContent,/Nur für ghcr\.io\/volschin\/hibiscus-server/);
+  assert.match(fleet().textContent,/Digest lokal.*Anwendungsversion beim Hersteller.*Registry-Abruf entfällt/);
+  change('minutes',720,fleet());
+  await press('Änderungen speichern');
+  assert.ok(calls[1].p.config.watches[1].send);
+  assert.ok(!JSON.stringify(calls[1].p).includes(key));
+  change(key,ref,fleet());
+  assert.equal(input('send',fleet()).checked,false);
+  await press('Änderungen speichern');
+  assert.equal(calls[2].p.config.watches[1][key],ref);
+  assert.equal(input(key,fleet()).value,ref);
+  change(key,'',fleet());
+  await press('Änderungen speichern');
+  assert.ok(!JSON.stringify(calls[3].p).includes(key));
+  change(key,ref,fleet());
+  change('kind','github',fleet());
+  assert.equal(input(key,fleet()),null);
+  change('target','example/repo',fleet());
+  await press('Änderungen speichern');
+  assert.ok(!JSON.stringify(calls[4].p).includes(key));
+  change('kind','inventory',fleet());
+  assert.equal(input(key,fleet()).value,'');
+});
+
+browser('Hibiscus-Referenz verlangt drei gültige Versionszahlen und genau 64 kleine Hexziffern',async t=>{
+  const s=state();
+  s.kinds.inventory='Docker-Image-Bestand';
+  s.config.watches.push({...s.config.watches[0],id:'fleet',kind:'inventory',minutes:360});
+  const {row,root,press,change,calls}=await mount(t,s);
+  const key='hibiscus_reference',digest='a'.repeat(64),suffix='@sha256:'+digest,ref='2.12.4'+suffix;
+  for(const bad of ['2.12.4','2.12.4@sha1:'+digest,ref.slice(1),ref.slice(0,-1),ref+'a',ref+' ',
+    ref.replace(digest,digest.toUpperCase()),ref.replace(digest,'g'.repeat(64)),
+    ...['02.12.4','2.012.4','2.12.04','2.12','v2.12.4','2.12.4-beta','1000000.1.1','1.1000000.1','0.0.1000000'].map(tag=>tag+suffix)]){
+    const field=change(key,bad,row('fleet'));
+    await press('Änderungen speichern');
+    assert.equal(calls.length,1,bad);
+    assert.equal(root.ownerDocument.activeElement,field);
+    assert.match(root.querySelector('[role=alert]').textContent,/Hibiscus-Referenz.*64/);
+  }
+  for(const tag of ['0.0.0','999999.999999.999999','2.12.4']){
+    const field=change(key,tag+suffix,row('fleet'));
+    assert.ok(field.checkValidity());
+    await press('Änderungen speichern');
+    assert.equal(calls.at(-1).p.config.watches[1][key],tag+suffix);
+  }
+});
+
 browser('Einmaltest im Beobachtungsmodus verlangt Anmeldung und Kontrollabruf und wechselt zum Verlauf',async t=>{
   const s=state();s.config.auth='token';s.secret_saved.token=true;
   const {change,button,press,calls,root}=await mount(t,s);

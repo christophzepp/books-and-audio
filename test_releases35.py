@@ -45,6 +45,12 @@ def release(name, key, **extra):
     return dict(tag_name=name, id=key, **extra)
 
 
+def immich(name="v4.0.1", **changes):
+    row = release(name, 37, draft=False, prerelease=False,
+                  html_url=f"https://github.com/immich-app/immich/releases/tag/{name}")
+    return dict(row, **changes)
+
+
 def git(name, char):
     return dict(name=name, commit=dict(sha=char * 40))
 
@@ -345,6 +351,78 @@ class Releases35(unittest.TestCase):
         self.assertEqual(self.requests[-1][2],"/v2/a/b/tags/list?n=3&last=nightly")
         self.assertEqual(self.requests[-1][3]["Authorization"],"Bearer registry-secret")
         self.assertNotIn("Authorization",self.requests[1][3])
+
+    def test_large_immich_repositories_verify_stable_release_per_image(self):
+        for component in ("immich-machine-learning", "immich-server"):
+            target = "ghcr.io/immich-app/" + component
+            with self.subTest(component=component):
+                initial, events, details = self.stable(
+                    Reply(immich()), Reply(status=401), Reply({"token": "registry-secret"}),
+                    image("a"), target=target, tag="v4.0.1")
+                self.assertEqual(self.requests[-4][:3],
+                                 ("GET", "api.github.com", "/repos/immich-app/immich/releases/latest"))
+                self.assertNotIn("Authorization", self.requests[-4][3])
+                self.assertEqual(self.requests[-1][:3],
+                                 ("HEAD", "ghcr.io", f"/v2/immich-app/{component}/manifests/v4.0.1"))
+                self.assertEqual(self.requests[-1][3]["Authorization"], "Bearer registry-secret")
+                self.assertEqual(details["project"], "immich-app/immich")
+                self.assertEqual(details["digest"], "sha256:" + "a"*64)
+                self.assertFalse(details["newer"] or events)
+                updated, events, details = self.stable(Reply(immich("v4.1.0")), image("b"),
+                                                       previous=initial, target=target, tag="v4.0.1")
+                self.assertTrue(details["newer"])
+                self.assertEqual(details["latest"], "v4.1.0")
+                self.assertEqual(len(events), 1)
+                self.assertEqual(self.requests[-1][2], f"/v2/immich-app/{component}/manifests/v4.1.0")
+                self.assertFalse(self.stable(Reply(immich("v4.1.0")), image("b"),
+                                             previous=updated, target=target, tag="v4.0.1")[1])
+        self.assertFalse(any("/tags/list" in req[2] for req in self.requests))
+
+    def test_only_exact_immich_images_and_release_shape_use_project(self):
+        for repo, tag in [
+                ("immich-app/immich-server", "v4.0.1-cuda"),
+                ("immich-app/immich-machine-learning", "v4.0.1-openvino"),
+                ("immich-app/immich-server", "4.0.1"),
+                ("immich-app/immich-server", "v4.0"),
+                ("immich-app/immich-server-copy", "v4.0.1"),
+                ("someone/immich-server", "v4.0.1")]:
+            with self.subTest(repo=repo, tag=tag):
+                _, _, details = self.stable(Reply(dict(name=repo, tags=[tag])),
+                                            target="ghcr.io/" + repo, tag=tag)
+                self.assertNotIn("project", details)
+                self.assertTrue(self.requests[-1][2].startswith(f"/v2/{repo}/tags/list?"))
+        self.assertTrue(all(req[1] == "ghcr.io" for req in self.requests))
+
+    def test_immich_rejects_unconfirmed_mismatched_and_unpublished_releases(self):
+        target = "ghcr.io/immich-app/immich-server"
+        baseline = self.stable(Reply(immich()), image("a"), target=target, tag="v4.0.1")[0]
+        frozen = json.dumps(baseline)
+        for row in (immich(prerelease=True), immich(draft=True), immich(html_url="https://invalid.example"),
+                    immich("v4.0.2-rc1"), immich("4.1.1"), immich("v3.8.9"), immich("v4.1.1/other"),
+                    immich("v4.1.2-cuda"), immich(id=True), {}, []):
+            with self.subTest(row=row), self.assertRaises(mod.ReleaseError) as err:
+                self.stable(Reply(row), previous=baseline, target=target, tag="v4.0.1")
+            self.assertEqual(err.exception.provider, "github")
+            self.assertEqual(self.requests[-1][1], "api.github.com")
+        for reply in (Reply(status=404), Reply(status=304), Reply(status=200), image("z")):
+            with self.subTest(status=reply.status), self.assertRaises(mod.ReleaseError) as err:
+                self.stable(Reply(immich("v4.1.0")), reply, previous=baseline, target=target, tag="v4.0.1")
+            self.assertEqual(err.exception.provider, "")
+        self.assertEqual(json.dumps(baseline), frozen)
+
+    def test_immich_limits_are_provider_scoped(self):
+        opts = dict(target="ghcr.io/immich-app/immich-server", tag="v4.0.1")
+        limited = Reply(status=429, **{"Retry-After": "120"})
+        with self.assertRaises(mod.ReleaseError) as err:
+            self.stable(limited, **opts)
+        self.assertEqual((err.exception.provider, err.exception.retry_after), ("github", 120))
+        with self.assertRaises(mod.ReleaseError) as err:
+            self.stable(Reply(immich()), Reply(status=429, **{"Retry-After": "90"}), **opts)
+        self.assertEqual((err.exception.provider, err.exception.retry_after), ("", 90))
+        _, _, details = self.stable(Reply(immich(), **{"X-RateLimit-Remaining": "0"}),
+                                    image("a", **{"X-Poll-Interval": "40"}), **opts)
+        self.assertEqual(details["github_retry_after"], 60)
+        self.assertEqual(details["retry_after"], 40)
 
     def test_stable_paging_without_link_and_empty_baseline(self):
         old, _, details = self.stable([])

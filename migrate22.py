@@ -15,7 +15,7 @@ import sys
 import yaml
 from cryptography.fernet import Fernet
 
-IMAGE = 'ghcr.io/christophzepp/books-and-audio:0.1.1-beta.38'
+IMAGE = 'ghcr.io/christophzepp/books-and-audio:0.1.2-beta.38'
 CANDIDATE, RECORD = 'compose.beta22.yaml', 'rollback.json'
 MEDIA = {'/audio-dramas','/audiobooks','/ebooks','/podcasts','/music-library','/music-downloads','/series-intake'}
 SENSITIVE = re.compile(r'(?i)passwd|password|token|secret|api_?key|authorization|access_?key|credential|private_?key|(?:^|_)key(?:_|$)')
@@ -236,7 +236,7 @@ def build(model,image=IMAGE,*,include_series=False,merge_networks=False,host_bri
     secret_guard(model)
     latest = int(IMAGE.rsplit('.',1)[1])
     tag = re.fullmatch(r'ghcr\.io/christophzepp/books-and-audio(?::(?:0\.1\.0-)?beta(?:\.([1-9][0-9]{1,5}))?|@sha256:[0-9a-f]{64})',image)
-    if image not in (IMAGE, "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.37", "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.36", "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.35", "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.29", "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.30") and (not tag or tag[1] and not 22<=int(tag[1])<=latest):
+    if image not in (IMAGE, "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.38", "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.37", "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.36", "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.35", "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.29", "ghcr.io/christophzepp/books-and-audio:0.1.1-beta.30") and (not tag or tag[1] and not 22<=int(tag[1])<=latest):
         raise Refuse(f'Offizielles Image der Beta 22 bis {latest}, laufenden Beta-Tag oder bestätigten GHCR-Digest verwenden.')
     if not re.fullmatch('[1-9][0-9]{2,4}m',memory) or not 512<=int(memory[:-1])<=32768:
         raise Refuse('Gemeinsames Speicherlimit in MiB prüfen.')

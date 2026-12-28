@@ -22,6 +22,7 @@ window.BAntfy35=async function(root,call){
   // The host's version_tag convention preserves both the optional v and the variant suffix.
   const versionTag=tag=>/^v?\d+(?:\.\d+){1,3}(?:-[a-zA-Z][a-zA-Z0-9_.-]*)?$/.test(tag)&&
     !/(alpha|beta|rc|dev|nightly)/i.test(tag);
+  const hibiscusReference=/^(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}@sha256:[0-9a-f]{64}$/;
   const daily=minutes=>Number.isInteger(minutes)&&minutes>0&&1440%minutes===0;
   const modeHelp={
     off:'Automatische Prüfungen und Versand sind ausgeschaltet.',
@@ -462,6 +463,7 @@ window.BAntfy35=async function(root,call){
       }
       field(fields,'Quelle',item,'kind','select',kinds,kind=>{
         resetPermission();
+        delete item.hibiscus_reference;
         Object.assign(item,defaults(kind));
         item.minutes=kind==='inventory'?360:Math.max(floor(kind),item.minutes||1);
         minutes.value=item.minutes;
@@ -518,6 +520,14 @@ window.BAntfy35=async function(root,call){
           help(extra,'Öffentliches Image auf Docker Hub oder ghcr.io. Name und Tag getrennt eingeben. Der Versionsvergleich ist bei Tags wie v2.1.0 oder 3.13-alpine möglich.');
         }else if(k==='inventory'){
           help(extra,'Übernimmt automatisch den Bestand aktiver Docker-Prüfungen samt deren Filtern. Der Probelauf zeigt den Bestand. Die automatische Prüfung fragt die Registrys schrittweise ab und behält nach einem Neustart ihren Fortschritt.');
+          const reference=field(spec,'Hibiscus-Referenz (optional)',item,'hibiscus_reference','text',[],value=>{
+            if(!value)delete item.hibiscus_reference;
+            resetPermission();
+          });
+          reference.placeholder='2.12.4@sha256:…';
+          reference.pattern=hibiscusReference.source;
+          help(extra,'Nur für ghcr.io/volschin/hibiscus-server. Trage den geprüften Tag und den Manifest-Digest des Images ein. Mit dieser Referenz vergleicht Books & Audio den Digest lokal und prüft die Anwendungsversion beim Hersteller. Der öffentliche Registry-Abruf entfällt für dieses Image.');
+          help(extra,'Für stabile Immich-Versionen prüft Books & Audio die offizielle GitHub-Veröffentlichung und das zugehörige Image in der Registry.');
           if(!draft.watches.some(w=>w.kind==='docker'&&w.enabled&&draft.categories.some(c=>c.id===w.category&&c.enabled)))
             create(extra,'p','Zuerst eine Docker-Prüfung in einer aktiven Kategorie einschalten.','notice error');
           if(matches&&result?.inventory?.length)inventory(extra,result);
@@ -729,6 +739,8 @@ window.BAntfy35=async function(root,call){
           if(!item.target||/[:@\s]/.test(item.target))return issue('target','Bitte den Image-Namen ohne URL, Tag oder Digest angeben.');
           if(!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(item.tag))return issue('tag','Einen festen Image-Tag ohne Platzhalter angeben.');
         }
+        if(item.kind==='inventory'&&item.hibiscus_reference&&!hibiscusReference.test(item.hibiscus_reference))
+          return issue('hibiscus_reference','Hibiscus-Referenz im Format 2.12.4@sha256:… eingeben. Jede der drei Zahlen benötigt 1 bis 6 Stellen ohne führende Nullen. Der Digest muss genau 64 Zeichen aus 0–9 und a–f enthalten.');
         if(item.kind==='https'){
           const endpoint=https(item.target);
           if(!endpoint)return issue('target','Bitte eine HTTPS-Adresse ohne Zugangsdaten, Abfrage oder Fragment eingeben.');

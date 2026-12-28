@@ -29,7 +29,7 @@ CARE23.md CARE24.md CARE25.md DISCOVERY23.md DISCOVERY24.md DISCOVERY25.md
 IMPORTS23.md IMPORTS24.md IMPORTS25.md DIREKT25.md CODECTOOLS25.md
 """.split()
 CHECKS = """
-test_host38.py test_images38.py test_ntfy_receipts38.py
+test_host38.py test_images38.py test_hibiscus38.py test_ntfy_receipts38.py
 test_night36.py test_media_plan36.py test_media_adapter36.py test_host36.py test_probe36.py test_protection36.py test_protected37.py
 test_catalogue33.py test_inventory33.py test_library33.py test_music_blocks33.py
 test_connections34.py test_care34.py test_library34.py

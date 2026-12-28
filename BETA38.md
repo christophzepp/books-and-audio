@@ -8,6 +8,10 @@ Der Prüfdienst hat keine Medienrechte. Für den Wechsel zur echten Ausführung 
 
 ## Docker-Images
 
+Ab `0.1.2-beta.38` prüft Books & Audio stabile Immich-Tags im Format `vX.Y.Z` über das [offizielle Release](https://github.com/immich-app/immich/releases/latest). Erst wenn GHCR den exakten Tag im jeweiligen Repository bestätigt, gilt die Version für Server bzw. Machine Learning als verfügbar. Die separate Prüfung des installierten Tags bleibt aktiv.
+
+Für `ghcr.io/volschin/hibiscus-server` lässt sich im Image-Bestand optional eine lokal geprüfte Referenz hinterlegen. Prüfe zuerst die installierte Anwendungsversion und den zugehörigen Repository-Digest. Trage beide im Format `2.12.4@sha256:…` mit allen 64 Hexzeichen ein. Bei abweichendem Tag oder Digest meldet die Prüfung einen Fehler. Die zweite Prüfung vergleicht die Anwendung mit der [Herstellerseite](https://www.willuhn.de/products/hibiscus-server/download.php) und kontrolliert die Prüfsummenangabe für das Versionsarchiv. Sie belegt keine Verfügbarkeit eines Docker-Updates. Bei leerem Feld gelten wieder die normalen Registry-Abfragen.
+
 1. In der ntfy-Verwaltung die Docker-Prüfung aktivieren. Die Filter dieser Prüfung bestimmen den Umfang.
 2. Unter **Prüfungen** eine Bestandsprüfung für Docker-Images anlegen, Kategorie und Intervall wählen und speichern. Der Vorschlag beträgt sechs Stunden. Für den ersten Vergleich **Nur beobachten** beibehalten.
 3. Den Bestand im Probelauf prüfen. In der automatischen Prüfung folgen die Registry-Abfragen in einzelnen Schritten. Der gespeicherte Fortschritt übersteht einen Neustart. Eine Abfragepause bei einem Anbieter blockiert andere Anbieter nicht.

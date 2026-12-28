@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import requests
 
 import notify24
+import hibiscus38
 import releases35
 from operations22 import digest, dump
 
@@ -233,6 +234,9 @@ def watch(row, topics):
         )
     include, exclude = (filter_list(row.get(k, [])) for k in ("include", "exclude"))
     check(key != "inventory" or not (include or exclude), "Filter beim zugehörigen Docker-Bestand einstellen.")
+    reference = string(row.get("hibiscus_reference", ""), 100)
+    check(not reference or (key == "inventory" and hibiscus38.REFERENCE.fullmatch(reference)),
+          "Im Image-Bestand eine geprüfte Hibiscus-Version mit Digest angeben (Version@sha256:…).")
     check(
         not set(include).intersection(exclude), "Denselben Eintrag nicht gleichzeitig ein- und ausschließen."
     )
@@ -240,6 +244,7 @@ def watch(row, topics):
         id=identifier(row.get("id")),
         kind=key,
         category=row["category"],
+        **({"hibiscus_reference": reference} if reference else {}),
         enabled=boolean(row.get("enabled")),
         **({"send": True} if boolean(row.get("send", False)) else {}),
         minutes=minutes,
@@ -476,7 +481,8 @@ def probe(ops, cfg, w, old, now, *, preview=False):
 
         sources = [d for d in cfg["watches"] if d["kind"] == "docker" and active(cfg, d)]
         rt = runtime(ops)
-        return images38.poll(ops, sources, old, now, rt["cooldown"], preview, status=rt["status"])
+        return images38.poll(ops, sources, old, now, rt["cooldown"], preview, status=rt["status"],
+                             hibiscus_reference=w.get("hibiscus_reference", ""))
     if key == "books":
         return _books(ops, cfg, w, old)
     if key == "https":
@@ -486,8 +492,14 @@ def probe(ops, cfg, w, old, now, *, preview=False):
         if w.get("stable"):
             prior = old.get("stable", {})
             try:
+                if releases35.stable_project(w["target"], w["tag"]):
+                    pause = runtime(ops)["cooldown"].get("github", 0) - now
+                    if pause > 0:
+                        raise releases35.ReleaseError("GitHub-Abfragepause aktiv.", pause, provider="github")
                 versions, additional, info = releases35.stable(w["target"], w["tag"], prior)
                 new["stable"] = versions
+                if info.get("github_retry_after"):
+                    details["github_until"] = now + info["github_retry_after"]
                 events.extend(additional)
                 details["summary"] += " · " + info["summary"]
                 details["retry_after"] = max(details.get("retry_after", 0), info.get("retry_after", 0))
@@ -495,7 +507,10 @@ def probe(ops, cfg, w, old, now, *, preview=False):
                 # A partial registry response must not suppress a valid digest comparison.
                 new["stable"] = prior
                 details["partial"] = str(exc)[:180]
-                details["retry_after"] = max(details.get("retry_after", 0), exc.retry_after)
+                if exc.provider == "github":
+                    details["github_until"] = now + exc.retry_after
+                else:
+                    details["retry_after"] = max(details.get("retry_after", 0), exc.retry_after)
         return new, events, details
     if key in RELEASE:
         return releases35.poll(key, w["target"], w["tag"], w["prerelease"], old, cfg["github_token"])
@@ -793,7 +808,7 @@ def _record(rt, cfg, w, events, now, baseline):
 
 
 def _source(w):
-    return {k: v for k, v in w.items() if k not in ("enabled", "category", "minutes", "start", "send")}
+    return {k: v for k, v in w.items() if k not in ("enabled", "category", "minutes", "start", "send", "hibiscus_reference")}
 
 
 def _due_after(cfg, w, now):
@@ -829,6 +844,19 @@ def _save(ops, con, cfg, new, rt, now):
             for name in ("source", "images"):
                 con.execute("DELETE FROM kv WHERE k=?", ("ntfy35." + name + "." + wid,))
             invalid.add(wid)
+        elif w["kind"] == "inventory" and w.get("hibiscus_reference") != updated.get("hibiscus_reference"):
+            # Keep unrelated observations, backoff and the current regular slot.
+            invalid.add(wid)
+            rt["preview"].pop(wid, None)
+            name = "ntfy35.source." + wid
+            state = ops.get(name, {}, con)
+            if state:
+                ops.put(name, dict(state, recheck=True), con)
+            if active(new, updated):
+                row = rt["status"].setdefault(wid, {})
+                if not state.get("more") and row.get("next", 0) > now and not updated.get("start") and w["minutes"] == updated["minutes"]:
+                    row.setdefault("resume_at", row["next"])
+                row.update(next=now, more=True)
         elif wid in rt["status"] and (
             updated["minutes"] != w["minutes"]
             or updated.get("start") != w.get("start")
@@ -915,6 +943,8 @@ def _observe(ops, cfg, revision, w, now, manual=False):
         delay = int(details.get("retry_after", 0))
         if provider and delay:
             rt["cooldown"][provider] = max(rt["cooldown"].get(provider, 0), now + delay)
+        if details.get("github_until"):
+            rt["cooldown"]["github"] = max(rt["cooldown"].get("github", 0), details["github_until"])
         deferred = bool(details.get("deferred"))
         if not manual and pending and not deferred and previous.get("pending_count", 0) >= 24:
             pending = False
@@ -944,6 +974,11 @@ def _observe(ops, cfg, revision, w, now, manual=False):
         else:
             rt["preview"].pop(wid, None)
             next_at = now + 8 if pending else now + 2 if details.get("more") else _due_after(cfg, w, now)
+            if key == "inventory" and previous.get("resume_at", 0) > now:
+                if details.get("more"):
+                    row["resume_at"] = previous["resume_at"]
+                else:
+                    next_at = min(next_at, previous["resume_at"])
             row["next"] = max(now + delay, next_at)
             row["pending_count"] = previous.get("pending_count", 0) + 1 if pending and not deferred else 0
             failures = previous.get("failures", 0)

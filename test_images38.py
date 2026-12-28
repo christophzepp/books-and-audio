@@ -7,6 +7,7 @@ from unittest.mock import patch
 from cryptography.fernet import Fernet
 
 import images38 as monitor
+import hibiscus38
 import ntfy35
 import ntfy_host35
 import releases35
@@ -32,6 +33,50 @@ def remote(config=CONFIG, delay=0):
 class Inventory(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(releases35.http.client, "HTTPSConnection", side_effect=AssertionError))
+
+    def test_local_reference_checks_all_members_and_rejects_replacement(self):
+        source = image("instance", "2.12.4", hibiscus38.IMAGE, id="")
+        rows = [source, dict(source, name="instance2")]
+        opt = dict(hibiscus_reference="2.12.4@" + INDEX)
+        vendor = ({}, [], dict(newer=True, latest="2.14.0", archive_sha256="b"*64))
+        with patch.object(hibiscus38, "stable", return_value=vendor):
+            state, _, _ = monitor.step(rows, {}, {}, 1, {"ghcr.io": 200}, **opt)
+            self.assertTrue(next(iter(state["results"].values()))["local_verified"])
+            state, _, report = monitor.step(rows, {}, state, 2, {"ghcr.io": 200}, **opt)
+            self.assertEqual(report["inventory"][0]["state"], "Programm-Update")
+            self.assertNotIn("partial", report)
+            self.assertIn("0 Updates", report["summary"])
+            self.assertEqual(state["updates"], {})
+            rows[1]["digests"] = [OTHER]
+            state["more"] = True
+            state, events, report = monitor.step(rows, {}, state, 3, {}, **opt)
+            self.assertIn("partial", report)
+            self.assertIn("Digest fehlt", report["inventory"][0]["detail"])
+            self.assertNotIn("Installierter Digest bestätigt", report["inventory"][0]["detail"])
+            self.assertIn("problem", [x["kind"] for x in events])
+
+    def test_local_reference_is_opt_in_scoped_and_version_bound(self):
+        opt = dict(hibiscus_reference="2.12.4@" + INDEX)
+        source = image("instance", "2.12.5", hibiscus38.IMAGE, id="")
+        normal = monitor.plan([source])
+        self.assertFalse(any(t.get("reference") for t in normal["tasks"].values()))
+        other = image("instance", "2.12.4", "ghcr.io/other/hibiscus-server")
+        self.assertEqual(monitor.plan([other]), monitor.plan([other], **opt))
+        state, _, report = monitor.step([source], {}, {}, 3, {}, **opt)
+        state, _, report = monitor.step([source], {}, state, 4, {}, **opt)
+        self.assertIn("Version geändert", report["inventory"][0]["detail"])
+        self.assertIn("partial", report)
+
+    def test_immich_pause_does_not_block_independent_manifests(self):
+        source = image("immich", "v4.0.1", "ghcr.io/immich-app/immich-server")
+        with patch.object(releases35, "compare_image", return_value=remote()) as compare:
+            s, _, report = monitor.step([source], {}, {}, 1, {"github": 100})
+            compare.assert_called_once()
+            self.assertEqual(report["retry_after"], 99)
+            with patch.object(releases35, "stable", side_effect=releases35.ReleaseError("limit", 30, provider="github")):
+                s, _, report = monitor.step([source], {}, s, 100, {})
+                self.assertEqual(report["registry_pauses"], {"github": 130})
+                self.assertIn("partial", report)
 
     def test_planner_covers_all_without_publishing_private_names(self):
         good = image("web", "v2.1-alpine")
@@ -292,6 +337,48 @@ class Integration(unittest.TestCase):
             self.save()
             self.assertIsNone(self.ops.get("ntfy35.source.auto"))
             self.assertEqual(compare.call_count, 2)
+
+    def test_reference_change_repairs_only_four_jobs_and_preserves_normal_slot(self):
+        rows = [image("unrelated"), image("app", "2.12.4", hibiscus38.IMAGE, id="")]
+        rows.extend(image(name, "v4.0.1", "ghcr.io/immich-app/" + name)
+                    for name in ("immich-machine-learning", "immich-server"))
+        w = self.cfg["watches"][1]
+        for value in ("not-a-reference", "02.12.4@" + INDEX, "2.12.4@" + INDEX[:-1]):
+            w["hibiscus_reference"] = value
+            with self.assertRaises(ValueError):
+                self.save()
+        del w["hibiscus_reference"]
+        rev = self.save()["revision"]
+        self.ops.put("ntfy35.images.docker", dict(at=self.now, rows=rows, containers={}))
+        def observe():
+            ntfy35._observe(self.ops, self.cfg, rev, w, self.now)
+            self.now += 3
+            return ntfy35.runtime(self.ops)["status"]["auto"]
+        def compare(target, *args, **kwargs):
+            if target == hibiscus38.IMAGE:
+                raise releases35.ReleaseError("private")
+            return remote()
+        with patch.object(releases35, "compare_image", side_effect=compare), patch.object(
+            releases35, "stable", side_effect=releases35.ReleaseError("tags")
+        ):
+            for _ in range(7):
+                report = observe()
+        self.assertIn("4 Fehler", report["summary"])
+        original_next = report["next"]
+        w["hibiscus_reference"] = "2.12.4@" + INDEX
+        rev = self.save()["revision"]
+        self.assertEqual(ntfy35.runtime(self.ops)["status"]["auto"]["next"], self.now)
+        with patch.object(releases35, "compare_image", side_effect=AssertionError), patch.object(
+            releases35, "stable", return_value=({}, [], dict(latest="v4.0.1", newer=False, project="immich-app/immich", digest=INDEX))
+        ) as stable, patch.object(hibiscus38, "stable", return_value=({}, [], dict(latest="2.14.0", newer=True, archive_sha256="b"*64))):
+            for _ in range(4):
+                report = observe()
+            self.assertEqual(stable.call_count, 2)
+        self.assertFalse(report["more"])
+        self.assertIn("7/7 Prüfungen", report["summary"])
+        self.assertFalse(report["error"])
+        self.assertEqual(report["next"], original_next)
+        self.assertEqual(ntfy35.runtime(self.ops)["queue"], [])
 
     def test_partial_and_conflicting_replacements_preserve_evidence(self):
         state = {"cycle": 2, "more": True}

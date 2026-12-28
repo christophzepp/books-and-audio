@@ -26,12 +26,20 @@ _TAG_PAGE = 500
 _TAG_PAGES = 40
 _TAG_LIMIT = 10000
 _TAG_NAME = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}")
+# These two repositories share a published stable release train. Their GHCR
+# lists also contain tens of thousands of unrelated per-commit build tags.
+_STABLE_PROJECTS = {
+    "ghcr.io/immich-app/immich-server": "immich-app/immich",
+    "ghcr.io/immich-app/immich-machine-learning": "immich-app/immich",
+}
+_RELEASE_NUMBER = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 _BAD = "Ungültige oder unvollständige Metadaten vom Anbieter."
 
 
 class ReleaseError(ValueError):
-    def __init__(self, message, retry_after=0):
+    def __init__(self, message, retry_after=0, *, provider=""):
         self.retry_after = retry_after
+        self.provider = provider
         super().__init__(message)
 
 
@@ -401,6 +409,32 @@ def _all_tags(registry):
     raise ReleaseError(limit)
 
 
+def stable_project(target, tag):
+    """Only explicitly mapped, exact release tags may use the publisher shortcut."""
+    return _STABLE_PROJECTS.get(target, "") if _RELEASE_NUMBER.fullmatch(tag) else ""
+
+
+def _published_tag(client, project, pinned):
+    # Separate provider limits and credentials, but share the poll's deadline.
+    github = _Client()
+    github.deadline = client.deadline
+    try:
+        _, _, raw = github.request("GET", _GITHUB, f"/repos/{project}/releases/latest",
+                                   accept="application/vnd.github+json", limit=1024**2)
+        row = _json(raw)
+        tag = row.get("tag_name") if type(row) is dict else None
+        _require(type(tag) is str and _TAG_NAME.fullmatch(tag) and _RELEASE_NUMBER.fullmatch(tag)
+                 and row.get("draft") is False and row.get("prerelease") is False
+                 and row.get("html_url") == f"https://github.com/{project}/releases/tag/{tag}"
+                 and type(row.get("id")) is int and 0 < row["id"] < 2**63
+                 and version_tag(tag)[0] >= pinned[0],
+                 "Stabile Projektversion fehlt oder passt nicht zum installierten Image.")
+        return tag, github.interval
+    except ReleaseError as exc:
+        exc.provider = "github"
+        raise
+
+
 def stable(target, tag, previous):
     """Track only higher releases within the configured tag's prefix and packaging variant."""
     target, tag = normalize("image", target, tag)
@@ -420,7 +454,21 @@ def stable(target, tag, previous):
     floor = rank(tag)
     _require(rank(high) >= floor, "Gespeicherten Versionsstand prüfen.")
     client = _Client()
-    tags = _all_tags(_Registry(client, target))
+    registry = _Registry(client, target)
+    project = stable_project(target, tag)
+    proof = {}
+    if project:
+        candidate, wait = _published_tag(client, project, pinned)
+        _require(rank(candidate) >= rank(high), "GitHub-Release liegt hinter der zuletzt bestätigten Version.")
+        # A GitHub release can precede publication of either container. Only
+        # accept this repository's manifest for the exact stable version.
+        digest, _, _ = registry.manifest(candidate)
+        proof.update(project=project, digest=digest)
+        if wait:
+            proof["github_retry_after"] = wait
+        tags = {candidate}
+    else:
+        tags = _all_tags(registry)
     # Registry tag order can be lexical, platform-specific or chronological.
     # Equal numeric versions, e.g. 3.7 and 3.7.0, must not trigger an update.
     latest = max(((rank(item), item) for item in tags), default=((), ""))
@@ -442,7 +490,7 @@ def stable(target, tag, previous):
     if not old:
         summary += " · Ausgangsstand gespeichert"
     details = dict(summary=summary, latest=name, newer=newer, changed=len(events),
-                   initial=not old, count=len(tags))
+                   initial=not old, count=len(tags), **proof)
     if client.interval:
         details["retry_after"] = client.interval
     return dict(source=source, highest=high), events, details
