@@ -376,13 +376,27 @@ class Observer:
         missing = [ident for ident in ids if ident not in self.images]
         output = self.run(["docker", "image", "inspect", "--format", IMAGE, *missing], 9) if missing else ""
         for line in output.splitlines():
-            ident, os_name, arch, variant, manifests = line.split("\t")
+            fields = line.split("\t")
+            require(len(fields) in (5, 7))
+            ident, os_name, arch, variant, manifests = fields[:5]
             require(ident in ids and all(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", x)
                                         for x in (os_name, arch, variant or "none")))
-            self.images[ident] = now, os_name, arch, variant, json.loads(manifests) or []
+            # containerd also assigns RepoDigests to local Compose builds.
+            # Match both Compose conventions using the *image's* build labels.
+            # Container labels alone would also match ordinary pulled images.
+            generated = ()
+            if len(fields) == 7:
+                project, service = (json.loads(v) if v.startswith('"') else v for v in fields[5:])
+                if NAME.fullmatch(project) and NAME.fullmatch(service):
+                    generated = (project + "-" + service, project + "_" + service)
+            self.images[ident] = now, os_name, arch, variant, json.loads(manifests) or [], generated
         images = []
         for name, (ident, (repo, tag, digest)) in wanted.items():
-            _, os_name, arch, variant, manifests = self.images[ident]
+            _, os_name, arch, variant, manifests, generated = self.images[ident]
+            # Inspect the original unqualified name before Docker Hub expansion.
+            # A second container may reference the same ID through a real registry.
+            if refs[name][1].partition("@")[0].partition(":")[0] in generated:
+                continue
             verified = {parts[2] for ref in manifests if (parts := public_image(ref))
                         and parts[0] == repo and parts[2]}
             ref = repo + (":" + tag if tag else "") + ("@" + digest if digest else "")
@@ -469,7 +483,9 @@ INSPECT = "\t".join(["{{.ID}}", "{{.Name}}", "{{.State.Status}}", '{{with .State
                      for key in ("project", "service", "oneoff")] + ["{{.Image}}", "{{.Config.Image}}",
                     '{{with .Config.Labels}}{{with index . "io.christophzepp.registry-reference"}}{{json .}}{{end}}{{end}}'])
 IMAGE = "\t".join(["{{.ID}}", "{{.Os}}", "{{.Architecture}}", '{{.Variant}}',
-                  "{{json .RepoDigests}}"])
+                  "{{json .RepoDigests}}"] +
+                 ['{{with .Config}}{{with .Labels}}{{json (index . "com.docker.compose.' + key +
+                  '")}}{{else}}""{{end}}{{else}}""{{end}}' for key in ("project", "service")])
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 EVENTS = '\t'.join(["{{.TimeNano}}", "{{.Actor.ID}}", '{{index .Actor.Attributes "name"}}', "{{.Action}}",
                     '{{index .Actor.Attributes "exitCode"}}'])

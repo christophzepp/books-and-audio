@@ -323,6 +323,43 @@ class Integration(unittest.TestCase):
             self.assertEqual(ntfy35.snapshot(self.ops)["queue"], [])
 
 class LocalImages38(unittest.TestCase):
+    def test_compose_build_with_self_digest_remains_local(self):
+        from test_ntfy_host35 import A, IMAGE, inspect
+        for separator in ("-", "_"):
+            generated = "hydra" + separator + "hydra-server"
+            manifests = json.dumps([generated + "@" + CONFIG])
+            output = (A, inspect().replace(IMAGE, CONFIG).replace("test/image:stable", generated + ":latest"),
+                      "\t".join((CONFIG, "linux", "amd64", "", manifests, '"hydra"', '"hydra-server"')))
+            with self.subTest(separator=separator), patch.object(monitor, "_query", side_effect=AssertionError):
+                host = ntfy_host35.Observer({"ntfy35": {}})
+                with patch.object(host, "run", side_effect=output) as commands:
+                    data = host.docker(0, 100)
+                self.assertFalse(data["images_unavailable"])
+                self.assertEqual(data["images"], [])
+                self.assertEqual(set(data["local_ids"]), {"server"})
+                self.assertNotIn("hydra", json.dumps(data))
+                template = commands.call_args.args[0][4]
+                self.assertEqual(template.count("com.docker.compose."), 2)
+                self.assertIn("com.docker.compose.project", template)
+                self.assertIn("com.docker.compose.service", template)
+                self.assertNotIn(".Config.Env", template)
+                _, events, info = monitor.step(data["images"], {"server": "running"}, {}, 100, {},
+                                               local_ids=data["local_ids"])
+                self.assertFalse(events)
+                self.assertIn("Lokale Image-ID", info["inventory"][0]["detail"])
+
+    def test_build_labels_only_exclude_matching_implicit_name(self):
+        manifests = json.dumps(["site-app@" + CONFIG, "ghcr.io/a/site-app@" + CONFIG, "busybox@" + CONFIG])
+        prefix = "\t".join((CONFIG, "linux", "amd64", "", manifests))
+        for suffix in ("", '\t""\t""', '\t"site"\t""', '\t""\t"app"', "\tsite\tother", "\tsite\tapp"):
+            with self.subTest(suffix=suffix):
+                host = ntfy_host35.Observer({"ntfy35": {}}, run=lambda *_: prefix + suffix)
+                refs = {"generated": (CONFIG, "site-app"), "hub": (CONFIG, "docker.io/library/site-app:latest"),
+                        "explicit": (CONFIG, "ghcr.io/a/site-app:stable"), "other": (CONFIG, "busybox")}
+                expected = set(refs) - ({"generated"} if suffix == "\tsite\tapp" else set())
+                for _ in range(2):
+                    self.assertEqual({row["name"] for row in host._images(refs)}, expected)
+
     def test_scoped_host_permission_is_a_comparison_only(self):
         agent = ntfy_host35.Observer({"ntfy35":{"compare_refs":{"front":"docker.io/library/nginx:alpine"}}},
               run=lambda *a:CONFIG + "\tlinux\tamd64\t\t[]")

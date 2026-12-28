@@ -17,6 +17,12 @@ Wenn der Docker-Speicher den Repository-Digest verloren hat, kann der Hostbetrei
 
 Die Prüfung lädt keine Image-Schichten, ändert keine Tags und aktualisiert keine Container. Bestehende Einzelprüfungen bleiben konfiguriert. Vor dem automatischen Versand Überschneidungen der Prüfungen und alte Benachrichtigungsdienste kontrollieren.
 
+### Ergänzung zum Hostbeobachter für Beta 38
+
+Docker kann einem lokal mit Compose gebauten Image einen Repository-Digest zuweisen. Der aktualisierte Hostbeobachter erkennt automatisch erzeugte Namen wie `projekt-dienst` und `projekt_dienst` anhand der beiden Compose-Build-Labels des Images. Er verfolgt sie über die lokale Image-ID. Ein expliziter Registry-Pfad bleibt davon unabhängig.
+
+Wer den Beobachter aus dem ursprünglichen Beta-38-Paket installiert hat, kann die separat veröffentlichte Datei `ntfy_host35.py` verwenden. Die bisherige Datei sichern, die Prüfsumme mit den Release-Hinweisen vergleichen und nur das Modul im Verzeichnis des Hostbeobachters ersetzen. Besitzer und Zugriffsrechte beibehalten. Nach der Konfigurationsprüfung den Beobachter neu starten und den nächsten Docker-Abruf in der Oberfläche abwarten. Die Docker-Images und die Prüfliste im App-Container bleiben unverändert.
+
 ## ntfy
 
 Bei **Verbindung** die HTTPS-Adresse und einen Zugang für das gewünschte Thema speichern. Der Host muss die Adresse erlauben. Für den Versand reicht Schreibrecht. **Versand zusätzlich im ntfy-Speicher prüfen** benötigt außerdem Leserecht und aktivierten Nachrichtenspeicher.
