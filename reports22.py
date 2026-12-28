@@ -100,7 +100,7 @@ def summary(ops,now,period,sections=None):
                 current+=' · '+decision25.FIELDS[topic]+' '+count
     return (f"{period} Tag(e) · {counts.get('done',0)} abgeschlossene Aufträge, {counts.get('error',0)} Fehler, "
             f"{incidents} offene Vorfälle, {counts.get('unknown',0)} ungeklärte Ausführungen, "
-            f"{waiting} wartende Wartungsschritte, {events.get('critical',0)} neue Alarme. Speicherspitze {peak}. "
+            f"{waiting} wartende Wartungsschritte, {counts.get('deferred',0)} zurückgestellt, {events.get('critical',0)} neue Alarme. Speicherspitze {peak}. "
             f"{current}. Quarantäne {quarantine}. Zur Prüfung · Musik {reviews}, Hörspiele {series}, KI {proposals}."
             f"{previous} · ? bedeutet ohne Messwert.")
 

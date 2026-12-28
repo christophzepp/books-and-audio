@@ -8,6 +8,7 @@ import datetime as dt
 import fcntl
 import json
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -78,8 +79,9 @@ def status(cfg):
             probe=json.loads(call(cfg["probe"],timeout=2))
             if not 0<=time.time()-float(probe["timestamp"])<=45:
                 return {}
-            state={key:probe[key] for key in ("busy","heavy_busy","backup_ok","last_ok","observed","completed",
-                                              "all_drives_running","inflight","legacy_active") if key in probe}
+            state={key:probe[key] for key in ("busy","heavy_busy","playback_busy","backup_ok","last_ok","observed","completed",
+                                              "all_drives_running","inflight","legacy_active","deferred",
+                                              "phase_states","media_finished","backup_finished") if key in probe}
             if not isinstance(state.get("busy"),list):
                 return {}
             for name in ("storage","backup","snapraid"):
@@ -105,6 +107,55 @@ def approved_templates(cfg):
             raise ValueError("Doppelte Hostfreigabe für "+name)
         templates[name]=task
     return templates
+
+
+def _finite_number(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def _media_ready(req, task, snap, now):
+    if not (_finite_number(req.get("deadline")) and now < req["deadline"]
+            and _finite_number(req.get("before")) and now <= req["before"]
+            and type(task.get("after_backup", False)) is bool):
+        return False
+    template = task["template"]
+    params = template.get("params", {})
+    if params.get("playback") and (snap.get("playback_busy", False) is not False
+                                   or {"jellyfin", "audiobookshelf"}.intersection(snap["busy"])):
+        return False
+    handoff = (task["id"] == "neutarr_handoff" and template["target"] == "neutarr"
+               and template["action"] == "check" and params.get("phase") == "handoff")
+    if ("neutarr" in template["target"].lower() and not handoff) or "min_free_gib" in params:
+        minimum = params.get("min_free_gib", 0)
+        free = snap.get("free_gib")
+        if type(minimum) is not int or not _finite_number(free) or free < max(minimum, 200):
+            return False
+    needed = params.get("requires_backup_at_media_end", False)
+    if needed is False:
+        return True
+    backup, media = snap.get("backup_finished"), snap.get("media_finished")
+    return (needed is True and snap.get("backup_ok") == req["night"] and _finite_number(backup)
+            and _finite_number(media) and 0 < backup <= media <= now)
+
+
+def _run_media(payload):
+    """The adapter takes its own locks and returns one receipt for this exact job."""
+    remaining = payload["deadline"] - time.time()
+    if remaining <= 0:
+        return "failed"  # No process started.
+    # The adapter enforces the deadline itself. Allow it to verify idleness and persist the receipt.
+    proc = subprocess.run(
+        ["/usr/bin/python3", "-ISB", "/usr/local/lib/books-audio/media_adapter36.py"],
+        input=json.dumps(payload, allow_nan=False).encode(), timeout=remaining + 90, shell=False,
+        stderr=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False)
+    if proc.returncode != 0 or len(proc.stdout) > 8192:
+        return "unknown"
+    # Check the number of fields before constructing a dict so duplicates cannot hide a result.
+    proof = json.loads(proc.stdout, object_pairs_hook=lambda pairs: dict(pairs) if len(pairs) == 2 else None)
+    if (type(proof) is dict and set(proof) == {"id", "state"} and proof["id"] == payload["id"]
+            and proof["state"] in ("done", "deferred", "unknown", "failed")):
+        return proof["state"]
+    return "unknown"
 
 
 class Bridge:
@@ -133,13 +184,20 @@ class Bridge:
                 yield c
 
     def snapshot(self):
-        state=self.probe(self.cfg)
+        try:
+            state=self.probe(self.cfg)
+        except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+            state={}
+        if not isinstance(state,dict):
+            state={}
         with self.connect() as c:
             if c.execute("SELECT id FROM jobs WHERE state IN ('running','unknown')").fetchone():
                 state["inflight"]=True
                 state["heavy_busy"]=True
         return dict(state,approved=list(dict.fromkeys(self.approved.values())),
-                    approved_tasks=dict(self.approved),owner=self.cfg.get("owner",""))
+                    approved_tasks=dict(self.approved),owner=self.cfg.get("owner",""),
+                    night36=self.cfg.get("night36") is True,
+                    media36_tasks=[name for name,t in self.templates.items() if t.get("adapter")=="media36"])
 
     def paused_targets(self):
         # Match the exact container ID. A recreated service is never muted by an old stop.
@@ -151,6 +209,11 @@ class Bridge:
 
     def dispatch(self,req):
         op=req.get("op")
+        if op=="night36":
+            if self.cfg.get("night36") is not True or set(req)!={"op"}:
+                return {}
+            import night_host36
+            return night_host36.snapshot()
         if op=="ntfy35":
             return self.observer.request(req) if self.observer else {"state":"disabled"}
         if op=="status":
@@ -188,6 +251,8 @@ class Bridge:
                     return {}
                 if (type(req.get("minutes"))!=int or not 1<=req["minutes"]<=t["max_minutes"]
                         or type(req.get("attempt"))!=int or not 1<=req["attempt"]<=6):
+                    return {}
+                if t.get("adapter")=="media36" and not all(_finite_number(req.get(k)) for k in ("before","deadline")):
                     return {}
                 day=req["night"]
                 now=dt.datetime.now(ZoneInfo(self.cfg.get("zone","Europe/Berlin")))
@@ -231,21 +296,30 @@ class Bridge:
 
     def execute(self,req,t):
         outcome="unknown"
+        media_job=None
         try:
             with guards(self.cfg["locks"]):
                 snap=self.probe(self.cfg)
+                now=time.time()
                 template=t["template"]
                 target=template["target"]
                 conflict=set(template["resources"])|{target}
+                media=t.get("adapter")=="media36"
                 if (snap.get("timer_active") is not False or any(snap.get(x) is not False for x in
                         ("backup","storage","snapraid","inflight")) or conflict.intersection(snap.get("busy",[]))
-                        or not isinstance(snap.get("busy"),list) or not 0<=time.time()-snap.get("timestamp",0)<=60
-                        or req["before"]<time.time() or ("disks" in conflict and snap.get("heavy_busy") is not False)
-                        or ("neutarr" in target.lower() and snap.get("free_gib",0)<200)
+                        or not isinstance(snap.get("busy"),list) or not 0<=now-snap.get("timestamp",0)<=60
+                        or (media and not _media_ready(req,t,snap,now))
+                        or req["before"]<now or ("disks" in conflict and snap.get("heavy_busy") is not False)
+                        or (not media and "neutarr" in target.lower() and snap.get("free_gib",0)<200)
                         or (t.get("after_backup") and snap.get("backup_ok")!=req["night"])):
                     outcome="failed"  # No process was started.
                 elif t["id"] in snap.get("completed",{}).get(req["night"],[]):
                     outcome="done"
+                elif media:
+                    media_job=dict(id=req["id"],night=req["night"],task=t["id"],template=template,
+                                   minutes=req["minutes"],deadline=min(req["deadline"],now+req["minutes"]*60),
+                                   after_backup=t.get("after_backup",False),
+                                   backup_ok=req["night"] if snap.get("backup_ok")==req["night"] else "")
                 elif template["kind"]=="container":
                     outcome=self.docker(template,req["minutes"]*60)
                 else:
@@ -259,6 +333,8 @@ class Bridge:
                         outcome="done"
                     elif run.returncode in t.get("no_effect_codes",[]):
                         outcome="failed"
+            if media_job is not None:
+                outcome=_run_media(media_job)
         except Exception:
             pass  # Lost process evidence is never a retryable failure.
         with self.connect() as c:

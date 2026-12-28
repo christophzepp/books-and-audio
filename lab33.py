@@ -200,6 +200,7 @@ def main():
                 "test_ntfy35",
                 "test_ntfy_host35",
                 "test_ntfy_apps35",
+                "test_ntfy_inputs35",
                 "test_releases35",
             ]
         )

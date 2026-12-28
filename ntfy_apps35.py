@@ -69,8 +69,9 @@ def _optional_json(cfg, field, expected=dict):
     return result
 
 
-def _parent_start(cfg, run, now):
-    state = _optional_json(cfg, "running_file")
+def _parent_start(cfg, run, now, state=None):
+    if state is None:
+        state = _optional_json(cfg, "running_file")
     if not state or not cfg.get("summary_sources"):
         return None
     start = _timestamp(state["started"])
@@ -98,6 +99,9 @@ def _count(value):
 
 def _snapshots(cfg, now, run):
     name = cfg.get("container", "kopia")
+    protected = cfg.get("protected_summary") is True
+    if protected:
+        _ok(not any(cfg.get(k) for k in ("receipt_file", "running_file", "retired_file")))
     sources = cfg.get("sources", {})
     retired = cfg.get("retired", []) + _optional_json(cfg, "retired_file", list)
     summary = cfg.get("summary_sources", [])
@@ -108,7 +112,16 @@ def _snapshots(cfg, now, run):
     removed = {sources[path] for path in retired if path in sources}
     removed.update(value for value in retired if _NAME.fullmatch(value))
     receipts = _optional_json(cfg, "receipt_file")
-    start = _parent_start(cfg, run, now)
+    if protected:
+        from ntfy_inputs35 import kopia_meta, digest
+        retired_hashes, confirmed, running = kopia_meta(now)
+        start = _parent_start(cfg, run, now, running)
+        for path, label in sources.items():
+            if digest(path) in retired_hashes:
+                removed.add(label)
+                expected.discard(label)
+    else:
+        start = _parent_start(cfg, run, now)
     raw = json.loads(run(["docker", "exec", name, "kopia", "snapshot", "list",
                           "--all", "--json", "--incomplete",
                           "--show-identical", "--manifest-id", "--no-retention"], 45))
@@ -120,10 +133,11 @@ def _snapshots(cfg, now, run):
         _ok(type(path) is str and 0 < len(path) <= 4096)
         identity = f'{src.get("userName", "")}@{src.get("host", "")}:{path}'
         label = sources.get(identity) or sources.get(path)
-        if not label and sources:
+        if not label and sources and cfg.get("discover_extra") is not True:
             continue
         label = label or "Quelle-" + _key(identity)[:12]
-        if path in retired or identity in retired or label in retired:
+        if (path in retired or identity in retired or label in retired or
+                protected and (digest(path) in retired_hashes or digest(identity) in retired_hashes)):
             removed.add(label)
             latest.pop(label, None)
             continue
@@ -133,8 +147,11 @@ def _snapshots(cfg, now, run):
         _ok(type(ref) is str and 0 < len(ref) <= 256)
         end = _timestamp(row["endTime"])
         _ok(0 < end <= now + 60)
-        stats = row.get("stats") or {}
-        entry = row.get("rootEntry") or row.get("entry") or {}
+        stats = row.get("stats", {})
+        entry = row.get("rootEntry", row.get("entry", {}))
+        _ok(type(stats) is dict and type(entry) is dict and type(entry.get("summ", {})) is dict)
+        if protected:
+            _ok("stats" in row and ("rootEntry" in row or "entry" in row))
         errors = _count(stats.get("errorCount", 0))
         ignored = _count(stats.get("ignoredErrorCount", 0))
         failed = _count((entry.get("summ") or {}).get("numFailed", 0))
@@ -145,7 +162,7 @@ def _snapshots(cfg, now, run):
         latest[label] = max(latest.get(label, 0), 0 if bad else end)
         state = ""
         if not bad:
-            receipt = receipts.get(ref, {}).get("enqueued_at", 0)
+            receipt = confirmed.get(digest(ref), 0) if protected else receipts.get(ref, {}).get("enqueued_at", 0)
             if receipt and 0 <= now - receipt < 7 * 86400:
                 state = "reported"
             elif start and (path in summary or identity in summary) and start <= _timestamp(row["startTime"]) <= now:
@@ -157,7 +174,7 @@ def _snapshots(cfg, now, run):
     _ok(len(latest) <= 100 and not set(latest).intersection(removed))
     ordered = sorted(rows.values(), key=lambda r: (r["end"], r["id"]), reverse=True)
     return dict(stamp=now, latest=latest, rows=ordered[:500], limited=len(ordered) > 500,
-                retired=sorted(removed), configured=bool(sources))
+                retired=sorted(removed), configured=bool(sources) and cfg.get("discover_extra") is not True)
 
 
 def _endpoint(cfg, run):
@@ -242,6 +259,9 @@ def host_snapshot(key, cfg, since, now, run=None):
         if key == "kopia":
             return _snapshots(cfg, now, run)
         _ok(key == "sabnzbd")
+        if cfg.get("container_history") is True:
+            from ntfy_inputs35 import local_sab
+            return local_sab(cfg, now, run)
         return _history(cfg, now, run)
     except Exception:
         raise ValueError(FAILURE) from None

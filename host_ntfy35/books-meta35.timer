@@ -1,0 +1,11 @@
+[Unit]
+Description=Books & Audio - Kopia-Prüfbelege aktualisieren
+
+[Timer]
+OnBootSec=25s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=books-meta35.service
+
+[Install]
+WantedBy=timers.target

@@ -235,6 +235,12 @@ class ServerDistribution(unittest.TestCase):
                 "third_party/arr-mcp/package-lock.json",
                 "admin_static/index.html",
                 "runtime22.py",
+                "ntfy_inputs35.py",
+                "night36.py", "night_host36.py", "media_adapter36.py", "BETA36.md",
+                "host_ntfy35/observer36.py", "host_ntfy35/collector.py",
+                "host_ntfy35/backup_meta.py",
+                "host_ntfy35/books-meta35.timer",
+                "host_ntfy35/books-kernel35.timer",
             ):
                 self.assertTrue((out / name).is_file(), name)
 

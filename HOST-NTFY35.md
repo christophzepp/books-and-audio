@@ -7,7 +7,7 @@ Die Hostbrücke liefert Messwerte. Books & Audio übernimmt Filter, Vergleich, M
 Die Voraussetzungen, Dateirechte und den vorhandenen Unix-Socket der [Hostbrücke](HOST22.md) beibehalten. Die folgenden Dateien aus derselben Programmversion in das geschützte Programmverzeichnis installieren. Für einen vorhandenen Hostdienst vorher die bisherige Version und die Konfiguration sichern.
 
 ```sh
-install -o root -g root -m 0644 host22.py ntfy_host35.py ntfy_apps35.py /usr/local/lib/books-audio/
+install -o root -g root -m 0644 host22.py ntfy_host35.py ntfy_apps35.py ntfy_inputs35.py /usr/local/lib/books-audio/
 ```
 
 ### Image-Abgleich mit Docker und containerd
@@ -45,7 +45,7 @@ Der folgende Ausschnitt ergänzt die bestehende root-eigene Datei `/etc/books-au
 
 Den vorhandenen Hostdienst nach Prüfung der Konfiguration neu laden bzw. neu starten. Dabei darf kein Hostauftrag laufen. Zur Erprobung in der GUI **Nur beobachten** wählen. Die Hostprüfungen einzeln aktivieren und nach dem ersten abgeschlossenen Lauf die erkannten Namen sowie Filter kontrollieren. Zum Umstieg auf echten Versand die bisherige Benachrichtigung je Quelle erst nach einem erfolgreichen Parallelvergleich abschalten. Zwei unabhängig sendende Programme können denselben Vorfall melden.
 
-Für Kopia und SABnzbd stehen zusätzlich `kopia` und `sabnzbd` zur Auswahl. Die zugehörigen lokalen Konfigurationen liegen unter `ntfy35.kopia` und `ntfy35.sabnzbd`. Für SABnzbd ist eine eigene geschützte Schlüsseldatei erforderlich. Die Zugangsdaten anderer Dienste werden nicht übernommen.
+Für Kopia und SABnzbd stehen zusätzlich `kopia` und `sabnzbd` zur Auswahl. Die zugehörigen lokalen Konfigurationen liegen unter `ntfy35.kopia` und `ntfy35.sabnzbd`. Für die direkte SABnzbd-API verwendet die Hostbrücke eine eigene geschützte Schlüsseldatei. Das optionale [lokale Profil für Kernel, Kopia und SABnzbd](host_ntfy35/README.md) kann den Verlauf innerhalb des SABnzbd-Containers abrufen. Damit bleibt der API-Schlüssel dort. Die separaten Linux-Dienste liefern nur gekürzte Belege.
 
 ## Verhalten der Prüfungen
 
@@ -55,6 +55,8 @@ Für Kopia und SABnzbd stehen zusätzlich `kopia` und `sabnzbd` zur Auswahl. Die
 | `systemd` | Unit-Name | Beobachtet fehlgeschlagene Units und zuvor laufende Dienste. Ein erfolgreicher Einmalauftrag wird nicht als beendeter Dauerbetrieb gemeldet. |
 | `disk` | `system` | Prüft den freien Anteil des Dateisystems unter `/var/lib`. Standardmäßig wird unter fünf Prozent gewarnt. |
 | `storage` | Name des Mounts, `kernel` | Prüft Dateisystem und Zugriffsmodus aus der Mount-Tabelle des Kernels. Mit dem optionalen Feld `uuid` wird die Gerätekennung mit dem lokalen UUID-Verweis abgeglichen. Der Kernelbericht enthält nur Zähler für kritische Speicherfehler und USB-Warnungen. |
+| Kopia | Quellenname | Erkennt überfällige, fehlende und fehlerhafte Sicherungen. Das Höchstalter ist in Stunden einstellbar. |
+| SABnzbd | Kategorie | Vergleicht die letzten 200 Aufträge. Der erste Lauf merkt sich den Bestand. Folgeläufe melden neue Abschlüsse, Fehlschläge und Statuswechsel. |
 | `debian` | Paketname, `reboot-required` | Liest den lokalen Paketbestand mit `apt list --upgradable` und den Neustartmarker. Der Zeitplan für das Aktualisieren der APT-Paketlisten bleibt beim Host. |
 | `nextcloud` | App-ID | Führt als `www-data` im freigegebenen Container ausschließlich `php occ app:list --output=json` und `php occ app:update --showonly` ohne Rückfragen aus. Die Updateprüfung kann den von Nextcloud konfigurierten App-Store kontaktieren. Es erfolgt keine Installation. |
 

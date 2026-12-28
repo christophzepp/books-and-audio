@@ -1,8 +1,10 @@
 # Books & Audio
 
-**v0.1.1-beta.35** · [ntfy einrichten](NTFY35.md) · [Hostprüfungen](HOST-NTFY35.md) · [Releases, Sicherungen und Downloads](RELEASES35.md)
+**v0.1.1-beta.36** · [Nachtlauf und Wartung](BETA36.md) · [ntfy einrichten](NTFY35.md) · [Hostprüfungen](HOST-NTFY35.md) · [Releases, Sicherungen und Downloads](RELEASES35.md)
 
-Die neue ntfy-Verwaltung startet ausgeschaltet. Im Modus **Nur beobachten** lassen sich die Ergebnisse vor dem Wechsel mit vorhandenen Meldungen vergleichen. Lokale Systemprüfungen setzen die einzeln freigegebene Hostbrücke voraus. Bestehende Meldungswege und Abonnements bleiben erhalten.
+Unter **Wartung → Nachtlauf & Vorlage** zeigt Beta 36 die 25 Medienphasen, die drei NeutArr-Schritte und die Schutztermine. Ein bestätigter Entwurf bewahrt eigene Aufgaben. Die laufende Steuerung bleibt auf dem Host, bis Vergleich und Übergabe bestätigt sind.
+
+Die ntfy-Verwaltung startet ausgeschaltet. Im Modus **Nur beobachten** lassen sich die Ergebnisse vor dem Wechsel mit vorhandenen Meldungen vergleichen. Lokale Systemprüfungen setzen die einzeln freigegebene Hostbrücke voraus. Bestehende Meldungswege und Abonnements bleiben erhalten.
 
 **Serverstart ohne Installer** · [Fertiges Image mit Compose](compose.dockge.yaml) · [Lokaler Build aus dem Quellcode](INSTALLATIONSFREI31.md) · [Stand der 43 Funktionen](INTEGRATION31.html) · [Nachprüfung der 18 Punkte](INTEGRATION32.html) · [Testbetrieb der 17 Punkte](TESTBETRIEB33.md)
 

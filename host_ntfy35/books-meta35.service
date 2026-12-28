@@ -1,0 +1,34 @@
+[Unit]
+Description=Books & Audio - anonyme Kopia-Prüfbelege
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I -S -B /usr/local/lib/books-kernel35/backup_meta.py
+WorkingDirectory=/
+TimeoutStartSec=10s
+TimeoutStopSec=3s
+UMask=0027
+LimitCORE=0
+TasksMax=2
+MemoryMax=96M
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/books-meta35
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+InaccessiblePaths=-/run/docker.sock -/run/containerd /opt /mnt -/var/lib/docker

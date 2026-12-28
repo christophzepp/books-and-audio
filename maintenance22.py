@@ -2,6 +2,7 @@
 import datetime as dt
 from contextlib import nullcontext
 import json
+import math
 import os
 import re
 import socket
@@ -14,7 +15,8 @@ DEFAULTS = dict(zone="Europe/Berlin", start="22:00", media_end="00:00", heavy_en
                 tasks=[], reports={"daily":"08:00", "weekly":"", "channels":[]})
 PROTECTED = {"backup":"01:30", "snapraid":"04:00", "storage":"04:15"}
 TEMPLATES = ("neutarr","tdarr","tubearchivist","lidarr","sonarr","radarr","sportarr","readarr",
-             "chaptarr","bookorbit","books","janitorr","bazarr","autopulse","jellyfin","audiobookshelf")
+             "chaptarr","bookorbit","books","janitorr","bazarr","autopulse","jellyfin","audiobookshelf",
+             "whisparr","whisparr-v3","bookshelf")
 ACTIONS = ("check","scan","run","start","stop","pause","resume","import","api")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 
@@ -78,12 +80,31 @@ def task_definition(row):
             raise ValueError("Laufzeit, Priorität oder Wiederholung ungültig")
     if offset(t["latest"])<offset(t["start"]):
         raise ValueError("Spätester Start liegt vor Beginn")
+    params=t["params"]
+    for k in ("min_start_minutes","min_free_gib","min_publish_seconds","finalization_minutes"):
+        if k in params and (type(params[k]) is not int or not 0<=params[k]<=dict(
+                min_start_minutes=720,min_free_gib=100000,min_publish_seconds=43200,finalization_minutes=720)[k]):
+            raise ValueError("Zeit- oder Platzreserve ungültig")
+    for key in ("finish_by","latest_dispatch","encoder_end"):
+        if key in params and offset(params[key])<=offset(t["start"]):
+            raise ValueError("Aufgabengrenze liegt nicht nach dem Beginn")
+    if "finish_by" in params and any(offset(params[k])>offset(params["finish_by"])
+                                      for k in ("latest_dispatch","encoder_end") if k in params):
+        raise ValueError("Annahme oder Codierung endet zu spät")
+    if params.get("requires_backup_at_media_end") and not t["after_backup"]:
+        raise ValueError("Nachsuche setzt eine bestätigte Sicherung voraus")
     return t
 
 
 def validate(config):
-    if set(config)!=set(DEFAULTS) or config["mode"] not in ("compare","active"):
+    if set(config)-{"protection36"}!=set(DEFAULTS) or config["mode"] not in ("compare","active"):
         raise ValueError("Unbekannte Einstellung")
+    if "protection36" in config:
+        import protection36
+        config=dict(config,protection36=protection36.validate(config["protection36"]))
+    if (type(config["interval"]) is not int or type(config["min_free"]) is not int
+            or type(config["paused"]) is not bool or not isinstance(config["tasks"],list)):
+        raise ValueError("Ungültige Planeinstellungen")
     ZoneInfo(config["zone"])
     a,b,c,d,e = [offset(config[k]) for k in ("start","media_end","heavy_end","latest","end")]
     if not a<b<=c<=d<=e or not a<=offset(config["tdarr_queue"])<=offset(config["tdarr_encode"])<=offset(config["tdarr_end"])<=e:
@@ -137,11 +158,25 @@ def media_allowed(ctx, maintenance=False):
 
 def span(t, cfg, day, tz):
     limit = cfg["heavy_end"] if "disks" in t["resources"] else cfg["end"]
+    params=t["params"]
+    def at(value):
+        return when(day,value,tz).timestamp()
+    latest = at(min(t["latest"],cfg["latest"],key=offset))
     if "tdarr" in t["target"].lower():
-        limit = min(limit, cfg[{"import":"tdarr_queue","run":"tdarr_encode"}.get(t["action"],"tdarr_end")],key=offset)
-    finish = when(day,limit,tz).timestamp()
-    latest = when(day,min(t["latest"],cfg["latest"],key=offset),tz).timestamp()
-    return when(day,t["start"],tz).timestamp(), min(latest, finish-t["duration"]*60), finish
+        if "encoder_end" in params:
+            limit=min(limit,cfg["tdarr_end"],key=offset)
+            latest=min(latest,at(cfg["tdarr_queue"])-1,at(cfg["tdarr_encode"])-1,at(params["encoder_end"])-1)
+        else:
+            limit=min(limit,cfg[{"import":"tdarr_queue","run":"tdarr_encode"}.get(t["action"],"tdarr_end")],key=offset)
+    finish = at(min(limit,params.get("finish_by",limit),key=offset))
+    # A legacy task requests its full duration. Native media jobs use a separate
+    # admission reserve and receive an absolute deadline, also across DST changes.
+    reserve=params.get("min_start_minutes",t["duration"])*60
+    if "latest_dispatch" in params:
+        latest=min(latest,at(params["latest_dispatch"])-reserve-1)
+    if "min_start_minutes" in params:
+        latest=min(latest,finish-max(params.get("min_publish_seconds",0),params.get("finalization_minutes",0)*60)-1)
+    return at(t["start"]), min(latest,finish-reserve), finish
 
 
 def decide(t,cfg,now,snap,completed):
@@ -154,7 +189,10 @@ def decide(t,cfg,now,snap,completed):
         return "Planung pausiert"
     if ts<start:
         return "wartet auf Startzeit"
-    if ts>latest:
+    if t["id"] in snap.get("media36_tasks",[]) and cfg["zone"]!="Europe/Berlin":
+        return "Hostzeit muss Europe/Berlin sein"
+    expired=ts>latest
+    if expired and not can_document(t,cfg,now,snap):
         return "Restzeit zu kurz"
     if not safe(snap,ts):
         return "Backup, SnapRAID oder Speicherwartung aktiv oder ungeklärt"
@@ -168,22 +206,60 @@ def decide(t,cfg,now,snap,completed):
         return "wartet auf Abhängigkeit"
     if t["after_backup"] and snap.get("backup_ok")!=str(day):
         return "wartet auf bestätigtes Backup"
-    if "neutarr" in t["target"].lower() and snap.get("free_gib",0)<cfg["min_free"]:
+    params=t["params"]
+    if params.get("requires_backup_at_media_end"):
+        backup,media=snap.get("backup_finished"),snap.get("media_finished")
+        if (not all(type(v) in (float,int) for v in (backup,media))
+                or not when(day,"12:00",now.tzinfo).timestamp()<=backup<=media<=ts):
+            return "Sicherung bei Medienabschluss nicht nachgewiesen"
+    handoff=(t["id"]=="neutarr_handoff" and t["target"]=="neutarr" and t["action"]=="check"
+             and params.get("phase")=="handoff" and t["id"] in snap.get("media36_tasks",[]))
+    needs_space=("neutarr" in t["target"].lower() and not handoff) or "min_free_gib" in params
+    space=snap.get("free_gib")
+    if needs_space and (type(space) not in (int,float) or not math.isfinite(space)
+                        or space<max(cfg["min_free"],params.get("min_free_gib",0))):
         return "Platzreserve unterschritten"
     if "disks" in t["resources"]:
         if snap.get("heavy_busy") is not False:
             return "Plattenarbeit läuft oder ungeklärt"
         if ts<when(day,cfg["start"],now.tzinfo).timestamp() and snap.get("all_drives_running") is not True:
             return "Plattenruhe"
-    if not isinstance(snap.get("busy"),list):
+    if not isinstance(snap.get("busy"),list) or not all(isinstance(v,str) for v in snap["busy"]):
         return "Ressourcenstatus fehlt"
+    if params.get("playback") and (snap.get("playback_busy",False) is not False
+            or {"jellyfin","audiobookshelf"} & set(snap["busy"])):
+        return "Wiedergabe oder Ressource belegt"
     if (set(t["resources"]) | {t["target"]}) & set(snap["busy"]):
         return "Wiedergabe oder Ressource belegt"
-    return "bereit"
+    return "Rückstellung prüfen" if expired else "bereit"
+
+
+def can_document(task,cfg,now,snap):
+    # A missed native slot must not stall unrelated phases. Never send a late
+    # start to an arbitrary host command. The adapter independently rechecks
+    # its signed dispatch cutoff, including a positive Tdarr idle receipt.
+    if (cfg["zone"]!="Europe/Berlin" or task["id"] not in snap.get("media36_tasks",[])
+            or task["target"]=="neutarr" or "latest_dispatch" not in task["params"]):
+        return False
+    import media_plan36
+    spec=next((x for x in media_plan36.preset()["tasks"] if x["id"]==task["id"]),None)
+    if not spec or spec["target"]!=task["target"]:
+        return False
+    day=night(now)
+    p=task["params"]
+    cutoff=when(day,p["latest_dispatch"],now.tzinfo).timestamp()-60*p.get("min_start_minutes",0)
+    return cutoff<=now.timestamp()<when(day,cfg["end"],now.tzinfo).timestamp()-120
 
 
 def preview(cfg,now):
     rows=[]
+    ancestors={t["id"]:set(t["deps"]) for t in cfg["tasks"]}
+    for name,deps in ancestors.items():
+        pending=list(deps)
+        while pending:
+            new=ancestors.get(pending.pop(),set())-deps
+            deps.update(new)
+            pending.extend(new)
     for days in range(7):
         day=night(now)+dt.timedelta(days=days)
         slots=[]
@@ -191,10 +267,12 @@ def preview(cfg,now):
             if not t["enabled"] or day.weekday() not in t["days"]:
                 continue
             start,last,end=span(t,cfg,day,now.tzinfo)
-            overlap=[r["id"] for r in slots if start<r["finish"] and start+t["duration"]*60>r["start"]
+            finish=min(end,start+t["duration"]*60)
+            overlap=[r["id"] for r in slots if start<r["finish"] and finish>r["start"]
+                     and r["id"] not in ancestors[t["id"]] and t["id"] not in ancestors[r["id"]]
                      and set(r["resources"]) & set(t["resources"])]
-            row=dict(id=t["id"],night=str(day),start=start,latest=last,finish=start+t["duration"]*60,
-                     overlap=overlap,resources=t["resources"],budget=last>=start,margin=int((end-start)/60)-t["duration"])
+            row=dict(id=t["id"],night=str(day),start=start,latest=last,finish=finish,
+                     overlap=overlap,resources=t["resources"],budget=last>=start,margin=math.floor((last-start)/60))
             slots.append(row)
             rows.append(row)
     return rows
@@ -215,13 +293,20 @@ def inspect(ctx):
         checks=[dict(row) for row in con.execute("SELECT * FROM comparisons WHERE plan=? ORDER BY stamp DESC LIMIT 300",(signature(cfg),))]
     done={r["task"] for r in runs if r["state"]=="done"}
     done.update(snapshot.get("completed",{}).get(day,[]))
+    deferred=set(snapshot.get("deferred",{}).get(day,[]))
+    deferred.update(r["task"] for r in runs if r["state"]=="deferred")
+    uncertain={r["task"] for r in runs if r["state"] in ("sent","unknown","running")}
+    done.difference_update(uncertain)
+    deferred.difference_update(uncertain)
     last={r["task"]:r for r in runs}
     decisions={}
     for task in cfg["tasks"]:
         name=task["id"]
-        reason=decide(task,cfg,now,snapshot,done)
+        reason=decide(task,cfg,now,snapshot,done|deferred)
         if name in done:
             reason="done"
+        elif name in deferred:
+            reason="zurückgestellt"
         elif name in last:
             item=last[name]
             count=sum(r["task"]==name for r in runs)
@@ -246,7 +331,7 @@ def tick(ctx):
         if r["state"] in ("sent","unknown","running"):
             result=contact({"op":"result","id":r["id"]})
             state=result.get("state","unknown")
-            if state in ("done","failed","unknown","running") and state!=r["state"]:
+            if state in ("done","failed","unknown","running","deferred") and state!=r["state"]:
                 with ops.transaction() as con:
                     con.execute("UPDATE runs SET state=?,stamp=? WHERE id=?",(state,ops.clock(),r["id"]))
                     ops.log(con,"maintenance22",r["id"],r["task"],state)
@@ -265,7 +350,8 @@ def tick(ctx):
                     and prior.get("connected") and 0<=observed.get("at",0)-prior.get("at",0)<=60
                     and prior.get("decisions",{}).get(name) not in (None,"wartet auf Startzeit","done")):
                 reason=prior["decisions"][name]
-            elif name in snap.get("completed",{}).get(day,[]):
+            elif reason in ("done","zurückgestellt"):
+                # Missing the independent prediction cannot establish a match.
                 continue
             if (not cfg["paused"] and safe(snap,ops.clock()) and snap.get("timer_active") is True and task["enabled"]
                     and isinstance(observed,dict) and observed.get("night")==day
@@ -279,7 +365,7 @@ def tick(ctx):
                         (excluded.verdict<>excluded.observed OR excluded.observed='start')""",
                               (day,name,plan,"start" if reason=="bereit" else "wait",observed["decision"],ops.clock()))
             continue
-        if reason!="bereit" or snap.get("inflight") is not False or snap.get("timer_active") is not False or snap.get("owner")!=ops.get("owner",plan):
+        if reason not in ("bereit","Rückstellung prüfen") or snap.get("inflight") is not False or snap.get("timer_active") is not False or snap.get("owner")!=ops.get("owner",plan):
             continue
         if any(r["state"] in ("sent","running","unknown") for r in runs):
             continue
@@ -304,9 +390,14 @@ def tick(ctx):
                     continue
                 ops.log(con,"maintenance22",job,name,state)
             if state=="sent":
+                _,before,finish=span(task,cfg,night(now),now.tzinfo)
+                deadline=min(finish,now.timestamp()+task["duration"]*60)
+                if reason=="Rückstellung prüfen":
+                    before=now.timestamp()+60
+                    deadline=now.timestamp()+min(2,task["duration"])*60
                 response=contact({"op":"execute","id":job,"task":name,"night":day,"attempt":attempt,"plan":ops.get("owner",plan),
-                         "fingerprint":digest(template(task)), "minutes":task["duration"],
-                         "before":span(task,cfg,night(now),now.tzinfo)[1]})
+                         "fingerprint":digest(template(task)), "minutes":max(1,math.ceil((deadline-now.timestamp())/60)),
+                         "before":before,"deadline":deadline})
         if state=="sent":
             if response.get("state")=="rejected":
                 # Explicit negative acknowledgement before submission. No write can
@@ -317,7 +408,7 @@ def tick(ctx):
                 ops.notify("rejected."+name,"Host lehnt Auftrag ab · "+name,"critical")
                 decisions[name]="Host hat den Start abgelehnt"
                 continue
-            if response.get("state") in ("running","done"):
+            if response.get("state") in ("running","done","deferred"):
                 ops.notify("rejected."+name,"Host hat Auftrag angenommen · "+name,"recovered")
             break
     ops.put("timeline", {"at":ops.clock(),"night":day,"plan":plan,"decisions":decisions,"connected":safe(snap,ops.clock())})
@@ -332,6 +423,20 @@ def handle(action,payload,ctx):
     cfg,now,snap,runs,checks,decisions=inspect(ctx)
     if action=="status":
         import notify24
+        import night36
+        try:
+            observed=ctx.get("host",host)({"op":"night36"}) if snap.get("night36") is True else {}
+        except (OSError,ValueError,KeyError):
+            observed={}
+        data=night36.report(cfg,now,observed)
+        native=set(snap.get("media36_tasks",[]))
+        if native and not all(snap.get("approved_tasks",{}).get(t["id"])==digest(template(t))
+                              for t in cfg["tasks"] if t["id"] in native and t["enabled"]):
+            data["gaps"].append("Geänderte Medienvorlagen brauchen eine passende neue Hostfreigabe.")
+        if any(t["id"]=="neutarr_handoff" and t["enabled"] for t in cfg["tasks"]):
+            if not any(r["task"]=="neutarr_handoff" and r["observed"]=="start" for r in checks):
+                data["gaps"].append("Ein Startbeleg für die NeutArr-Übergabe fehlt. Eine automatische Übernahme bleibt gesperrt.")
+        protected=data["protection"]
 
         report=dict(cfg["reports"],channels=[notify24.public(ch) for ch in cfg["reports"]["channels"]],
                     schema=notify24.schema())
@@ -340,7 +445,9 @@ def handle(action,payload,ctx):
                 "fingerprints":{t["id"]:digest(template(t)) for t in cfg["tasks"]},
                 "host":{k:snap.get(k) for k in ("timestamp","approved","approved_tasks","containers","owner","timer_active","last_ok",
                          "free_gib","backup","snapraid","storage","busy","heavy_busy","all_drives_running")},
-                "protected":PROTECTED,"today":str(night(now)),"decisions":decisions,"runs":runs,
+                "night36":data,
+                "protected":{"backup":protected["backup_time"],"snapraid":protected["snapraid_time"],
+                             "storage":protected["retry_start"]},"today":str(night(now)),"decisions":decisions,"runs":runs,
                 "comparison":checks,"preview":preview(cfg,now),"previous":bool(ops.get("previous"))}
     if action=="suggest":
         return ctx["ai"]("maintenance.schedule",{"title":"Nachtlauf","context":str(decisions)[:1500]})
@@ -348,9 +455,12 @@ def handle(action,payload,ctx):
         raise ValueError("Zeitplan hat sich geändert. Bitte neu laden.")
     new=cfg.copy()
     if action=="configure":
-        if not set(payload["settings"]) <= set(DEFAULTS)-{"mode","reports","tasks","paused"}:
+        if not set(payload["settings"]) <= (set(DEFAULTS)|{"protection36"})-{"mode","reports","tasks","paused"}:
             raise ValueError("Unzulässige Einstellung")
         new.update(payload["settings"])
+    elif action=="preset36":
+        import night36
+        new=night36.merge(cfg,payload)
     elif action=="reports":
         from reports22 import configure
         new["reports"]=configure(payload["settings"],cfg["reports"])
@@ -360,6 +470,9 @@ def handle(action,payload,ctx):
     elif action=="upsert":
         t=task_definition(payload["task"])
         new["tasks"]=[r for r in cfg["tasks"] if r["id"]!=t["id"]]+[t]
+        if t["id"] in snap.get("media36_tasks",[]):
+            import night36
+            night36.verify_task(t)
     elif action=="remove":
         new["tasks"]=[r for r in cfg["tasks"] if r["id"]!=payload["id"]]
     elif action in ("pause","resume"):
@@ -398,6 +511,9 @@ def handle(action,payload,ctx):
     elif action=="activate":
         plan=signature(cfg)
         # Compare actual decisions, not just elapsed wall time.
+        if set(snap.get("media36_tasks",[])) & {t["id"] for t in cfg["tasks"] if t["enabled"]}:
+            import night36
+            night36.verify_native(cfg,snap["media36_tasks"])
         required={t["id"] for t in cfg["tasks"] if t["enabled"]}
         if "approved_tasks" in snap and (not isinstance(snap["approved_tasks"],dict) or any(
                 snap["approved_tasks"].get(t["id"])!=digest(template(t)) for t in cfg["tasks"] if t["enabled"])):
@@ -423,12 +539,12 @@ def handle(action,payload,ctx):
     with ops.transaction() as con:
         if digest(ops.get("schedule",DEFAULTS,con))!=payload["revision"]:
             raise ValueError("Stand veraltet")
-        if action in ("compare","activate") and con.execute(
+        if action in ("compare","activate","preset36") and con.execute(
                 "SELECT 1 FROM runs WHERE state IN ('sent','unknown','running') LIMIT 1").fetchone():
             raise ValueError("Zuerst laufende Aufträge klären")
         if action=="activate":
             ops.put("owner",plan,con)
-        if action in ("configure","upsert","remove","reports"):
+        if action in ("configure","upsert","remove","reports","preset36"):
             ops.put("previous",cfg,con)
         if action in ("reports","restore"):
             import direct25

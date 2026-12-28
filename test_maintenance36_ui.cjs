@@ -1,0 +1,266 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+let JSDOM;
+try{({JSDOM}=require('jsdom'));}
+catch(e){if(e.code!=='MODULE_NOT_FOUND')throw e;}
+const browser=JSDOM?test:test.skip;
+const source=fs.readFileSync(path.join(__dirname,'admin_static/maintenance22.js'),'utf8');
+const clone=value=>JSON.parse(JSON.stringify(value));
+const task=(id,params={})=>({id,params,kind:'program',target:'tdarr',action:'run',start:'22:10',latest:'23:20',
+  duration:25,priority:0,retries:0,delay:5,resources:['gpu'],deps:[],days:[0,5],enabled:true,after_backup:false});
+function status(){
+  const times={start:'22:00',media_end:'00:00',heavy_end:'02:30',latest:'03:15',end:'03:30',tdarr_queue:'23:15',
+    tdarr_encode:'23:50',tdarr_end:'00:00',min_free:200};
+  const config={...times,zone:'Europe/Berlin',interval:30,mode:'compare',paused:true,
+    tasks:[task('custom',{flag:false,limit:0,code:'001',zero:'false'}),task('encode'),task('scan')],
+    reports:{daily:'08:00',weekly:'',channels:[{id:'preserve',kind:'ntfy'}]}};
+  const protection={backup_time:'01:30',snapraid_time:'04:00',retry_start:'04:15',retry_end:'07:00',
+    retry_interval:15,retry_limit:8,conflict_delay:30,conflict_limit:2,weekly_scrub_day:6,
+    full_scrub_date:'',full_scrub_time:'04:00'};
+  const night36={preset:{...times,start:'21:30',tasks:[task('encode'),task('scan'),{...task('new'),enabled:false}]},
+    descriptions:{new:'Testaufgabe <img src=x>'},protection,fields:{backup_time:'Sicherung',weekly_scrub_day:'Wöchentliche Prüfung'},
+    help:{backup_time:'Nur ein Planungstermin.'},calendar:[{id:'backup',label:'Sicherung',time:'01:30'}],
+    actual:[{id:'snapraid',label:'Parität',expected:'04:00',actual:'04:10',state:'different'},
+      {id:'backup',label:'Stack-Sicherung',expected:'01:30',actual:'01:30',state:'match'}],
+    media:[{id:'media',label:'Mediendienst',expected:'22:00',actual:null,state:'unavailable'}],
+    gaps:['Der Hostbericht ist unvollständig.'],policies:{Sperren:'Der Host prüft die Sicherung.'}};
+  return {night36,config,revision:'initial',host:{},templates:['tdarr'],decisions:{},fingerprints:{},
+    comparison:[],runs:[],preview:[],previous:true};
+}
+
+async function mount(t,data=status()){
+  const dom=new JSDOM('<main></main>',{runScripts:'outside-only'});
+  const w=dom.window,root=w.document.querySelector('main');
+  t.after(()=>w.close());
+  const calls=[],asked=[];
+  w.fetch=()=>assert.fail('kein Netzwerk');
+  w.confirmation=async(...args)=>{asked.push(args);return false;};
+  w.eval(source);
+  await w.BAmaintenance22(root,async(action,payload)=>{
+    if(action==='status')return clone(data);
+    calls.push({action,payload:clone(payload)});
+    return {ok:true};
+  });
+  const agree=()=>{w.confirmation=async(...args)=>{asked.push(args);return true;};};
+  const button=(text,el=root)=>[...el.querySelectorAll('button')].find(b=>b.textContent===text);
+  const click=async(text,el=root)=>{
+    const b=button(text,el);
+    assert.ok(b,text);
+    assert.ok(!b.disabled,text);
+    await b.onclick();
+  };
+  const input=name=>root.querySelector('[name="'+name+'"]');
+  return {calls,asked,root,agree,button,click,input};
+}
+
+browser('Hosttermine und Medien zeigen Abweichungen und Lücken. Die Vorschau verändert keinen Plan.',async t=>{
+  const {root,click,calls,asked}=await mount(t);
+  await click('Nachtlauf & Vorlage');
+  for(const text of ['Der Hostbericht ist unvollständig.','Parität','04:10','Abweichung','Stimmt überein',
+                     'Mediendienst','Nicht prüfbar','21:30','Nicht eingeplant','Testaufgabe <img src=x>','Der Host prüft die Sicherung.']){
+    assert.ok(root.textContent.includes(text),text);
+  }
+  assert.equal(root.querySelector('img'),null);
+  await click('Vorlage in Entwurf übernehmen');
+  assert.equal(asked.length,1);
+  assert.deepEqual(calls,[]);
+});
+
+browser('Der Entwurf ersetzt nur einzeln bestätigte Aufgaben und sendet weder Meldungen noch Zeitplan zurück.',async t=>{
+  const {root,click,calls,asked,agree}=await mount(t);
+  await click('Nachtlauf & Vorlage');
+  const boxes=root.querySelectorAll('input[type=checkbox]');
+  assert.equal(boxes.length,2);
+  assert.ok([...boxes].every(b=>!b.checked));
+  root.querySelector('[aria-label="scan ersetzen"]').checked=true;
+  agree();
+  await click('Vorlage in Entwurf übernehmen');
+  assert.match(asked[0][1],/scan/);
+  assert.deepEqual(calls,[{action:'preset36',payload:{revision:'initial',confirm:true,replace_ids:['scan']}}]);
+});
+
+browser('Ohne Auswahl bleibt jede eigene Aufgabe erhalten. Auch Wiederherstellen verlangt eine Bestätigung.',async t=>{
+  const {click,calls,agree,asked}=await mount(t);
+  await click('Vergleich & Laufbericht');
+  await click('Vorherige Konfiguration laden');
+  assert.equal(asked.length,1);
+  assert.equal(calls.length,0);
+  await click('Nachtlauf & Vorlage');
+  agree();
+  await click('Vorlage in Entwurf übernehmen');
+  assert.deepEqual(calls,[{action:'preset36',payload:{revision:'initial',confirm:true,replace_ids:[]}}]);
+});
+
+browser('Uhrzeiten, Reserven, Schutzfenster, Wochentag und optionales Datum behalten ihren Datentyp.',async t=>{
+  const initial=status();
+  const {root,click,calls,input}=await mount(t,initial);
+  await click('Zeiten & Vorschau');
+  const protect=k=>input('protection36.'+k);
+  assert.equal(protect('backup_time').type,'time');
+  assert.equal(protect('full_scrub_date').type,'date');
+  assert.equal(protect('weekly_scrub_day').selectedOptions[0].textContent,'Sonntag');
+  assert.ok(root.textContent.includes('Nur ein Planungstermin.'));
+  assert.ok(root.textContent.includes('Timer auf dem Host bleiben unverändert'));
+  protect('weekly_scrub_day').value='0';
+  protect('full_scrub_date').value='2027-01-03';
+  protect('retry_interval').value='30';
+  input('min_free').value='240';
+  input('tdarr_queue').value='23:05';
+  await click('Zeitgrenzen speichern');
+  const {tasks,paused,mode,reports,...settings}=initial.config;
+  assert.deepEqual(calls,[{action:'configure',payload:{revision:'initial',settings:{...settings,min_free:240,tdarr_queue:'23:05',
+    protection36:{...initial.night36.protection,weekly_scrub_day:0,full_scrub_date:'2027-01-03',retry_interval:30}}}}]);
+});
+
+browser('Leere oder ungültige Zahlen werden nicht als Null gespeichert.',async t=>{
+  const {click,input,calls,root}=await mount(t);
+  await click('Zeiten & Vorschau');
+  for(const raw of ['','0','16']){
+    input('protection36.retry_interval').value=raw;
+    await click('Zeitgrenzen speichern');
+    assert.ok(root.querySelector('[role=alert]'));
+    assert.equal(calls.length,0);
+  }
+});
+
+browser('Die aktive Planung lässt nur lesenden Zugriff auf Änderungen des Entwurfs zu.',async t=>{
+  const data=status();data.config.mode='active';
+  const {root,button,click,calls}=await mount(t,data);
+  assert.equal(button('Bearbeiten'),undefined);
+  await click('Nachtlauf & Vorlage');
+  assert.ok(root.textContent.includes('Parität'));
+  assert.equal(button('Vorlage in Entwurf übernehmen'),undefined);
+  await click('Zeiten & Vorschau');
+  assert.ok([...root.querySelectorAll('input,select')].every(el=>el.disabled));
+  assert.equal(button('Zeitgrenzen speichern'),undefined);
+  assert.deepEqual(calls,[]);
+});
+
+browser('Aufgabenparameter bewahren false, nullwertige Zahlen, numerische Texte und Wochentage.',async t=>{
+  const data=status();
+  const {click,calls,root}=await mount(t,data);
+  await click('Bearbeiten');
+  await click('Parameter hinzufügen');
+  const select=[...root.querySelectorAll('select')].at(-1);
+  const row=select.closest('.schedule-fields');
+  row.querySelector('input').value='enabled';
+  select.value='boolean';
+  select.onchange();
+  row.querySelector('[type=checkbox]').checked=true;
+  await click('Vorlage speichern');
+  const task=data.config.tasks[0];
+  assert.deepEqual(calls,[{action:'upsert',payload:{revision:'initial',task:{...task,params:{...task.params,enabled:true}}}}]);
+});
+
+browser('Tdarr-Felder und JSON-Ansicht teilen denselben Entwurf und übergeben feste Datentypen.',async t=>{
+  const data=status();
+  const params={min_free_gib:200,encoder_end:'23:50',source_codec:'h264',playback:true,min_start_minutes:0};
+  data.config.tasks=[task('tdarr_video',params)];
+  const {root,click,calls,input}=await mount(t,data);
+  await click('Bearbeiten');
+  assert.ok(root.textContent.includes('Platz und Kodierung'));
+  assert.ok(root.textContent.includes('Wiedergabe und Leerlauf'));
+  assert.equal(input('params.encoder_end').type,'time');
+  input('params.min_free_gib').value='333';
+  input('params.encoder_end').value='23:35';
+  input('params.playback').checked=false;
+  await click('Als JSON bearbeiten');
+  const raw=root.querySelector('textarea');
+  const changed=JSON.parse(raw.value);
+  assert.deepEqual(changed,{...params,min_free_gib:333,encoder_end:'23:35',playback:false});
+  raw.value=JSON.stringify({...changed,source_codec:'hevc'});
+  await click('Als Felder bearbeiten');
+  assert.equal(input('params.source_codec').value,'hevc');
+  await click('Vorlage speichern');
+  assert.deepEqual(calls[0].payload.task.params,{...changed,source_codec:'hevc'});
+});
+
+browser('Beim Originalmodul bleiben feste Prüfvorgaben gesperrt. Tdarr darf Grenzen nur verschärfen.',async t=>{
+  const data=status();
+  const params={min_free_gib:200,max_files:3,poll_seconds:5,min_saving_percent:15,playback:true,
+    min_start_minutes:0,encoder_end:'23:50',latest_dispatch:'23:15',finish_by:'00:00'};
+  const original={...task('tdarr_video',params),kind:'app'};
+  data.night36.preset.tasks=[original];
+  data.config.tasks=[original];
+  const {root,click,calls,input,button}=await mount(t,data);
+  await click('Bearbeiten');
+  assert.ok(root.textContent.includes('feste Prüfvorgaben'));
+  assert.ok(input('params.playback').disabled);
+  assert.ok(input('params.min_free_gib').disabled);
+  assert.equal(button('Als JSON bearbeiten'),undefined);
+  assert.equal(button('Parameter hinzufügen'),undefined);
+  for(const [key,value] of [['max_files',4],['poll_seconds',6],['min_saving_percent',14],
+                            ['finish_by','00:01'],['encoder_end','23:14']]){
+    const control=input('params.'+key);
+    control.value=value;
+    await click('Vorlage speichern');
+    assert.equal(calls.length,0,key);
+    control.value=params[key];
+  }
+  input('params.playback').checked=false;
+  input('params.max_files').value='2';
+  input('params.finish_by').value='23:59';
+  await click('Vorlage speichern');
+  assert.deepEqual(calls[0].payload.task.params,{...params,max_files:2,finish_by:'23:59'});
+});
+
+browser('NeutArr-Suche behält alle vorgegebenen Parameter. BookOrbit erlaubt positive Bibliotheks-IDs.',async t=>{
+  const data=status();
+  const search={...task('neutarr_evening',{phase:'evening',min_start_minutes:1,finish_by:'21:45'}),
+    target:'neutarr',kind:'app',start:'19:45'};
+  const book={...task('bookorbit_books',{library_id:2,same_instance:true}),target:'bookorbit',kind:'app',action:'scan'};
+  data.night36.preset.tasks=[search,book];
+  data.config.tasks=[search,book];
+  const {root,click,calls,input}=await mount(t,data);
+  await click('Bearbeiten');
+  assert.ok([...root.querySelectorAll('[name^="params."]')].every(el=>el.disabled));
+  await click('Abbrechen');
+  await click('Bearbeiten',[...root.querySelectorAll('.record')].find(row=>row.textContent.includes('bookorbit_books')));
+  const library=input('params.library_id');
+  assert.equal(library.max,'2147483647');
+  library.value='0';
+  await click('Vorlage speichern');
+  assert.equal(calls.length,0);
+  library.value='12';
+  await click('Vorlage speichern');
+  assert.equal(calls[0].payload.task.params.library_id,12);
+});
+
+browser('Lange Medienlisten sind filterbar. Die Vorschau trennt Nächte und nennt Konflikte.',async t=>{
+  const data=status();
+  data.config.tasks=Array.from({length:10},(_,i)=>task('name_'+i));
+  const entry={id:'name_2',night:'2027-01-03',start:1800000000,latest:1800000600,finish:1800001200,
+    budget:true,margin:20,overlap:['name_4']};
+  data.preview=[entry,{...entry,night:'2027-01-04',budget:false}];
+  const {root,click}=await mount(t,data);
+  const filter=root.querySelector('input[type=search]');
+  filter.value='NaMe_2';
+  filter.oninput();
+  assert.equal(root.querySelectorAll('.record:not([hidden])').length,1);
+  await click('Zeiten & Vorschau');
+  assert.equal(root.querySelectorAll('details.record').length,2);
+  assert.ok(root.textContent.includes('Budget zu kurz'));
+  assert.ok(root.textContent.includes('name_4'));
+});
+
+browser('Neue Aufgaben mit vorhandener Kennung können keinen eigenen Auftrag überschreiben.',async t=>{
+  const {click,calls,root}=await mount(t);
+  await click('Aufgabe hinzufügen');
+  root.querySelector('input').value='custom';
+  await click('Vorlage speichern');
+  assert.match(root.querySelector('[role=alert]').textContent,/bereits vergeben/);
+  assert.deepEqual(calls,[]);
+});
+
+browser('Ältere Statusdaten bleiben ohne neue Felder bearbeitbar.',async t=>{
+  const data=status();delete data.night36;
+  const {click,button,calls}=await mount(t,data);
+  assert.equal(button('Nachtlauf & Vorlage'),undefined);
+  await click('Zeiten & Vorschau');
+  await click('Zeitgrenzen speichern');
+  assert.equal(calls[0].action,'configure');
+  assert.ok(!Object.hasOwn(calls[0].payload.settings,'protection36'));
+});

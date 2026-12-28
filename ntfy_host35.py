@@ -111,7 +111,8 @@ class Observer:
                     data = host_snapshot(key, config, since, now, self.run)
                 else:
                     data = getattr(self, key)(since, now)
-                result = {"state": "ready", "key": key, "stamp": now, "data": data}
+                stamp = data.pop("journal_end", now) if key == "storage" else now
+                result = {"state": "ready", "key": key, "stamp": stamp, "data": data}
             require(len(json.dumps(result, allow_nan=False)) < 260000)
         except Exception:
             result = {"state": "error"}
@@ -265,6 +266,14 @@ class Observer:
             require(NAME.fullmatch(label) and label != "kernel")
             mounts[label] = check_mount(spec, observed)
         summary = {"mounts": mounts, "critical": 0, "usb": 0, "gap": False}
+        if self.cfg.get("kernel_summary") is True:
+            # Carry the collector's actual watermark, including any ingestion lag.
+            try:
+                from ntfy_inputs35 import kernel
+                summary.update(kernel(since, now))
+            except Exception:
+                summary["journal_error"] = True
+            return summary
         start = max(since or now - 300, now - 86400)
         if start < now:
             try:

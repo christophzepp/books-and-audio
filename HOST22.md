@@ -2,6 +2,8 @@
 
 Die Hostbrücke ist optional. Sie liefert Books & Audio aktuelle Messwerte und führt einzeln zugelassene Aufgaben aus. Der Fortschrittsabgleich bleibt davon getrennt. Ohne gültigen Hostbericht warten die neuen Musik- und Hörspielimporte sowie die geplanten Hostaktionen. Das gilt auch nachts.
 
+**Ab Beta 36** sind [Medienvorlagen und Zeitvergleich](BETA36.md) optional verfügbar. Die Vorlage prüft die tatsächliche Aufgabenkennung, die freigegebene Aktion und das Zeitbudget. Der reine Beobachter hat keine Ausführungsrechte. Den Dienst in einem bestehenden Stack zuerst im Vergleichsmodus belassen.
+
 ## Voraussetzungen und Installation
 
 Das Beispiel verwendet Linux mit systemd, Python 3.11 oder neuer samt Zeitzonendaten, Docker CLI und lokalen NVMe-Pfaden. Die Hostdateien benötigen nur die Python-Standardbibliothek. Die Brücke läuft mit Hostrechten. Programmdateien, übergeordnete Ordner, Konfiguration, Hilfsprogramme und Zustandsbelege müssen vor Änderungen durch den Container und andere Benutzer geschützt sein.
@@ -11,7 +13,7 @@ Im geprüften Quellverzeichnis als root ausführen.
 ```sh
 install -d -m 0755 /usr/local/lib/books-audio /run/books-audio-host
 install -d -m 0700 /etc/books-audio /var/lib/books-audio-host
-install -o root -g root -m 0644 host22.py host_probe22.py host_resources22.py ntfy_host35.py ntfy_apps35.py /usr/local/lib/books-audio/
+install -o root -g root -m 0644 host22.py host_probe22.py host_resources22.py ntfy_host35.py ntfy_apps35.py ntfy_inputs35.py media_plan36.py media_adapter36.py night_host36.py host_watch36.py /usr/local/lib/books-audio/
 ```
 
 Vorhandene Timer und Helfer zunächst weiterbetreiben. Die Brücke erwartet die installierten Units `media-nightly.service` und `media-nightly.timer`. Sie liest die alte Planung aus einem fortlaufend aktualisierten Nachtbericht. Wer andere Units oder Berichtsformate nutzt, braucht dafür eine passende lokale Anbindung. Die Installation richtet keinen Ersatz für fehlende Messquellen ein.
