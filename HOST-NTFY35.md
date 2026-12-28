@@ -10,6 +10,14 @@ Die Voraussetzungen, Dateirechte und den vorhandenen Unix-Socket der [Hostbrück
 install -o root -g root -m 0644 host22.py ntfy_host35.py ntfy_apps35.py /usr/local/lib/books-audio/
 ```
 
+### Image-Abgleich mit Docker und containerd
+
+Für Beta 35 steht im [GitHub-Release](https://github.com/christophzepp/books-and-audio/releases/tag/v0.1.1-beta.35) zusätzlich die korrigierte Hostdatei `ntfy_host35.py` bereit. Für eine vorhandene Beta-35-Hostbrücke diese Datei nach Sicherung der alten Fassung im Programmverzeichnis der Hostbrücke ersetzen und nur den Hostdienst neu starten. Beim nächsten Docker-Durchlauf übernimmt die Anwendung die neuen Kennungen. Das veröffentlichte Container-Image und die lokalen Einstellungen bleiben unverändert.
+
+Der Beobachter prüft, ob die Docker-ID einem bestätigten Manifest desselben Repositorys entspricht. Dann vergleicht Books & Audio genau dieses Manifest mit dem Registry-Index oder dem zur Plattform gehörenden Manifest. Bei klassischen Docker-IDs vergleicht es weiterhin die Image-Konfiguration. Der Vergleich funktioniert ohne Download von Image-Schichten.
+
+### Hostkonfiguration
+
 Der folgende Ausschnitt ergänzt die bestehende root-eigene Datei `/etc/books-audio/host22.json`. Nur tatsächlich gewünschte Prüfungen unter `ntfy35.enabled` aufnehmen. Alle Namen sind Beispiele. Für die Systemprüfung werden Linux, systemd und Python ab 3.11 vorausgesetzt. Docker, Docker Compose v2, Debian APT und Nextcloud werden nur für ihre jeweiligen Prüfungen benötigt.
 
 ```json

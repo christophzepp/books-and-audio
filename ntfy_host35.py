@@ -374,8 +374,15 @@ class Observer:
             # The config ID is the primary comparison. Keep pinned manifests first and cap
             # supplementary digests to retain the complete inventory on the bounded socket.
             digests = sorted(verified, key=lambda value: (value != digest, value))[:2]
+            # With Docker's containerd image store, Id can be the index or platform
+            # manifest itself. Never pass that as a config ID. Compare exactly this
+            # verified repo digest, so another tag on the host cannot hide drift.
+            config_id = ident
+            if ident in verified:
+                config_id = ""
+                digests = [ident]
             images.append(dict(name=name, image=ref, target=repo, tag=tag, digests=digests,
-                               id=ident, os=os_name, architecture=arch, variant=variant))
+                               id=config_id, os=os_name, architecture=arch, variant=variant))
         return images
 
     def _events(self, since, now):

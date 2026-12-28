@@ -396,6 +396,27 @@ class Releases35(unittest.TestCase):
         self.assertEqual(self.requests[-1][2],"/v2/a/b/manifests/"+child)
         self.assertTrue(all("/blobs/" not in r[2] for r in self.requests))
 
+    def test_host_compares_containerd_index_and_platform_ids_and_classic_config(self):
+        import ntfy_host35
+        config = "sha256:" + "3" * 64
+        stale = "sha256:" + "9" * 64
+        child, payload = manifest({"config": {"digest": config}})
+        index, main = manifest({"manifests": [{"digest": child, "platform": {"os": "linux", "architecture": "amd64"}}]})
+        for local, repo_ids, expected in (
+                (index, [index], False), (child, [child], False), (config, [index], False),
+                (stale, [stale, index], True), (stale, [index], True)):
+            with self.subTest(local=local, repo_ids=repo_ids):
+                refs = json.dumps(["ghcr.io/a/b@" + d for d in repo_ids])
+                def inspect(args, timeout):
+                    return "\t".join((local, "linux", "amd64", "", refs))
+                host = ntfy_host35.Observer({"ntfy35": {}}, run=inspect)
+                row, = host._images({"app": (local, "ghcr.io/a/b:stable")})
+                self.assertEqual(row["id"], "" if local in repo_ids else local)
+                self.queue.extend(Reply(r.body.getvalue(), **r.headers) for r in (main, payload))
+                result = mod.compare_image(row["target"], row["tag"], row["os"], row["architecture"],
+                                           installed_id=row["id"], installed_digest=",".join(row["digests"]))
+                self.assertIs(result["changed"], expected)
+
     def test_platform_ambiguity_and_checksum_mismatch(self):
         child, payload = manifest({"config":{"digest":"sha256:"+"3"*64}})
         entry = {"digest":child,"platform":{"os":"linux","architecture":"arm64"}}

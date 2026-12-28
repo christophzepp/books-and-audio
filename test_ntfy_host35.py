@@ -404,7 +404,7 @@ class LocalAgent(unittest.TestCase):
         for i, (name, ident) in enumerate(ids.items()):
             repo = "ghcr.io/test/" + name
             ref = repo + ":stable" + ("@" + digests[-1] if i == 0 else "")
-            installed = "sha256:" + ident
+            installed = f"sha256:{i + 1000:064x}"  # distinct classic config IDs
             containers.append("\t".join((ident, "/" + name, "running", "healthy" if i % 2 else "",
                                          "0", "0", "false", "always", name, "web", "False", installed, ref)))
             images.append("\t".join((installed, "linux", "amd64", "",
