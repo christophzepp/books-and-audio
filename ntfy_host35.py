@@ -152,6 +152,12 @@ class Observer:
             for app, version in entries.items():
                 require(NAME.fullmatch(app))
                 if version is not None and version != "":
+                    require(isinstance(version, str))
+                    # occ can report the shipped version followed by the installed version.
+                    if section == "disabled" and " (installed " in version:
+                        shipped, _, suffix = version.partition(" (installed ")
+                        require(VERSION.fullmatch(shipped) and suffix.endswith(")"))
+                        version = suffix[:-1]
                     require(VERSION.fullmatch(version))
                 installed[app] = version or ""
         require(installed)

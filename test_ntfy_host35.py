@@ -322,6 +322,18 @@ class LocalAgent(unittest.TestCase):
             self.agent.nextcloud(0, NOW)
         self.assertEqual(self.run.call_count, 2)
 
+    def test_nextcloud_disabled_shipped_and_installed_versions(self):
+        self.run.side_effect = [
+            '{"enabled":{},"disabled":{"demo":"2.0.0 (installed 1.13.1)","other":"8.0.0 (installed 5.0.0-dev.0)"}}',
+            "demo new version available: 2.1.0\n",
+        ]
+        self.assertEqual(self.agent.nextcloud(0, NOW), {
+            "installed": {"demo": "1.13.1", "other": "5.0.0-dev.0"}, "versions": {"demo": "2.1.0"}})
+        for version in ("1 (installed )", "1 (installed 2) extra", "1 (installed 2", "bad data (installed 2)"):
+            self.run.side_effect = ['{"enabled":{},"disabled":{"demo":"' + version + '"}}']
+            with self.assertRaises(ValueError):
+                self.agent.nextcloud(0, NOW)
+
     def test_unknown_app_update_or_unexpected_output_rejected(self):
         for text in ("Internal error. Please check logs.", "missing new version available: 2.0"):
             self.run.side_effect = ['{"enabled":{"demo":"1.0"},"disabled":[]}', text]
