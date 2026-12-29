@@ -110,10 +110,10 @@ class Advice(unittest.TestCase):
         }
         self.args.guard.write_text(json.dumps({**data, **guard}))
 
-    def enable(self, task='music.match', grants=True, **cost):
+    def enable(self, task='music.match', grants=True, url='https://example.org/v1', api_key=SECRET, **cost):
         pid = ai22.handle(
             'profile',
-            dict(name='A', provider='OpenAI', url='https://example.org/v1', key=SECRET, **cost),
+            dict(name='A', provider='OpenAI', url=url, key=api_key, **cost),
             self.ctx,
         )['id']
         self.assertTrue(ai22.handle('probe', {'id': pid, 'model': 'A'}, self.ctx)['ok'])
@@ -135,6 +135,20 @@ class Advice(unittest.TestCase):
 
     def records(self):
         return list(map(json.loads, self.args.out.read_text().splitlines()))
+
+    def test_require_openai_rejects_relabelled_proxy(self):
+        self.enable()
+        self.args.openai_only = True
+        self.assertEqual(advice.run(self.args, self.ctx)['stopped'], 'provider')
+        self.model.assert_not_called()
+        self.assertFalse(self.args.out.exists())
+
+    def test_require_openai_uses_validated_profile_and_key(self):
+        self.enable(task='music.match.lidarr', url='https://api.openai.com/v1', api_key='test-only-credential')
+        self.args.openai_only = True
+        self.assertEqual(advice.run(self.args, self.ctx)['counts']['suggestion'], 3)
+        self.assertEqual(self.model.call_args.args[1], 'test-only-credential')
+        self.assertNotIn('test-only-credential', self.args.out.read_text())
 
     def test_api_scope_minimal_metadata_and_resume(self):
         self.enable(task='music.match.lidarr')

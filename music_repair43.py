@@ -195,7 +195,36 @@ def _padding(f):
             return
 
 
+def _restore_streaminfo(path, job, source, undo):
+    """Move a misplaced leading PICTURE after STREAMINFO without rewriting either block."""
+    with path.open('rb') as f:
+        head = f.read(8)
+        if head[:5] != b'fLaC\x06':
+            return False
+        length = int.from_bytes(head[5:], 'big')
+        need(32 < length <= 5*1024**2, 'Unerwartete Größe des FLAC-Bildblocks')
+        image = f.read(length)
+        info = f.read(38)
+        need(len(image) == length and len(info) == 38 and info[:4] == b'\x00\x00\x00\x22'
+             and info[22:] != bytes(16), 'FLAC-Streamdaten hinter dem Cover nicht bestätigt')
+        # Refuse further streaminfo blocks, reserved types or ambiguous metadata.
+        for _ in range(128):
+            h = f.read(4)
+            need(len(h) == 4 and 1 <= (h[0] & 127) <= 6, 'Weitere FLAC-Metadaten unklar')
+            f.seek(int.from_bytes(h[1:], 'big'), 1)
+            need(f.tell() <= 16*1024**2, 'FLAC-Metadaten zu groß')
+            if h[0] & 128:
+                break
+        else:
+            raise Review('Zu viele FLAC-Metadatenblöcke')
+        need(f.read(2) in (b'\xff\xf8', b'\xff\xf9'), 'FLAC-Audiobeginn nicht bestätigt')
+    pic = head[4:] + image
+    _patch(path, job, source, 4, pic + info, info + pic, undo)
+    return True
+
+
 def _flac(path, job, source, undo):
+    reordered = _restore_streaminfo(path, job, source, undo)
     with path.open('rb') as f:
         header = f.read(42)
         if (len(header) != 42 or header[:4] != b'fLaC' or header[4] & 127
@@ -203,13 +232,13 @@ def _flac(path, job, source, undo):
             return {}
         padding = _padding(f)
     empty = header[26:42] == bytes(16)
-    if not empty and not padding:
+    if not empty and not padding and not reordered:
         return {}
     # A generated MD5 describes this specific stream, not historical authenticity.
     # Require both a strict ffmpeg decode and independent libFLAC validation.
     flac = shutil.which('flac')
     need(flac, 'Unabhängige FLAC-Prüfung fehlt')
-    changes = {}
+    changes = {'streaminfo_first': True} if reordered else {}
     if padding:
         _patch(path, job, source, *padding, undo)
         changes['padding_bytes'] = int.from_bytes(padding[2], 'big') - int.from_bytes(padding[1], 'big')

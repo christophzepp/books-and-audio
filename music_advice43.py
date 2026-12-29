@@ -46,11 +46,26 @@ def _public(text):
     return text.strip()
 
 
-def _policy(ctx):
+def _policy(ctx, *, openai_only=False):
     with ai22.database(ctx) as conn:
         task = ai22.scoped_task(conn, TASK, SERVICE)
         options = ai22._task(conn, task)
-        routes = ai22._destinations(options, ai22._profiles(conn))
+        profiles = ai22._profiles(conn)
+        routes = ai22._destinations(options, profiles)
+        if openai_only and options['effective']:
+            # Validate the actual destination, not a user-selected display name.
+            # The normal preview binds this profile revision for each request.
+            profile = profiles.get(options['effective']['profile'], {})
+            if (
+                options['fallback'] or options['second']
+                or set(options['fields']) != {'metadata'}
+                or profile.get('provider') != 'OpenAI'
+                or profile.get('protocol') != 'openai'
+                or profile.get('url') != 'https://api.openai.com/v1'
+                or profile.get('local') is not False
+                or not profile.get('secret')
+            ):
+                return None, 'provider'
     if not options['effective']:
         return None, 'off'
     if 'metadata' not in options['fields'] or options['tools']:
@@ -336,7 +351,7 @@ def run(args, ctx):
     )
     counts = Counter()
     summary = {'review_only': True, 'counts': counts, 'limit': limit, 'reserved': 0, 'stopped': ''}
-    policy, summary['stopped'] = _policy(ctx)
+    policy, summary['stopped'] = _policy(ctx, openai_only=getattr(args, 'openai_only', False))
     if policy is None:
         return summary
     with (
@@ -390,6 +405,10 @@ def main():
     for flag in ('manifest', 'guard', 'catalog', 'out'):
         parser.add_argument('--' + flag, type=Path, required=True)
     parser.add_argument('--proof', required=True)
+    parser.add_argument(
+        '--openai-only', action='store_true',
+        help='Nur direktes OpenAI-Profil für Metadaten ohne Zweitanbieter und Ausweichmodell zulassen',
+    )
     quota = parser.add_mutually_exclusive_group()
     quota.add_argument('--limit', type=int, default=DEFAULT_LIMIT)
     quota.add_argument('--all', action='store_true')

@@ -194,6 +194,40 @@ class Codec(Fixture):
         self.assertEqual(evidence['pcm'], self.pcm)
         self.assertEqual(evidence['changes']['streaminfo_md5'], self.orig[26:42].hex())
 
+    def _misordered(self):
+        self.audio()
+        from mutagen.flac import Picture
+        picture = Picture()
+        picture.type, picture.mime, picture.data = 3, 'image/jpeg', b'\xff\xd8\xff'+bytes(50)
+        payload = picture.write()
+        block = b'\x06'+len(payload).to_bytes(3,'big')+payload
+        self.file(self.orig[:4]+block+self.orig[4:])
+        return block
+
+    @unittest.skipUnless(shutil.which('flac'), 'independent flac CLI required')
+    def test_move_picture_without_reencoding(self):
+        pic = self._misordered()
+        self.assertEqual(self.attempt(), {'streaminfo_first':True})
+        self.assertEqual(self.path.read_bytes(), self.orig[:42]+pic+self.orig[42:])
+        self.assertEqual(music_audio.verify_copy(self.path)['pcm'], self.pcm)
+
+    def test_move_picture_restores_bytes_on_decode_failure(self):
+        self._misordered()
+        before = self.path.read_bytes()
+        with patch.object(shutil,'which',return_value='/test/flac'), patch.object(
+            repair,'_run',side_effect=music_audio.Review('Defekt')
+        ), self.assertRaises(music_audio.Review):
+            self.attempt()
+        self.assertEqual(self.path.read_bytes(),before)
+
+    def test_move_picture_refuses_multiple_streaminfo(self):
+        pic = self._misordered()
+        data = self.orig[:4]+pic+self.orig[4:42]+self.orig[4:]
+        self.file(data)
+        with self.assertRaises(music_audio.Review):
+            self.attempt()
+        self.assertEqual(self.path.read_bytes(),data)
+
     def _wrong_padding(self):
         i = 4
         while self.orig[i] < 128:
