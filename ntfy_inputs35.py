@@ -59,6 +59,86 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def drydock_projection(rows, since, now):
+    """Verified, minimal projections of Drydock update notifications.
+
+    The producer's result hash is order-sensitive. A startup baseline, a
+    differently tagged image or a stale history entry is never proof of send.
+    """
+    from urllib.parse import urlsplit
+    from ntfy_host35 import NAME, public_image
+    result, conflicts = {}, set()
+    for name, image, tag, error, available, status, detail, receipt, at in rows:
+        if not isinstance(name, str) or not NAME.fullmatch(name) or name in conflicts:
+            continue
+        if error or available != 1 or not (image and tag and status and detail):
+            continue
+        spec, remote, change = map(json.loads, (image, status, detail))
+        if spec.get("digest", {}).get("watch") is not True:
+            continue
+        base = urlsplit(spec["registry"]["url"])
+        if base.scheme != "https" or not base.hostname or base.port not in (443, None) or base.username:
+            continue
+        host = base.hostname
+        if host in ("registry-1.docker.io", "index.docker.io"):
+            host = "docker.io"
+        ref = public_image(host + "/" + spec["name"] + ":" + tag)
+        if not ref or ref[2]:
+            continue
+        kind, target = change.get("kind"), change.get("remoteValue")
+        if (kind not in ("tag", "digest") or not isinstance(target, str)
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}" if kind=="digest" else r"[A-Za-z0-9_.-]{1,128}",target)
+                or remote.get(kind) != target):
+            continue
+        stable = kind == "tag"
+        data = dict(tag=remote.get("tag"), digest=None if stable else remote.get("digest"),
+                    created=None if stable or "digest" in remote else remote.get("created"),
+                    kind=kind, remoteValue=target)
+        expected = digest(json.dumps(data,ensure_ascii=False,separators=(",",":")))
+        confirmed = expected == receipt and type(at) is int and since <= at <= now+60
+        marker = digest("|".join((ref[0], ref[1], kind, target)))
+        if name in result and result[name][0] != marker:
+            conflicts.add(name)
+            result.pop(name)
+            continue
+        result[name] = [marker, confirmed or result.get(name, [None,False])[1]]
+    check(len(result) <= 512)
+    return result
+
+
+def drydock(now):
+    """Optional, fixed read-only local store. No credentials or file over IPC."""
+    import sqlite3
+    from contextlib import closing
+    source = Path("/opt/stacks/drydock/store/dd.sqlite")
+    try:
+        check(source.resolve(strict=True)==source and source.is_file())
+        with closing(sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA query_only=ON")
+            import time
+            deadline = time.monotonic() + 2
+            db.set_progress_handler(lambda: int(time.monotonic() > deadline), 5000)
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2**20)
+            db.execute("BEGIN")
+            if db.execute("SELECT enabled FROM notification_rules WHERE id=?",("update-available",)).fetchone() != (1,):
+                return {"state":"disabled"}
+            since = now - 90*86400
+            cursor = db.execute("""SELECT c.name,c.image,c.image_tag_value,c.error_message,
+                c.update_available,c.result,c.update_kind_detail,h.result_hash,unixepoch(h.notified_at)
+                FROM containers c LEFT JOIN notification_history h ON h.container_identity_key=c.id
+                AND h.trigger_id='ntfy.private' AND h.event_kind='update-available-digest'
+                AND unixepoch(h.notified_at) BETWEEN ? AND ?
+                WHERE c.update_available=1 LIMIT 4097""",(since,now+60))
+            def rows():
+                for n,row in enumerate(cursor):
+                    check(n<4096)
+                    yield row
+            return {"state":"ready","receipts":drydock_projection(rows(),since,now)}
+    except Exception:
+        return {"state":"unavailable"}
+
+
 def kopia_meta(now):
     data = report("meta", now)
     check(not data.get("unverified"))
@@ -74,6 +154,23 @@ def kopia_meta(now):
 SAB_HISTORY = r'''
 import hashlib, http.client, json, os, re, stat, sys, time
 from urllib.parse import urlencode
+
+details = False
+
+def display(value, secret, limit):
+    # Do this before the data crosses the container boundary. Never return
+    # markup, URLs, paths, email addresses, tokens or access parameters.
+    if not isinstance(value, str) or secret.lower() in value.lower():
+        return ""
+    value = " ".join(value[:2048].split())
+    value = re.sub(r"(?i)<[^>]*>|[<>]|&(?:#\d+|#x[\da-f]+|[a-z]+);", " ", value)
+    if re.search(r"(?i)\b(?:api[_-]?key|token|key|password|passwort|secret|auth(?:orization)?|bearer|basic|user(?:name)?)\s*[:= ]",value):
+        return ""
+    value = re.sub(r"\S*[/\\@?=]\S*|[A-Za-z0-9_-]{32,}|\b(?:\d+\.){3}\d+\b", "…", value)
+    value = " ".join("".join(c for c in value if c.isprintable()).split())[:limit]
+    while len(json.dumps(value)) > limit * 2 + 2:
+        value = value[:-1]
+    return value
 
 def need(ok):
     if not ok:
@@ -117,6 +214,10 @@ def fetch():
             category="Kategorie-"+fingerprint(category)[:10]
         row=dict(id=key,status=status if status in ("Completed","Failed") else "running",
                  category=category,name="",end=int(s.get("completed") or 0))
+        if details and row["status"]!="running":
+            row["name"]=display(s.get("name"),secret,180)
+            if status=="Failed":
+                row["reason"]=display(s.get("fail_message"),secret,280)
         need(rows.setdefault(key,row)==row)
     result=json.dumps(dict(rows=list(rows.values()),limited=len(slots)==200))
     need(secret.lower() not in result.lower())
@@ -128,19 +229,33 @@ except Exception:
     sys.exit(1)
 '''
 
+SAB_DETAILS = SAB_HISTORY.replace("details = False", "details = True", 1)
+
+
+def safe_caption(value, limit):
+    return (type(value) is str and len(value)<=limit and value.isprintable()
+            and not re.search(r"[/\\@?=<>]|[A-Za-z0-9_-]{32,}", value))
+
 
 def local_sab(cfg, now, run):
     # A host-only preset. The GUI cannot change the image, command, port or path.
     check(cfg.get("container") == "sabnzbd" and cfg.get("port", 8080) == 8080
           and not cfg.get("include_names") and "url" not in cfg and "api_key_file" not in cfg)
+    details = cfg.get("include_details", False)
+    check(type(details) is bool)
     data = json.loads(run(["docker", "exec", "--user", "1000:1000", "sabnzbd",
-                           "/lsiopy/bin/python3", "-ISB", "-c", SAB_HISTORY], 20))
+                           "/lsiopy/bin/python3", "-ISB", "-c", SAB_DETAILS if details else SAB_HISTORY], 20))
     check(type(data) is dict and set(data) == {"rows", "limited"})
     rows = data["rows"]
     check(type(rows) is list and len(rows) <= 200 and type(data["limited"]) is bool)
     ids = set()
     for r in rows:
-        check(set(r) == {"id", "status", "category", "end", "name"} and r["name"] == ""
+        fields = {"id", "status", "category", "end", "name"}
+        if details and r.get("status") == "Failed":
+            fields.add("reason")
+            check(safe_caption(r.get("reason"), 280))
+        check(set(r) == fields and (r["name"] == "" or
+              details and r["status"] != "running" and safe_caption(r["name"], 180))
               and re.fullmatch("[a-f0-9]{32}", r["id"]) and r["id"] not in ids
               and r["status"] in ("Completed", "Failed", "running")
               and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", r["category"])

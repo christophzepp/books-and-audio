@@ -60,7 +60,7 @@ def container(target):
 
 
 @contextlib.contextmanager
-def guards(paths):
+def guards(paths,*,trusted=False):
     if len(set(paths))<2:
         raise ValueError("Schutzsperren fehlen")
     with contextlib.ExitStack() as stack:
@@ -74,6 +74,14 @@ def guards(paths):
                 raise ValueError("Sperrdatei ungültig")
             identities.add(identity)
             fcntl.flock(fd,fcntl.LOCK_SH|fcntl.LOCK_NB)
+            if trusted:
+                # The native profile may only rely on root-owned server gates.
+                # Correlate the name with the descriptor after taking the lock.
+                current=Path(path).lstat()
+                if (Path(path).resolve(strict=True)!=Path(path)
+                        or identity!=(current.st_dev,current.st_ino)
+                        or current.st_uid!=0 or current.st_nlink!=1 or current.st_mode&0o022):
+                    raise ValueError("Sperrdatei nicht geschützt")
         yield
 
 
@@ -87,7 +95,8 @@ def status(cfg):
                 return {}
             state={key:probe[key] for key in ("busy","heavy_busy","playback_busy","backup_ok","last_ok","observed","completed",
                                               "all_drives_running","inflight","legacy_active","deferred",
-                                              "phase_states","media_finished","backup_finished") if key in probe}
+                                              "phase_states","phase_ends40","media_finished","backup_finished",
+                                              "downloads40") if key in probe}
             if not isinstance(state.get("busy"),list):
                 return {}
             for name in ("storage","backup","snapraid"):
@@ -150,9 +159,12 @@ def _run_media(payload):
     if remaining <= 0:
         return "failed"  # No process started.
     # The adapter enforces the deadline itself. Allow it to verify idleness and persist the receipt.
+    # RefreshLibrary may need the full confirmed cancellation interval after
+    # its original deadline. Do not lose the native receipt at second 90.
+    grace = 330 if payload.get("task") == "jellyfin_library" else 90
     proc = subprocess.run(
         ["/usr/bin/python3", "-ISB", "/usr/local/lib/books-audio/media_adapter36.py"],
-        input=json.dumps(payload, allow_nan=False).encode(), timeout=remaining + 90, shell=False,
+        input=json.dumps(payload, allow_nan=False).encode(), timeout=remaining + grace, shell=False,
         stderr=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False)
     if proc.returncode != 0 or len(proc.stdout) > 8192:
         return "unknown"
@@ -213,6 +225,7 @@ class Bridge:
                 state["heavy_busy"]=True
         if self.authority:
             state["execution38"]=dict(self.authority)
+            state["compare_only40"]=self.check_only or self.cfg.get("compare_only40") is True
         return dict(state,approved=list(dict.fromkeys(self.approved.values())),
                     approved_tasks=dict(self.approved),owner=self.cfg.get("owner",""),
                     night36=self.cfg.get("night36") is True,
@@ -235,7 +248,7 @@ class Bridge:
                 return {}
             with self.lock,self.connect() as c:
                 return host38.dispatch(c,self.authority,req)
-        if self.check_only:
+        if self.check_only or self.cfg.get("compare_only40") is True:
             return {}
         if op=="execute" and self.authority and req.get("authority38")!=self.authority["session"]:
             return {}

@@ -72,6 +72,10 @@ def load(base):
         "maintenance_receipts",
     )
     cfg = {key: raw[key] for key in fields if key in raw}
+    cfg["confirm_inventory"] = raw.get("confirm_inventory", True)
+    cfg["drydock_receipts"] = raw.get("drydock_receipts") is True
+    if type(cfg["confirm_inventory"]) is not bool:
+        raise ValueError("Für den Bestandsvergleich ist ein Schalter erforderlich")
     if raw.get("kernel_summary") is True:
         cfg["kernel_summary"] = True
     if "kopia" in enabled:
@@ -88,7 +92,10 @@ def load(base):
         if (sab.get("container_history") is not True or sab.get("container", "sabnzbd") != "sabnzbd"
                 or sab.get("port", 8080) != 8080):
             raise ValueError("Ungültige lokale SABnzbd-Freigabe")
-        cfg["sabnzbd"] = dict(container="sabnzbd", container_history=True)
+        details = sab.get("include_details", False)
+        if type(details) is not bool:
+            raise ValueError("Für SABnzbd-Details ist ein Schalter erforderlich")
+        cfg["sabnzbd"] = dict(container="sabnzbd", container_history=True, include_details=details)
     ntfy_host35.validate_services(cfg.get("services", {}))
     if "nextcloud" in enabled and not ntfy_host35.NAME.fullmatch(
         cfg.get("nextcloud_container", "nextcloud")

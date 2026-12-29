@@ -183,6 +183,14 @@ def _run_probe(ctx,snap,plan):
     return {"ok":True,"test":test}
 
 
+def _unknown_downloads40(snap):
+    if "downloads40" not in snap:
+        return []  # Older generic bridges do not expose source-level health.
+    states=snap["downloads40"]
+    return [label for key,label in (("sabnzbd","SABnzbd"),("tidarr","Tidarr"))
+            if type(states) is not dict or states.get(key) not in ("idle","busy")]
+
+
 def execution_status(cfg,snap,runs,checks,ops):
     cap=snap.get("execution38")
     connected=host38.capability(cap)
@@ -203,6 +211,11 @@ def execution_status(cfg,snap,runs,checks,ops):
         gaps.append("Keine Ausführungsbrücke verbunden.")
     elif mode=="check":
         gaps.append("Die Prüfbrücke darf nur den Timerstatus abfragen.")
+    elif snap.get("compare_only40") is True:
+        gaps.append("Die Serverbrücke darf aktuell nur vergleichen und den Timerstatus prüfen.")
+    if mode=="host" and cfg["mode"]=="compare":
+        for label in _unknown_downloads40(snap):
+            gaps.append(label+" hat keinen verwendbaren Status geliefert. Die Suchaufträge warten.")
     if connected and test is None and cfg["mode"]=="compare":
         gaps.append("Für diesen Plan und diese Verbindung fehlt ein aktueller Prüfbeleg.")
     if not required:
@@ -273,7 +286,7 @@ def span(t, cfg, day, tz):
     return at(t["start"]), min(latest,finish-reserve), finish
 
 
-def decide(t,cfg,now,snap,completed):
+def decide(t,cfg,now,snap,completed,*,forecast_end=False):
     day=night(now)
     ts=now.timestamp()
     start,latest,end=span(t,cfg,day,now.tzinfo)
@@ -301,9 +314,13 @@ def decide(t,cfg,now,snap,completed):
     if t["after_backup"] and snap.get("backup_ok")!=str(day):
         return "wartet auf bestätigtes Backup"
     params=t["params"]
+    pending_end=False
     if params.get("requires_backup_at_media_end"):
         backup,media=snap.get("backup_finished"),snap.get("media_finished")
-        if (not all(type(v) in (float,int) for v in (backup,media))
+        if (forecast_end and media is None and type(backup) in (float,int)
+                and when(day,"12:00",now.tzinfo).timestamp()<=backup<=ts):
+            pending_end=True
+        elif (not all(type(v) in (float,int) for v in (backup,media))
                 or not when(day,"12:00",now.tzinfo).timestamp()<=backup<=media<=ts):
             return "Sicherung bei Medienabschluss nicht nachgewiesen"
     handoff=(t["id"]=="neutarr_handoff" and t["target"]=="neutarr" and t["action"]=="check"
@@ -325,6 +342,8 @@ def decide(t,cfg,now,snap,completed):
         return "Wiedergabe oder Ressource belegt"
     if (set(t["resources"]) | {t["target"]}) & set(snap["busy"]):
         return "Wiedergabe oder Ressource belegt"
+    if pending_end and not expired:
+        return "wartet auf bestätigtes Medienende"
     return "Rückstellung prüfen" if expired else "bereit"
 
 
@@ -414,6 +433,76 @@ def inspect(ctx):
     return cfg,now,snapshot,runs,checks,decisions
 
 
+
+def _forecast40(cfg,now,snap,decisions):
+    """Precompute conditional decisions BEFORE the next tick's observed events.
+
+    This is only a comparison forecast. A real request still requires decide(),
+    all its live dependencies and a separate, independently approved executor.
+    """
+    cap=snap.get("execution38")
+    if (cfg["mode"]!="compare" or cfg["paused"] or snap.get("timer_active") is not True
+            or not host38.capability(cap) or cap["mode"]!="host" or not safe(snap,now.timestamp())):
+        return {}
+    predictions={}
+    day=night(now)
+    for task in cfg["tasks"]:
+        name=task["id"]
+        if (name not in snap.get("media36_tasks",[]) or decisions.get(name) in
+                (None,"inaktiv","done","zurückgestellt","sent","unknown","failed","running")):
+            continue
+        start,latest,_=span(task,cfg,day,now.tzinfo)
+        # No extrapolation beyond freshness of the measured resources.
+        begin=max(now.timestamp(),start)
+        end=snap["timestamp"]+45
+        if begin>end:
+            continue
+        # Evaluate every admission condition other than the pending dependencies.
+        # Their real completion times will be checked against the actual start.
+        conditional=dict(task,deps=[])
+        verdict=decide(conditional,cfg,dt.datetime.fromtimestamp(begin,now.tzinfo),snap,set(),forecast_end=True)
+        if verdict not in ("inaktiv","Hostfreigabe fehlt","wartet auf Startzeit"):
+            predictions[name]=[begin,end,latest,verdict]
+    return {"session":cap["session"],"predictions":predictions,"backup_finished":snap.get("backup_finished")}
+
+
+def _transition40(task,prior,plan,day,snap,observed):
+    """Only proven native completions can satisfy a pre-recorded condition."""
+    cap=snap.get("execution38")
+    forecast=prior.get("forecast40",{})
+    name=task["id"]
+    at=observed.get("at")
+    if (not host38.capability(cap) or cap["mode"]!="host" or forecast.get("session")!=cap["session"]
+            or snap.get("phase_states",{}).get(name) not in ("running","completed")
+            or prior.get("plan")!=plan or prior.get("night")!=day or prior.get("connected") is not True
+            or observed.get("night")!=day or type(at) not in (int,float)
+            or not 0<at-prior.get("at",0)<=60
+            or snap.get("approved_tasks",{}).get(name)!=digest(template(task))):
+        return None
+    prediction=forecast.get("predictions",{}).get(name)
+    if not prediction or not prediction[0]<=at<=prediction[1]:
+        return None
+    for dep in task["deps"]:
+        row=snap.get("phase_ends40",{}).get(dep)
+        if (not isinstance(row,dict) or row.get("night")!=day or row.get("state") not in ("completed","deferred")
+                or snap.get("phase_states",{}).get(dep)!=row["state"]
+                or dep not in snap.get(row["state"],{}).get(day,[])
+                or type(row.get("at")) not in (int,float) or not 0<row["at"]<=at
+                or str(night(dt.datetime.fromtimestamp(row["at"],ZoneInfo("Europe/Berlin"))))!=day):
+            return None
+    if at>prediction[2]:
+        return "Restzeit zu kurz"
+    if prediction[3]=="wartet auf bestätigtes Medienende":
+        backup=forecast.get("backup_finished")
+        media=snap.get("media_finished")
+        if (task["id"]!="neutarr_tail" or snap.get("backup_ok")!=day
+                or snap.get("backup_finished")!=backup or type(backup) not in (int,float)
+                or type(media) not in (int,float) or not 0<backup<=media<=at):
+            return None
+        return "bereit"
+    return prediction[3]
+
+
 def tick(ctx):
     ops=ctx["ops"]
     cfg,now,snap,runs,checks,decisions=inspect(ctx)
@@ -440,7 +529,13 @@ def tick(ctx):
             observed=snap.get("observed",{}).get(name)
             # If the legacy process already occupies the resource, compare its actual
             # start against the immediately preceding independent plan, never itself.
-            if (isinstance(observed,dict) and prior.get("plan")==plan and prior.get("night")==day
+            if (isinstance(observed,dict) and observed.get("decision")=="start"
+                    and ("phase_states" in snap or task["deps"])
+                    and name in snap.get("media36_tasks",[]) and host38.capability(snap.get("execution38"))):
+                reason=_transition40(task,prior,plan,day,snap,observed)
+                if reason is None:
+                    continue
+            elif (isinstance(observed,dict) and prior.get("plan")==plan and prior.get("night")==day
                     and prior.get("connected") and 0<=observed.get("at",0)-prior.get("at",0)<=60
                     and prior.get("decisions",{}).get(name) not in (None,"wartet auf Startzeit","done")):
                 reason=prior["decisions"][name]
@@ -458,6 +553,8 @@ def tick(ctx):
                         WHERE comparisons.verdict=comparisons.observed AND
                         (excluded.verdict<>excluded.observed OR excluded.observed='start')""",
                               (day,name,plan,"start" if reason=="bereit" else "wait",observed["decision"],ops.clock()))
+            continue
+        if snap.get("compare_only40") is True:
             continue
         if reason not in ("bereit","Rückstellung prüfen") or snap.get("inflight") is not False or snap.get("timer_active") is not False or snap.get("owner")!=ops.get("owner",plan):
             continue
@@ -508,7 +605,9 @@ def tick(ctx):
             if response.get("state") in ("running","done","deferred"):
                 ops.notify("rejected."+name,"Host hat Auftrag angenommen · "+name,"recovered")
             break
-    ops.put("timeline", {"at":ops.clock(),"night":day,"plan":plan,"decisions":decisions,"connected":safe(snap,ops.clock())})
+    forecast=_forecast40(cfg,now,snap,decisions)
+    ops.put("timeline", {"at":ops.clock(),"night":day,"plan":plan,"decisions":decisions,
+                         "connected":safe(snap,ops.clock()),"forecast40":forecast})
     from reports22 import deliver
     deliver(ctx,cfg,now)
 
@@ -541,7 +640,8 @@ def handle(action,payload,ctx):
         return {"config":view,"revision":digest(cfg),"plan":signature(cfg),"templates":TEMPLATES,
                 "fingerprints":{t["id"]:digest(template(t)) for t in cfg["tasks"]},
                 "host":{k:snap.get(k) for k in ("timestamp","approved","approved_tasks","containers","owner","timer_active","last_ok",
-                         "free_gib","backup","snapraid","storage","busy","heavy_busy","all_drives_running")},
+                         "free_gib","backup","snapraid","storage","busy","heavy_busy","all_drives_running",
+                         "downloads40","compare_only40")},
                 "night36":data,"execution38":execution_status(cfg,snap,runs,checks,ops),
                 "protected":{"backup":protected["backup_time"],"snapraid":protected["snapraid_time"],
                              "storage":protected["retry_start"]},"today":str(night(now)),"decisions":decisions,"runs":runs,
@@ -618,6 +718,10 @@ def handle(action,payload,ctx):
         return {"ok":True}
     elif action=="activate":
         plan=signature(cfg)
+        if snap.get("compare_only40") is True:
+            raise ValueError("Die Serverbrücke erlaubt nur den Vergleich.")
+        if _unknown_downloads40(snap):
+            raise ValueError("Für die Übernahme fehlt ein aktueller Downloadstatus.")
         if "execution38" in snap or os.getenv("BA38_EXEC_SOCKET"):
             proof=execution_status(cfg,snap,runs,checks,ops)
             if proof["mode"]!="host" or not proof["test"] or proof["required"]!=proof["verified"]:

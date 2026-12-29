@@ -428,6 +428,16 @@ window.BAmusic22 = async function(root, call) {
     if(d.config.enabled)button(controls,'Warteschlange abrufen',async()=>render(await call('poll')));
     if(d.tested)button(controls,d.auto?'Automatik pausieren':'Automatik fortsetzen',async()=>render(await call('auto',{enabled:!d.auto})));
     button(controls,'Verlauf als CSV',async()=>file('Musikverlauf.csv','text/csv;charset=utf-8','\ufeff'+(await call('csv')).csv));
+    const orphan=d.orphan40;
+    if(orphan && Number.isSafeInteger(orphan.at) && orphan.at>0){
+      const audit=block(root,'panel');
+      node(audit,'h3','Musik aus nicht zugeordneten Downloads');
+      note(audit,'Letzter Prüfstand '+date(orphan.at));
+      for(const [field,label] of [['folders','Ordner erfasst'],['review','Ordner mit offenem Prüfbedarf'],['candidates','mögliche Titel vor Qualitätsprüfung'],['verified','am Ziel bestätigte Titel'],['packages','entfernte Paketkopien'],['files','einzeln entfernte Dateikopien']]){
+        if(Number.isSafeInteger(orphan[field]) && orphan[field]>=0)note(audit,orphan[field]+' '+label);
+      }
+      note(audit,'Dieser Bestand wird getrennt von laufenden Downloads geprüft. Die Importfreigabe gilt nur für die geprüfte Bestandsliste.');
+    }
     window.BAlidarr29?.(root);
     config(root,d);
     profiles(root);

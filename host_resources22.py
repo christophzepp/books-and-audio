@@ -66,7 +66,10 @@ def devices(names, directory=Path("/sys/class/block")):
 
 def collect(cfg, before, read=service_probe, sleeper=time.sleep, load=os.getloadavg):
     checks = cfg["checks"]
-    if not {"jellyfin", "audiobookshelf", "downloads"}.issubset(checks) or len(checks)>40:
+    required = {"jellyfin", "audiobookshelf"}
+    if "downloads40" not in cfg:
+        required.add("downloads")
+    if not required.issubset(checks) or len(checks)>40:
         raise ValueError("Wiedergabe- oder Downloadprüfung fehlt")
     busy = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
@@ -91,7 +94,14 @@ def collect(cfg, before, read=service_probe, sleeper=time.sleep, load=os.getload
             raise ValueError("Lokale Prüfung ungültig")
         if call(entry["argv"],timeout=3) != "idle":
             busy.update(entry["resources"])
-    return dict(timestamp=time.time(), drives=drives, busy=sorted(busy),
+    extra = {}
+    if "downloads40" in cfg:
+        import host_activity40
+        states = host_activity40.download_state(cfg["downloads40"])
+        extra["downloads40"] = states
+        if not host_activity40.idle(states):
+            busy.add("downloads")
+    return dict(timestamp=time.time(), drives=drives, busy=sorted(busy), **extra,
                 heavy_busy=bool(busy.intersection({"heavy","disks"})))
 
 

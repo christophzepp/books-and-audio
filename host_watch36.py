@@ -57,7 +57,10 @@ def observe(runner, invocation, write=publish, clock=time.time):
         answer = inspect(mode)
         if mode == "reconcile" and "handoff" in pending:
             jobs = answer.get("open_jobs") if type(answer) is dict else None
-            pending["clear"] = (type(jobs) is int and jobs == 0) or jobs == []
+            pending["clear"] = ((type(jobs) is int and jobs == 0) or jobs == []) and (
+                answer.get("may_be_running", False) is False and not answer.get("status")
+                and answer.get("state", "clear") == "clear"
+                and answer.get("run_id", host.night()) == host.night())
         return answer
 
     def handoff(ctx):

@@ -134,6 +134,14 @@ class Observer:
         return {"free": disk.free, "total": disk.total}
 
     def debian(self, since, now):
+        # A broken package source must not hide an independent reboot request.
+        reboot = Path("/run/reboot-required").exists()
+        try:
+            return {"versions": self._apt_versions(), "reboot": reboot}
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return {"versions": {}, "reboot": reboot, "apt_error": True}
+
+    def _apt_versions(self):
         report = self.run(["apt", "list", "--upgradable"], 12)
         versions = {}
         for line in report.splitlines():
@@ -142,7 +150,7 @@ class Observer:
             match = re.fullmatch(r"([a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?)/\S+\s+(\S+)\s+\S+\s+\[.*\]", line)
             require(match and VERSION.fullmatch(match[2]))
             versions[match[1]] = match[2]
-        return {"versions": versions, "reboot": Path("/run/reboot-required").exists()}
+        return versions
 
     def nextcloud(self, since, now):
         name = self.cfg.get("nextcloud_container", "nextcloud")
@@ -178,6 +186,23 @@ class Observer:
         return {"versions": versions, "installed": installed}
 
     def systemd(self, since, now):
+        if not self.cfg.get("confirm_inventory"):
+            return self._unit_snapshot(now)
+        # Compare the same objects within the observation. A later cron sample
+        # may already belong to a different restart or a different oneshot.
+        for _ in range(2):
+            snap = self._unit_snapshot(now)
+            check = json.loads(self.run(["systemctl", "list-units", "--failed",
+                                         "--no-pager", "--output=json"]))
+            require(type(check) is list)
+            actual = {row["unit"] for row in check}
+            failures = {name for name, state in snap["units"].items() if state == "failed"}
+            if failures == actual:
+                snap["verified"] = True
+                return snap
+        raise ValueError(FAILURE)
+
+    def _unit_snapshot(self, now):
         output = self.run(["systemctl", "list-units", "--all", "--output=json", "--no-pager"])
         rows = json.loads(output)
         require(isinstance(rows, list) and rows)
@@ -269,7 +294,10 @@ class Observer:
         mounts = {}
         for label, spec in self.cfg.get("mounts", {}).items():
             require(NAME.fullmatch(label) and label != "kernel")
-            mounts[label] = check_mount(spec, observed)
+            try:
+                mounts[label] = check_mount(spec, observed)
+            except (OSError, ValueError, TypeError, KeyError):
+                mounts[label] = "unknown"
         summary = {"mounts": mounts, "critical": 0, "usb": 0, "gap": False}
         if self.cfg.get("kernel_summary") is True:
             # Carry the collector's actual watermark, including any ingestion lag.
@@ -433,25 +461,48 @@ class Observer:
 
     def _events(self, since, now):
         if not since or since >= now:
-            return []
+            return [], False
         raw = self.run(["docker", "events", "--since", str(max(since, now - 86400)), "--until", str(now),
                         "--filter", "type=container", "--filter", "event=oom", "--filter", "event=die",
-                        "--filter", "event=restart", "--format", EVENTS], 6)
+                        "--filter", "event=restart", "--filter", "event=health_status", "--format", EVENTS], 6)
         result = []
         for line in raw.splitlines():
             stamp, ident, name, action, code = line.split("\t")
-            require(CID.fullmatch(ident) and action in ("die", "oom", "restart"))
+            if action.startswith("health_status: "):
+                if action != "health_status: unhealthy":
+                    continue
+                action = "unhealthy"
+            require(CID.fullmatch(ident) and action in ("die", "oom", "restart","unhealthy"))
             if not NAME.fullmatch(name) or not since * 10**9 <= int(stamp) < now * 10**9:
                 continue
             if action != "die" or code != "0":
                 result.append([int(stamp), ident, name, action, int(code or 0)])
         require(len(result) <= 512)
-        return result
+        # The daemon's 256-record history includes successful exits. Counting
+        # only fault events silently loses evidence during a deployment.
+        return result, len(raw.splitlines()) >= 256
+
+    def _stable_docker(self):
+        def ids():
+            return self.run(["docker", "ps", "-aq", "--no-trunc"]).split()
+        if not self.cfg.get("confirm_inventory"):
+            return self._inspect(ids())
+        for attempt in range(2):
+            before = ids()
+            try:
+                rows = self._inspect(before)
+            except (OSError, ValueError):
+                if attempt or set(before) == set(ids()):
+                    raise
+                continue
+            if set(before) == set(ids()):
+                return rows
+        raise ValueError(FAILURE)
 
     def docker(self, since, now):
         services, errors, pending = self._expected()
-        events = self._events(since, now)
-        rows = self._inspect(self.run(["docker", "ps", "-aq", "--no-trunc"]).split())
+        events, truncated = self._events(since, now)
+        rows = self._stable_docker()
         # A manager can resume while Docker is inspecting other containers.
         # Confirm a clean exit before interpreting the short-lived stop receipt.
         confirm = [row["id"] for row in rows.values() if row["health"] == "unhealthy"
@@ -476,8 +527,10 @@ class Observer:
             except Exception:
                 unavailable = True
         data = dict(rows=rows, services=services, errors=errors, pending=pending, events=events,
-                    gap=len(events) >= 256 or 0 < since < now - 86400, images=images,
+                    gap=truncated or 0 < since < now - 86400, images=images,
                     images_unavailable=unavailable)
+        if self.cfg.get("confirm_inventory"):
+            data["verified"] = True
         if self.cfg.get("images", True) is True and not unavailable:
             public = {row["name"] for row in images}
             data["local_ids"] = {name: hashlib.sha256(ident.encode()).hexdigest()
@@ -487,6 +540,11 @@ class Observer:
         if images and len(json.dumps(data)) > 258000:
             for image in images:
                 image["digests"] = image["digests"][:1]
+        if self.cfg.get("drydock_receipts") is True:
+            from ntfy_inputs35 import drydock
+            data["drydock"] = drydock(now)
+            if len(json.dumps(data)) > 258000:
+                data["drydock"] = {"state":"unavailable"}
         if len(json.dumps(data)) > 258000:
             data.update(images=[], images_unavailable=True)
         return data
@@ -603,7 +661,12 @@ def mount_table():
             left, right = line.split(" - ", 1)
             fields = left.split()
             path = re.sub(r"\\([0-7]{3})", lambda x: chr(int(x[1], 8)), fields[4])
-            rows[path] = fields[2], right.split()[0], set(fields[5].split(","))
+            superblock = right.split()
+            options = set(fields[5].split(","))
+            if "ro" in superblock[2].split(","):
+                options.discard("rw")
+                options.add("ro")
+            rows[path] = fields[2], superblock[0], options
     require(rows)
     return rows
 
@@ -684,7 +747,7 @@ class Scan:
             # Tdarr performs a clean stop/start. An OOM, restart or nonzero
             # death in this polling interval is always an independent failure.
             tdarr = bool(row.get("tdarr"))
-            planned = bool(row.get("planned")) and not (tdarr and (recent or raised))
+            planned = bool(row.get("planned")) and not (tdarr and (set(recent)-{"unhealthy"} or raised))
             # Never double-count the same event when a bulk inspection just preceded our cursor.
             restart = raised or ("restart" in recent and not same.get("just_restarted") and not planned)
             checkpoint = dict(id=ident, target=target, count=row["restarts"], oom=row["oom"], expected=target in services,
@@ -737,6 +800,9 @@ class Scan:
                 elif ("die" in recent and not was_down and not reason and not same.get("just_restarted")
                       and (not same.get("planned") or same.get("tdarr"))):
                     reason.append(f"Ein Prozess wurde mit Exitcode {recent['die'][1]} beendet.")
+                elif ("unhealthy" in recent and same and not (reason or was_down or same.get("planned"))
+                      and health == "healthy"):
+                    reason.append("Healthcheck zwischen zwei Prüfungen fehlgeschlagen. Aktueller Status wieder healthy.")
             if reason:
                 title = "Speichermangel" if oom else ("Container-Neustart" if restart else "Dienst prüfen")
                 self.emit(name, title + " · " + name, " ".join(reason))
@@ -799,10 +865,19 @@ class Scan:
         containers = {name: row["status"] for name, row in rows.items() if self.watches(name, row["target"])}
         local_ids = {name: key for name, key in data.get("local_ids", {}).items()
                      if name in containers and re.fullmatch(r"[a-f0-9]{64}", key)}
+        if data.get("verified"):
+            self.new["verified_at"] = self.stamp
+        if "drydock" in data:
+            proof = data["drydock"]
+            require(proof["state"] in ("ready", "disabled", "unavailable"))
+            self.details["drydock"] = dict(at=self.stamp, state=proof["state"],
+                receipts={name: row for name, row in proof.get("receipts", {}).items() if name in containers})
         self.details.update(available=sorted(available), images=images, containers=containers, local_ids=local_ids,
                             images_unavailable=data.get("images_unavailable", False),
                             images_disabled=data.get("images_disabled", False),
                             summary=f"{len(rows)} Container, {down} aktuelle Probleme." +
+                            (" Container-IDs gegengeprüft." if data.get("verified") else "") +
+                            (" Drydock-Belege nicht lesbar." if data.get("drydock",{}).get("state")=="unavailable" else "") +
                             (" Image-Bestand nicht lesbar." if data.get("images_unavailable") else "") +
                             (" Compose-Bestand wird ergänzt." if data["pending"] else ""))
 
@@ -810,19 +885,27 @@ class Scan:
         units = data["units"]
         previous = self.old.get("units", {})
         current = self.new["units"] = {}
+        was_daemon = set(self.old.get("daemons", []))
+        daemons = set()
         for name in sorted(set(units) | set(previous)):
             if not self.watches(name):
                 continue
             if name in data.get("muted", []):
                 continue
             state = units.get(name, "idle")
+            require(state in ("failed", "idle", "running", "starting"))
             old = previous.get(name, "")
+            daemon = name in was_daemon or old in ("running", "stopped")
+            if state == "running" or daemon:
+                daemons.add(name)
             if state == "starting":
                 if old:
                     current[name] = old
                 continue
-            if state == "failed" or (state == "idle" and old in ("running", "stopped")):
-                current[name] = "stopped" if old in ("running", "stopped") else "failed"
+            if state == "failed" or (state == "idle" and daemon):
+                # Preserve actual failed state even for a formerly running
+                # daemon. Reset-failed alone is not proof of recovery.
+                current[name] = "failed" if state == "failed" else "stopped"
                 if old not in ("failed", "stopped"):
                     self.emit(name, "Systemdienst prüfen · " + name, "Systemd meldet einen Fehler." if state == "failed"
                               else "Ein zuvor laufender Dienst wurde beendet.")
@@ -831,8 +914,15 @@ class Scan:
                     self.emit(name, "Systemdienst erholt · " + name, "Systemd meldet keinen Fehler mehr.", "recovery")
                 if state == "running":
                     current[name] = "running"
+        self.new["daemons"] = sorted(daemons)
+        failed = sorted(name for name, state in units.items() if state == "failed")
         self.details.update(available=sorted(set(units) | set(current)),
-                            summary=f"{len(units)} Einheiten, {sum(x != 'running' for x in current.values())} Probleme.")
+                            summary=f"{len(units)} Einheiten, {sum(x != 'running' for x in current.values())} Probleme." +
+                            (" Fehlerstatus gegengeprüft." if data.get("verified") else ""))
+        self.new["failed"] = failed
+        self.new["muted"] = sorted(set(data.get("muted", [])) & set(failed))
+        if data.get("verified"):
+            self.new["verified_at"] = self.stamp
 
     def updates(self, data):
         versions = data["versions"]
@@ -842,6 +932,12 @@ class Scan:
             if self.watches("reboot-required"):
                 self.issue("reboot-required", data["reboot"], "Debian benötigt einen Neustart",
                            "Das System fordert einen Neustart an.", "Kein Neustart mehr erforderlich")
+            if data.get("apt_error"):
+                self.new["versions"] = self.old.get("versions", {})
+                self.details.update(available=sorted(available | set(self.new["versions"])),
+                                    partial="Debian-Paketliste nicht lesbar. Letzter Stand bleibt erhalten.",
+                                    summary="Neustart erforderlich." if data["reboot"] else "Kein Neustart erforderlich.")
+                return
         new = self.new["versions"] = {}
         source = "Debian" if self.key == "debian" else "Nextcloud"
         for app, version in sorted(versions.items()):
@@ -857,20 +953,25 @@ class Scan:
 
     def disk(self, data, options):
         minimum = options.get("minimum", 5)
-        require(type(minimum) in (float, int) and 0 <= minimum <= 100 and 0 <= data["free"] <= data["total"])
+        require(type(minimum) in (float, int) and 0 <= minimum <= 100 and 0 <= data["free"] <= data["total"]
+                and data["total"] > 0)
         percent = data["free"] * 100 / data["total"]
+        self.new.update(free=data["free"], total=data["total"], minimum=minimum)
         if self.watches("system"):
             self.issue("system", percent < minimum, "Wenig Platz auf dem Systemlaufwerk",
-                       f"Nur {percent:.1f} % frei. Mindestwert {minimum} %.", "Systemlaufwerk wieder ausreichend frei", 5)
-        self.details.update(available=["system"], summary=f"Systemlaufwerk · {percent:.1f} % frei.")
+                       f"Nur {percent:.1f} % frei ({data['free']/2**30:.1f} GiB). Mindestwert {minimum} %.",
+                       "Systemlaufwerk wieder ausreichend frei", 5)
+        self.details.update(available=["system"],
+                            summary=f"Systemlaufwerk · {percent:.1f} % frei · {data['free']/2**30:.1f} GiB.")
 
     def storage(self, data):
-        conditions = {"missing": "nicht eingehängt", "filesystem": "falsches Dateisystem",
+        conditions = {"missing": "nicht eingehängt", "filesystem": "falsches Dateisystem", "unknown": "nicht prüfbar",
                       "uuid": "falsches Gerät oder UUID nicht prüfbar", "mode": "unerwarteter Mountmodus", "ok": ""}
         for label, status in data["mounts"].items():
             if self.watches(label):
                 self.issue(label, status if status != "ok" else False, "Speicherproblem · " + label,
                            "Mount ist " + conditions[status] + ".", "Mount wiederhergestellt · " + label, 5)
+        self.new["mounts"] = {k:v for k,v in data["mounts"].items() if self.watches(k)}
         if self.watches("kernel"):
             error = data.get("journal_error", False)
             if error:
@@ -879,6 +980,8 @@ class Scan:
                        "Das Journal ist nicht lesbar oder das Zeitfenster unvollständig.",
                        "Kernelprotokoll wieder lesbar")
             critical, usb = data["critical"], data["usb"]
+            self.new["last_critical_io_at"] = self.stamp if critical else self.old.get("last_critical_io_at", 0)
+            self.new["last_usb_warning_at"] = self.stamp if usb else self.old.get("last_usb_warning_at", 0)
             last = self.old.get("notice", {})
             if (critical or usb) and (not last or self.stamp - last["at"] >= 300 or critical and not last["critical"]):
                 self.emit("io", "Kernel-Speicherfehler" if critical else "USB-Ereignisse",

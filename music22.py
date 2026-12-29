@@ -528,6 +528,10 @@ def reconcile(db, api, ctx, job, now):
         if not job['command']:
             return db.save(job, 'uncertain', 'Keine eindeutige Antwort, keine doppelte Übermittlung')
     if api.verify(job):
+        if job.get('manifest40'):
+            from music_orphan_apply40 import physical
+
+            physical(api, job, lambda: require_window(ctx))
         job['expires'] = now + db.config['retention_days'] * 86400
         db.save(job, 'verified', 'Trackdateien und Importhistorie bestätigt')
         from imports24_journal import mark_applied
@@ -711,6 +715,7 @@ def overview(db, payload):
         last=db.get('last'),
         total=db.get('total'),
         warning=db.get('error'),
+        orphan40=db.get('orphan_status40', {}),
         tested=db.get('tested') == digest(cfg),
         auto=db.get('auto', False),
         pending=db.pending(),

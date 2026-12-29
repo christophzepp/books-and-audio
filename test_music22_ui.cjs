@@ -16,7 +16,7 @@ const calls=[];
 async function call(action,data){
   calls.push([action,data]);
   if(action==='status')return {
-    config:{enabled:true,formats:['mp3','flac']},page:1,history:[],total:1,
+    config:{enabled:true,formats:['mp3','flac']},page:1,history:[],total:1,orphan40:{at:1767000000,folders:27,verified:3},
     jobs:[{id:'one',title:'<img onerror=alert()>',status:'ready',download:'abc',reason:'OK'}]};
   if(action==='history')return {row:{warnings:[]},plan:{artist:'One',album:'Song',mbid:'abc',incoming:[],issues:[],tracks:[],actions:[]}};
   if(action==='profiles')return {profiles:[]};
@@ -31,6 +31,7 @@ async function call(action,data){
   const root=new Element('main');
   await ui.window.BAmusic22(root,call);
   assert.deepEqual(calls.map(c=>c[0]),['status']);
+  assert.ok(root.nodes().some(n=>n.textContent==='3 am Ziel bestätigte Titel'));
   const button=text=>root.nodes().find(n=>n.tagName==='button'&&n.textContent===text);
   assert.ok(root.nodes().some(n=>n.textContent.includes('<img onerror=alert()>')));
   assert.equal(button('Testimport und Automatik freigeben'),undefined);

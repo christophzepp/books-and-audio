@@ -100,6 +100,31 @@ browser('Testversand erfordert eine aktivierte Kategorie, Live-Betrieb und bewus
   await press('Testnachricht senden',row('infra'));
   assert.deepEqual(calls[1],{op:'ntfy35_test',p:{revision:'rev1',id:'infra',confirm:true}});
 });
+browser('Nur Schreiben schließt Kontrollabrufe und Testmeldungen aus',async t=>{
+  const s=state('live');
+  s.config.verify_cache=true;s.config.categories[0].write_only=true;
+  const {input,button,row,press,calls}=await mount(t,s);
+  await press('Kategorien');
+  const panel=row('infra');
+  assert.ok(input('write_only',panel).checked);
+  assert.ok(input('verify_test',panel).disabled);
+  assert.ok(!input('verify_test',panel).checked);
+  assert.ok(button('Testnachricht senden',panel).disabled);
+  await press('Testnachricht senden',panel);
+  assert.equal(calls.length,1);
+});
+browser('Kopia trennt festgelegte und zusätzlich erkannte Quellen',async t=>{
+  const s=state();
+  s.config.watches[0].kind='kopia';
+  s.status.docker.backups=[{name:'Central',expected:true,last:1770000000,overdue:false},
+                           {name:'Notiz <script>',expected:false,last:0,overdue:true}];
+  const {press,row}=await mount(t,s);
+  await press('Prüfungen');
+  const area=row('docker');
+  assert.match(area.textContent,/Central · Festgelegt/);
+  assert.match(area.textContent,/Notiz <script> · Zusätzlich erkannt · Kein erfolgreicher Stand · Überfällig/);
+  assert.equal(area.querySelector('script'),null);
+});
 browser('Einzelfreigabe behält Beobachtung, zählt nur aktive Freigaben und setzt geänderte Ziele zurück',async t=>{
   const s=state();
   s.config.watches.push({...s.config.watches[0],id:'pause',enabled:false,send:true});

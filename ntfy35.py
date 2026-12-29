@@ -199,6 +199,7 @@ def category(row):
         enabled=boolean(row.get("enabled")),
         priority=number(row.get("priority", 0), 0, 5),
         tags=",".join(dict.fromkeys(tags)),
+        **({"write_only": True} if boolean(row.get("write_only", False)) else {}),
     )
 
 
@@ -432,6 +433,7 @@ def _image(ops, cfg, w, old, now):
         details["summary"] += " · nur Registry, kein aktueller lokaler Vergleich."
         return new, events, details
     updates = []
+    remotes = set()
     fetched = {}
     wait = 0
     for image in matches:
@@ -451,13 +453,17 @@ def _image(ops, cfg, w, old, now):
             fetched[key] = result
         if fetched[key]["changed"]:
             updates.append(image["name"])
+            remotes.add(fetched[key].get("digest"))
     ref = target + ":" + tag
     current = digest([sorted(set(updates)), sorted(set(x["config_id"] for x in fetched.values()))])
     events = []
     if updates and old.get("comparison") != current:
+        from images38 import receipt_target
         events.append(
             dict(
                 id=digest([ref, current]),
+                drydock=receipt_target(target, tag, "digest", next(iter(remotes)), updates)
+                        if len(remotes) == 1 else None,
                 title="Neues Container-Image · " + ref,
                 message="Andere Version verfügbar für " + ", ".join(sorted(set(updates))),
                 priority=3,
@@ -469,6 +475,7 @@ def _image(ops, cfg, w, old, now):
         events,
         dict(
             summary=f"{len(set(updates))} von {len(matches)} Containern mit abweichendem Image.",
+            comparison_members=sorted(set(x["name"] for x in matches)),
             retry_after=wait,
         ),
     )
@@ -497,6 +504,12 @@ def probe(ops, cfg, w, old, now, *, preview=False):
                     if pause > 0:
                         raise releases35.ReleaseError("GitHub-Abfragepause aktiv.", pause, provider="github")
                 versions, additional, info = releases35.stable(w["target"], w["tag"], prior)
+                if additional and details.get("comparison_members"):
+                    from images38 import receipt_target
+                    claim = receipt_target(w["target"], w["tag"], "tag", info.get("latest"),
+                                           details["comparison_members"])
+                    additional = [dict(event, drydock=claim) if event["kind"] == "update" else event
+                                  for event in additional]
                 new["stable"] = versions
                 if info.get("github_retry_after"):
                     details["github_until"] = now + info["github_retry_after"]
@@ -618,7 +631,7 @@ def publish(cfg, cat, item):
                         return "unknown", 0
                     if not receipt or (item.get("challenge") and item["challenge"] in receipt["id"].lower()):
                         return "unknown", 0
-                    if item.get("verify_cache", cfg.get("verify_cache")) is True:
+                    if not cat.get("write_only") and item.get("verify_cache", cfg.get("verify_cache")) is True:
                         try:
                             confirmed = _verify_cache(session, url, kw, receipt, started, cfg)
                         except Exception:
@@ -722,7 +735,7 @@ def snapshot(ops, message=""):
     for wid, row in rt["status"].items():
         statuses[wid] = {
             k: row[k]
-            for k in ("summary", "available", "last", "next", "error", "pending", "images", "inventory", "more")
+            for k in ("summary", "available", "last", "next", "error", "pending", "images", "inventory", "more", "backups")
             if k in row
         }
     for wid, row in rt["preview"].items():
@@ -759,6 +772,29 @@ def _clean(text, cfg, limit):
     return value.encode("utf-8")[:limit].decode("utf-8", "ignore")
 
 
+def _image_delivery(rt, claim, now):
+    # A missing or unreadable local report may never suppress an update.
+    proof = rt.get("drydock", {})
+    if (not claim or not claim.get("members") or proof.get("state") != "ready"
+            or not 0 <= now - proof.get("at", 0) <= 180):
+        return "direct"
+    confirmed = True
+    for member in claim["members"]:
+        entry = proof.get("receipts", {}).get(member)
+        if not entry or entry[0] != claim["key"]:
+            return "direct"
+        confirmed &= entry[1] is True
+    return "covered" if confirmed else "wait"
+
+
+def _image_deadline(cfg, now):
+    local = datetime.fromtimestamp(now, ZoneInfo(cfg["zone"]))
+    due = local.replace(hour=9,minute=15,second=0,microsecond=0)
+    if local >= due.replace(hour=8,minute=20):
+        due += timedelta(days=1)
+    return int(due.timestamp())
+
+
 def _record(rt, cfg, w, events, now, baseline):
     # State and pending notifications commit together. Multiple overlapping filters
     # for the same topic do not deliver the same event twice.
@@ -790,10 +826,29 @@ def _record(rt, cfg, w, events, now, baseline):
         elif baseline and event["kind"] not in ("problem", "recovery"):
             history(rt, now, item, "skipped")
         else:
+            claim = event.get("drydock") if cat["topic"] == "server-updates" else None
+            delivery = _image_delivery(rt, claim, now)
+            if delivery == "covered":
+                history(rt, now, item, "covered")
+                continue
+            if delivery == "wait":
+                item.update(drydock=claim, next=_image_deadline(cfg, now))
             items.append(item)
     if len(seen) > 2048:
         rt["seen"] = dict(sorted(seen.items(), key=lambda kv: kv[1])[-1536:])
-    if len(items) > 10:
+    if len(items) > 10 and w["kind"] in ("kopia","sabnzbd"):
+        # A burst of failed downloads must retain job labels and reasons.
+        groups = []
+        for item in items:
+            line = item["title"] + " · " + item["body"]
+            if not groups or len((groups[-1]["body"] + "\n" + line).encode()) > 3400:
+                groups.append(dict(item, title=KINDS[w["kind"]] + f" · {len(items)} Meldungen",
+                                   body=line.encode()[:3400].decode("utf-8","ignore")))
+            else:
+                groups[-1]["body"] += "\n" + line
+                groups[-1]["priority"] = max(groups[-1]["priority"],item["priority"])
+        items = groups
+    elif len(items) > 10 and not any("drydock" in item for item in items):
         first = items[0]
         first["title"] = KINDS[w["kind"]] + f" · {len(items)} Meldungen"
         first["priority"] = max(e["priority"] for e in items)
@@ -963,6 +1018,8 @@ def _observe(ops, cfg, revision, w, now, manual=False):
             row["images"] = [dict(name=i["name"], image=i["image"]) for i in details["images"][:1000]]
         elif "images" in previous:
             row["images"] = previous["images"]
+        if key == "kopia":
+            row["backups"] = details.get("backups", previous.get("backups", []))
         if key == "inventory":
             row["inventory"] = details.get("inventory", previous.get("inventory", []))
             row["more"] = bool(details.get("more"))
@@ -988,6 +1045,7 @@ def _observe(ops, cfg, revision, w, now, manual=False):
                 if updated != old:
                     ops.put(source, updated, con)
                 if "images" in details:
+                    rt["drydock"] = details.get("drydock", {})
                     ops.put("ntfy35.images." + wid, dict(at=now, rows=details["images"],
                                                          containers=details.get("containers", {}),
                                                          local_ids=details.get("local_ids", {}),
@@ -1034,6 +1092,11 @@ def _claim(ops, now):
                 if item["state"] != "waiting" or item["next"] > now or quiet and item["priority"] < 4:
                     continue
                 if not _permitted(cfg, item):
+                    continue
+                if _image_delivery(rt, item.get("drydock"), now) == "covered":
+                    rt["queue"].remove(item)
+                    history(rt, now, item, "covered")
+                    dirty = True
                     continue
                 chosen = item
                 item.update(state="sending", next=now, attempts=item["attempts"] + 1)
@@ -1155,6 +1218,7 @@ def handle(action, payload, ctx):
             message = "Probelauf ohne Versand durchgeführt."
         elif action == "test":
             cat = _find(cfg["categories"], payload.get("id"))
+            check(not cat.get("write_only"), "Für dieses Thema sind Testmeldungen und Kontrollabrufe gesperrt.")
             if cfg["mode"] == "observe":
                 check(payload.get("one_shot") is True and payload.get("verify_cache") is True,
                       "Einmaligen Test mit Kontrollabruf ausdrücklich bestätigen.")

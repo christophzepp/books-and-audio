@@ -161,6 +161,10 @@ def check_template(task, template, day):
             require(1 <= value <= default)
         elif task["target"] == "jellyfin" and key == "min_publish_seconds":
             require(default <= value <= 3600)
+        elif task["id"] == "jellyfin_library" and key == "cancel_timeout_seconds":
+            # Older signed templates remain valid. A longer cancellation
+            # confirmation needs an explicitly reviewed host template.
+            require(value in (60, 300))
         elif task["target"] == "bookorbit" and key == "library_id":
             require(1 <= value < 2**31)
         elif task["target"] == "tdarr" and key in TDARR_BOUNDS:
@@ -236,7 +240,25 @@ def neutarr(runner, name, job, previous):
     require(host.night() == job["night"])
     if name == "handoff":
         host.before_main(runner)  # Reconcile only. The original checks the journal on failure.
-        job["proof"] = digest({"handoff_verified": True, "night": job["night"]})
+        # A normal return can also mean the engine failed and the native
+        # module had to fall back to its signed-off idle journal.
+        sidecar = runner.STATE / ("neutarr-" + job["night"] + ".json")
+        try:
+            doc = read(sidecar)
+        except FileNotFoundError:
+            doc = {"night": job["night"]}
+        require(doc["night"] == job["night"])
+        if "handoff" in doc:
+            require(doc["handoff"] == {"status":"deferred","reason":"engine_unavailable_journal_clear"})
+            job["proof"] = digest(doc["handoff"])
+            return "deferred"
+        proof = host.inspect_engine("status")
+        require(type(proof) is dict and proof.get("may_be_running", False) is False
+                and proof.get("run_id", job["night"]) == job["night"]
+                and not proof.get("status")
+                and (proof.get("open_jobs") == [] or type(proof.get("open_jobs")) is int
+                     and proof["open_jobs"] == 0))
+        job["proof"] = digest(proof)
         return "done"
     if name == "evening":
         require(host.evening_slot())

@@ -429,16 +429,22 @@ window.BAmaintenance22=async function(root,call){
     if(!host)return;
     const article=create(parent,'section','','record');
     create(article,'h3','Ausführung auf dem Server');
-    const diagnostic=host.mode==='check';
+    const diagnostic=host.mode==='check'||data.host?.compare_only40===true;
     const title=!host.connected?'Keine Verbindung':diagnostic?'Prüfbetrieb':host.ready?'Ausführung bereit':'Ausführung gesperrt';
     create(article,'span',title,host.connected&&host.ready&&!diagnostic?'badge good':'badge warning');
     help(article,'Vorlagen am Server freigegeben · '+host.approved+' von '+host.required+' · davon geprüft '+host.verified);
     if(diagnostic)help(article,'Diese Verbindung kann nur eine Testquittung erstellen. Sie kann keine Wartung starten.');
     if(data.config.mode==='compare')help(article,'Im Parallelvergleich bleibt der bisherige Zeitplan zuständig.');
+    if(data.host?.downloads40){
+      for(const [key,label] of [['sabnzbd','SABnzbd'],['tidarr','Tidarr']]){
+        const status=data.host.downloads40[key];
+        help(article,label+' · '+(status==='idle'?'Keine aktiven Downloads':status==='busy'?'Belegt oder pausiert':'Aktivität ungeklärt'));
+      }
+    }
     for(const reason of host.gaps||[])help(article,reason);
     const proof=host.test;
     if(proof?.verified){
-      create(article,'p','Testauftrag quittiert · '+date(proof.at)+' · '+(proof.mode==='host'?'Ausführungsdienst':'Prüfdienst'));
+      create(article,'p','Testauftrag quittiert · '+date(proof.at)+' · '+(proof.mode==='host'&&!diagnostic?'Ausführungsdienst':'Prüfdienst'));
       help(article,'Auftrag '+proof.id+' · Bisheriger Timer '+(proof.timer_active===true?'aktiv':proof.timer_active===false?'inaktiv':'unbekannt'));
     }else help(article,'Für diese Verbindung fehlt eine bestätigte Testquittung.');
     if(host.connected)button(actions(article),'Ausführung testen',async()=>{

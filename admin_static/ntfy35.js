@@ -16,6 +16,7 @@ window.BAntfy35=async function(root,call){
   const canSend=mode=>mode==='live'||mode==='selective';
   const states={test:'Testversand',queued:'Eingereiht',waiting:'Wartet',failed:'Fehlgeschlagen',pending:'Ausstehend',
     retry:'Erneuter Versuch',sent:'Gesendet',dismissed:'Verworfen',observed:'Beobachtet',blocked:'Gesperrt',
+    covered:'Von Drydock gemeldet',
     sending:'Wird gesendet',error:'Fehler',deferred:'Zurückgestellt',skipped:'Übersprungen',unknown:'Unklar'};
   const maxWatches=256;
   const floor=kind=>['github','tags','image','inventory','debian','nextcloud'].includes(kind)?15:kind==='https'?5:1;
@@ -327,6 +328,7 @@ window.BAntfy35=async function(root,call){
       field(fields,'Priorität',item,'priority','select',['Vorgabe der Quelle','1 · Minimal','2 · Niedrig','3 · Normal','4 · Hoch','5 · Dringend'].map((v,i)=>[i,v]),v=>item.priority=Number(v));
       field(fields,'Tags (mit Komma trennen)',item,'tags').placeholder='bell, warning';
       field(fields,'Kategorie aktiviert',item,'enabled','checkbox');
+      field(fields,'Nur schreiben, ohne Kontrollabruf und Testmeldungen',item,'write_only','checkbox');
       help(row,'Kennung · '+item.id);
       const bar=actions(row);
       const verify=field(fields,'Für den Test die gespeicherte Nachricht nachlesen',{verify_test:!!draft.verify_cache},'verify_test','checkbox');
@@ -339,8 +341,11 @@ window.BAntfy35=async function(root,call){
       const info=help(row,'');
       row.updateTest=changed=>{
         const once=draft.mode==='observe'&&draft.auth!=='none'&&verify.checked;
-        test.disabled=changed||(!canSend(draft.mode)&&!once)||!item.enabled;
-        info.textContent=changed?'Für den Testversand zuerst speichern.':!item.enabled?'Kategorie deaktiviert.':
+        verify.disabled=!!item.write_only;
+        if(item.write_only)verify.checked=false;
+        test.disabled=!!item.write_only||changed||(!canSend(draft.mode)&&!once)||!item.enabled;
+        info.textContent=item.write_only?'Nur Schreibzugriff. Kein Testversand oder Kontrollabruf.':
+          changed?'Für den Testversand zuerst speichern.':!item.enabled?'Kategorie deaktiviert.':
           draft.mode==='observe'?'Einmaliger Test im Beobachtungsmodus mit gespeicherter Anmeldung und aktivierter Leseprüfung möglich.':
           test.disabled?'Testversand ist ausgeschaltet.':'Der Test wird sofort gesendet, auch in der Ruhezeit.';
       };
@@ -541,6 +546,15 @@ window.BAntfy35=async function(root,call){
           if(k==='kopia'){
             const maxAge=field(spec,'Maximales Sicherungsalter in Stunden',item,'minimum','number');
             maxAge.min=1;maxAge.max=720;
+            if(matches&&result?.backups?.length){
+              const details=create(extra,'details');
+              create(details,'summary','Letzte vollständige Sicherung je Quelle');
+              for(const x of result.backups){
+                create(details,'p',[x.name,x.expected?'Festgelegt':'Zusätzlich erkannt',
+                  x.last?date(x.last):'Kein erfolgreicher Stand',x.overdue?'Überfällig':'Aktuell'].join(' · '),
+                  x.overdue?'notice error':'');
+              }
+            }
           }
           if(k==='disk'){
             const min=field(spec,'Freier Speicherplatz in %',item,'minimum','number');

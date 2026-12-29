@@ -88,6 +88,15 @@ def _event(key, title, body, kind="update"):
     return dict(id=digest(key), title=title, message=body, priority=4 if kind == "problem" else 3, kind=kind)
 
 
+def receipt_target(target, tag, change, candidate, names):
+    """Keep installed reference, change type and upstream candidate separate."""
+    import hashlib
+    if not tag or not candidate or not names or change not in ("tag", "digest"):
+        return None
+    key = hashlib.sha256("|".join((target,tag,change,candidate)).encode()).hexdigest()
+    return {"key":key, "members":sorted(set(names))}
+
+
 def _query(task, installed, prior):
     target, tag = task["target"], task["tag"]
     reference = task.get("reference")
@@ -224,6 +233,10 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None,
             github_wait = result.pop("github_retry_after", 0)
             if github_wait:
                 pauses["github"] = max(pauses.get("github", 0), now + github_wait)
+            if extra and task.get("stable") and not task.get("reference"):
+                members = [name for name, row in p["installed"].items() if row["version"] == k]
+                claim = receipt_target(task["target"], task["tag"], "tag", result["latest"], members)
+                extra = [dict(e, drydock=claim) if e["kind"] == "update" else e for e in extra]
             events.extend(extra)
             if old_result.get("error"):
                 events.append(_event([k, now, "ok"], "Image-Prüfung wieder verfügbar", ref, "recovery"))
@@ -250,8 +263,11 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None,
         stamp = digest([names, [config_id]])
         changes[key] = stamp
         if previous.get(key) != stamp and results[key].get("last") and key in old.get("results", {}):
-            events.append(_event([ref, stamp], "Neues Container-Image · " + ref,
-                                 "Andere Version verfügbar für " + ", ".join(names)))
+            action = _event([ref, stamp], "Neues Container-Image · " + ref,
+                            "Andere Version verfügbar für " + ", ".join(names))
+            action["drydock"] = receipt_target(task["target"], task["tag"], "digest",
+                                                results[key].get("digest"), names)
+            events.append(action)
     inactive = sum(len(r["inactive"]) for r in view)
     errors = sum(bool(r.get("error")) for r in results.values())
     apps = sum(r["state"] == "Programm-Update" for r in view)

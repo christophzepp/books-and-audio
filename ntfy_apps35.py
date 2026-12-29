@@ -127,6 +127,7 @@ def _snapshots(cfg, now, run):
                           "--show-identical", "--manifest-id", "--no-retention"], 45))
     _ok(type(raw) is list)
     rows, aliases, latest = {}, {}, dict.fromkeys(expected, 0)
+    extra_tokens = {}
     for row in raw:
         src = row["source"]
         path = src["path"]
@@ -143,6 +144,8 @@ def _snapshots(cfg, now, run):
             continue
         # The same path on two hosts must not satisfy a shared age check.
         _ok(aliases.setdefault(label, identity) == identity)
+        if protected and label not in expected:
+            extra_tokens[label] = [digest(path), digest(identity)]
         ref = row["id"]
         _ok(type(ref) is str and 0 < len(ref) <= 256)
         end = _timestamp(row["endTime"])
@@ -173,8 +176,14 @@ def _snapshots(cfg, now, run):
         _ok(rows.setdefault(ident, item) == item)
     _ok(len(latest) <= 100 and not set(latest).intersection(removed))
     ordered = sorted(rows.values(), key=lambda r: (r["end"], r["id"]), reverse=True)
-    return dict(stamp=now, latest=latest, rows=ordered[:500], limited=len(ordered) > 500,
-                retired=sorted(removed), configured=bool(sources) and cfg.get("discover_extra") is not True)
+    result = dict(stamp=now, latest=latest, rows=ordered[:500], limited=len(ordered) > 500,
+                  retired=sorted(removed), configured=bool(sources) and cfg.get("discover_extra") is not True,
+                  expected=sorted(expected))
+    if protected and cfg.get("discover_extra") is True:
+        # A retired source may no longer be present in snapshot list. Preserve
+        # opaque proof across the disappearance without exposing any path.
+        result.update(extra_tokens=extra_tokens, retired_tokens=sorted(retired_hashes))
+    return result
 
 
 def _endpoint(cfg, run):
@@ -287,6 +296,11 @@ def _report_backups(options, previous, data):
     _ok(type(minimum) is int and 1 <= minimum <= 720 and len(latest) <= 100 and len(data["rows"]) <= 500)
     retired = set(data["retired"])
     labels = set(latest)
+    tokens = {**previous.get("extra_tokens", {}), **data.get("extra_tokens", {})}
+    retired_tokens = set(data.get("retired_tokens", []))
+    for label, fingerprints in tokens.items():
+        if retired_tokens.intersection(fingerprints) and label not in labels:
+            retired.add(label)
     if not data["configured"]:
         labels.update(previous.get("known", []))
     labels.difference_update(retired)
@@ -347,11 +361,21 @@ def _report_backups(options, previous, data):
     edge = min((row["end"] for row in data["rows"]), default=0) if data["limited"] else 0
     current = dict(since=now, known=sorted(labels), issues=issues, empty=empty, pending=pending,
                    seen=list(dict.fromkeys(seen + previous.get("seen", [])))[:1000], edge=edge)
-    count = sum(_watch(label, options) for label in labels)
-    summary = f"{count} Quellen geprüft. {len(issues) + int(empty)} Alterswarnungen."
+    current["extra_tokens"] = {name: values for name, values in tokens.items() if name in labels}
+    checked = {label for label in labels if _watch(label, options)}
+    primary = checked.intersection(data.get("expected", []))
+    extra = checked - primary
+    current["expected"] = sorted(primary)
+    current["latest"] = {name:latest.get(name, 0) for name in sorted(checked)}
+    summary = f"{len(checked)} Quellen geprüft. {len(issues) + int(empty)} Alterswarnungen."
+    if primary and extra:
+        summary += (f" {len(primary)} festgelegt ({len(primary.intersection(issues))} überfällig),"
+                    f" {len(extra)} zusätzlich erkannt ({len(extra.intersection(issues))} überfällig).")
     if data["limited"]:
         summary += " Ereignisse der jüngsten 500 Sicherungen."
-    return current, events, dict(available=sorted(labels), summary=summary)
+    sources = [dict(name=name, expected=name in primary, last=current["latest"][name],
+                    overdue=name in issues) for name in sorted(checked, key=lambda x:(x not in primary,x))]
+    return current, events, dict(available=sorted(labels), summary=summary, backups=sources)
 
 
 def _report_jobs(options, previous, data):
@@ -374,11 +398,19 @@ def _report_jobs(options, previous, data):
         title = "SABnzbd · Download " + ("fertig" if status == "Completed" else "fehlgeschlagen")
         who = row["name"] or "Auftrag " + ident[:10]
         body = who + " · " + category
+        if status == "Failed" and row.get("reason"):
+            from ntfy_inputs35 import safe_caption
+            _ok(safe_caption(row["reason"], 280))
+            body += "\n" + row["reason"]
         if row["end"]:
             body += "\n" + _utc(row["end"])
         kind = ("problem" if status == "Failed" else
                 "recovery" if before == "Failed" else "success")
         events.append(_event("sabnzbd", [ident,status,revision], title, body, kind))
+    gap = bool(data["limited"] and old and not old.keys() & jobs.keys())
+    if gap and not previous.get("gap"):
+        events.insert(0, _event("sabnzbd", ["gap", now], "SABnzbd · Verlauf prüfen",
+            "Keine Überschneidung mit dem letzten Abruf. Ältere Abschlüsse könnten fehlen.", "problem"))
     for ident, record in old.items():
         if len(jobs) >= 600:
             break
@@ -387,7 +419,9 @@ def _report_jobs(options, previous, data):
     summary = f"{len(rows)} Aufträge im Verlauf. {len(events)} neue Statusmeldungen."
     if data["limited"]:
         summary += " Die letzten 200 Aufträge werden geprüft."
-    return dict(since=now, jobs=jobs, edge=edge), events, dict(summary=summary,available=sorted(categories))
+    if gap:
+        summary += " Keine Überschneidung mit dem letzten Abruf."
+    return dict(since=now, jobs=jobs, edge=edge, gap=gap), events, dict(summary=summary,available=sorted(categories))
 
 
 def poll(key, options, previous, rows):

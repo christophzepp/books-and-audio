@@ -141,6 +141,9 @@ def _record(result, name, state, night, now, zone, started, finished):
         result["inflight"] = True
     if night == day(now, zone):
         result["phase_states"][name] = state
+        # Evidence for comparisons only. Do not invent times for old deferrals.
+        if state in ("completed", "deferred") and finished is not None:
+            result.setdefault("phase_ends40", {})[name] = dict(night=night, state=state, at=finished)
         action = "wait" if state == "deferred" else "start" if state in ("running", "completed") else None
         at = finished if action == "wait" else started
         if action and at is not None and 0 <= now - at <= 60:
@@ -287,7 +290,16 @@ def resources(values, now):
     # Positive proof is mandatory in daytime. Neither an empty list nor an unobserved
     # volume constitutes proof. Values come from the trusted, non-waking monitor.
     drives = values.get("drives", {})
-    return dict(busy=busy, heavy_busy=values["heavy_busy"],
+    extra = {}
+    if "downloads40" in values:
+        import host_activity40
+        states = values["downloads40"]
+        if not host_activity40.valid(states):
+            raise ValueError("Ungültiger Downloadnachweis")
+        extra["downloads40"] = states
+        if not host_activity40.idle(states) and "downloads" not in busy:
+            busy = [*busy, "downloads"]
+    return dict(busy=busy, heavy_busy=values["heavy_busy"], **extra,
                 all_drives_running=bool(drives) and isinstance(drives, dict)
                 and all(v == "running" for v in drives.values()))
 
@@ -418,7 +430,10 @@ def snapshot(cfg, now, read=document, unit=service):
     if not _successful(current):
         state["inflight"] = True
         state["last_ok"] = False
-        state.pop("media_finished", None)
+        if (current.get("ActiveState") not in ("active", "activating")
+                or report.get("status") != "running"
+                or (report.get("neutarr") or {}).get("tail", {}).get("status") != "running"):
+            state.pop("media_finished", None)
     # Report legacy activity independently so the comparison can distinguish
     # decisions of the previous scheduler from conflicting third-party work.
     state["legacy_active"] = state["inflight"]
