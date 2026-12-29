@@ -353,6 +353,8 @@ def folder_of(row, cfg):
 
 
 def require_window(ctx):
+    if ctx.get('progress43'):
+        ctx['progress43']()
     if not ctx['media_allowed']():
         raise Review('Wartet auf das Medienfenster oder auf die Freigabe der Laufwerke')
 
@@ -389,7 +391,12 @@ def prepare(db, job, folder, entries, ctx):
     paths = []
     actions = {a['file']: a for a in job['plan']['actions']}
     external = music_sources22.prepare(db, ctx, job, job['plan'])
+    from music_batch43 import policy
+    from music_repair43 import repair_copy
+    repairs = policy(db)['repairs']
     for i, (name, stamp) in enumerate(sorted(entries.items())):
+        if ctx.get('progress43'):
+            ctx['progress43']()
         ext = Path(name).suffix.lower()
         if ext not in AUDIO:
             continue
@@ -399,12 +406,27 @@ def prepare(db, job, folder, entries, ctx):
         db.save(job, 'preparing', job['reason'])
         key = digest([RULE, job['id'], raw])
         cached = db.db.execute('SELECT result FROM proofs WHERE key=?', (key,)).fetchone()
+        fixes = {}
+        selected = name in actions and repairs and not cached
         try:
-            proof = json.loads(cached[0]) if cached else verify_copy(path)
+            if selected and ext == '.flac':
+                fixes = repair_copy(path, raw, job)
+            try:
+                proof = json.loads(cached[0]) if cached else verify_copy(path)
+            except Review:
+                if not selected or ext != '.mp3':
+                    raise
+                fixes = repair_copy(path, raw, job)
+                if not fixes:
+                    raise
+                proof = verify_copy(path)
         except Defect:
+            if fixes:
+                raise Review('Arbeitskopie nach Reparatur nicht lesbar') from None
             job['defect'] = {'name': name, 'copy': path.name, 'hash': raw}
             raise
-        if not cached:
+        # A repaired copy is never a proof for an unmodified source.
+        if not cached and not fixes:
             db.db.execute('INSERT OR REPLACE INTO proofs VALUES (?,?)', (key, json.dumps(proof)))
         if name not in actions:
             if not path.is_symlink() and path.stat().st_nlink == 1 and sha256_file(path) == raw:
@@ -423,6 +445,7 @@ def prepare(db, job, folder, entries, ctx):
                 'track': item['track'],
                 'old': proof['tags'],
                 'changes': edits,
+                'repairs43': fixes,
                 'original': raw,
                 'pcm': proof['pcm'],
                 'copy': job['prep']['files'][path.name]['hash'],
@@ -629,6 +652,8 @@ def tick(ctx):
             "status IN ('sent','sending','uncertain','preparing','trial','approved','retry','new')",
             order="CASE WHEN status IN ('sent','sending','uncertain') THEN 0 WHEN status IN ('trial','approved') THEN 1 ELSE 2 END,updated",
         ):
+            if ctx.get('progress43'):
+                ctx['progress43']()
             previous_status=job['status']
             try:
                 if job['status'] in PENDING:
@@ -694,6 +719,7 @@ def tick(ctx):
 
 
 def overview(db, payload):
+    from music_batch43 import policy
     cfg = db.config
     locks = blocks.active(db)
     page = payload.get('page', 1)
@@ -727,6 +753,7 @@ def overview(db, payload):
         total=db.get('total'),
         warning=db.get('error'),
         orphan40=db.get('orphan_status40', {}),
+        batch43=dict(options=policy(db), report=db.get('report43', {})),
         tested=db.get('tested') == digest(cfg),
         auto=db.get('auto', False),
         pending=db.pending(),
@@ -842,6 +869,12 @@ def _handle(action, payload, ctx):
             import music_clients
 
             return music_clients.handle(db, ctx, action, payload)
+        if action == 'options43':
+            from music_batch43 import validate
+            if db.pending() or db.get('imports25.run'):
+                raise Review('Erst die laufende Übertragung abschließen')
+            db.put('options43', validate(payload))
+            return overview(db, {})
         if action in ('status', 'overview', 'list'):
             return overview(db, payload)
         if action == 'csv':

@@ -5,7 +5,7 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM python:3.13-slim-trixie
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg rsgain tzdata libarchive13t64 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg flac libchromaprint1 rsgain tzdata libarchive13t64 && rm -rf /var/lib/apt/lists/*
 # Use the same Beets and MediaFile APIs as the isolated tag and library workers.
 # Append the tool directory so the main service keeps its own interpreter.
 RUN python -m venv /opt/ba-beets \

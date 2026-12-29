@@ -107,7 +107,7 @@ def stamp(st):
     return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_nlink]
 
 
-def inventory(root, folder, cfg, *, allow_empty=False):
+def inventory(root, folder, cfg, *, allow_empty=False, collections=False):
     entries = {}
     count = 0
 
@@ -120,9 +120,11 @@ def inventory(root, folder, cfg, *, allow_empty=False):
                 count += 1
                 name = (prefix / ent.name).as_posix()
                 relative('/' + name, '/')
-                if count > 1024:
+                if count > (8192 if collections else 1024):
                     raise Review('Paket für Einzelprüfung aufteilen')
                 st = ent.stat(follow_symlinks=False)
+                if collections and st.st_dev != device:
+                    raise Review('Anderes Dateisystem im Sammelordner')
                 if stat.S_ISDIR(st.st_mode):
                     sub = os.open(ent.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                     try:
@@ -141,6 +143,7 @@ def inventory(root, folder, cfg, *, allow_empty=False):
                     raise Review('Verknüpfung oder Sonderdatei im Download')
 
     with opened(root, folder, directory=True) as fd:
+        device = os.fstat(fd).st_dev
         visit(fd, Path(), 0)
     audio = [v for k, v in entries.items() if Path(k).suffix.lower() in AUDIO]
     if (

@@ -97,6 +97,9 @@ def metadata(root, rel, expected):
 
 
 def compatible(tags, duration, row, tolerance):
+    if row.get('match43'):
+        from music_match43 import compatible43
+        return compatible43(tags, duration, row, tolerance)
     if not row['ms'] or abs(int(row['ms']) - duration) > tolerance:
         return False
     if not all(row.get(k) for k in ('recording', 'mbtrack', 'mbrelease')):
@@ -149,13 +152,20 @@ def write_line(f, row):
     f.flush()
 
 
-def scan_folder(root, folder, index, guard):
+def scan_folder(root, folder, index, guard, *, expanded=False):
     result = dict(folder=folder)
     if norm(folder) in guard['active']:
         return dict(**result, status='active_folder')
     with opened(root, folder, directory=True) as fd:
         ds = stamp(os.fstat(fd))
-    entries = inventory(root, folder, LIMITS, allow_empty=True)
+    try:
+        entries = inventory(root, folder, LIMITS, allow_empty=True)
+    except Review:
+        if not expanded:
+            raise
+        from music_batch43 import collection_inventory
+        entries = collection_inventory(root, folder)
+        result['collection43'] = True
     records = []
     for name, signature in sorted(entries.items()):
         if Path(name).suffix.lower() not in AUDIO:
@@ -165,6 +175,15 @@ def scan_folder(root, folder, index, guard):
             item = match(index, tags, ms, signature[2], guard)
             records.append(dict(path=name, tags=tags, ms=ms, **item))
         except Exception as exc:
+            if expanded and Path(name).suffix.lower()=='.flac':
+                from music_batch43 import recovered
+                try:
+                    record = recovered(root, Path(folder)/name, signature, index, guard)
+                except Exception:
+                    pass
+                else:
+                    records.append(dict(path=name, **record))
+                    continue
             records.append(dict(path=name, action='unreadable', error=type(exc).__name__))
     with opened(root, folder, directory=True) as fd:
         need(stamp(os.fstat(fd)) == ds, 'Ordner während Prüfung geändert')
@@ -178,17 +197,29 @@ def scan(args):
     with tempfile.TemporaryDirectory(dir=args.out.parent) as temp:
         with contextlib.closing(sqlite3.connect(str(Path(temp) / 'scope.sqlite'))) as index:
             total = build(index, args.catalog, args.library_prefix)
-            with args.out.open('x') as out:
-                for folder in sorted(guard['scope']):
+            enhanced = getattr(args, 'expanded', False)
+            if enhanced:
+                from music_match43 import Catalog
+            with (Catalog(args.catalog) if enhanced else contextlib.nullcontext()) as albums, args.out.open('x') as out:
+                scope = sorted(guard['scope'])
+                refresh = 0
+                for folder in scope:
+                    if time.monotonic() >= refresh:
+                        guard = snapshot(args.guard, 600)
+                        refresh = time.monotonic() + 30
                     try:
-                        result = scan_folder(root, folder, index, guard)
+                        need(folder in guard['scope'], 'Ordner nicht mehr freigegeben')
+                        result = scan_folder(root, folder, index, guard, expanded=enhanced)
+                        if enhanced and result['status']=='scanned':
+                            result = albums.improve(result, guard)
+                            result['expanded43'] = True
                     except (Review, OSError) as exc:
                         result = dict(folder=folder, status='held', error=type(exc).__name__)
                     write_line(out, result)
                     stats[result['status']] += 1
                     stats.update(i['action'] for i in result.get('files', []))
                 os.fsync(out.fileno())
-    return dict(total=len(guard['scope']), indexed=total, counts=dict(stats), proof=manifest_hash(args.out))
+    return dict(total=len(scope), indexed=total, counts=dict(stats), proof=manifest_hash(args.out))
 
 
 def manifest_hash(path):
@@ -370,6 +401,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--manifest',type=Path)
     parser.add_argument('--proof')
+    parser.add_argument('--expanded', action='store_true', help='Sammelordner und Albumfassungen für die getrennte Auswahl prüfen')
     args = parser.parse_args()
     if args.action=='diagnose' and not (args.manifest and args.proof):
         parser.error('Diagnose benötigt --manifest und --proof')

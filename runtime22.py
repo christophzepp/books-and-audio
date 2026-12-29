@@ -132,6 +132,20 @@ def execute(ops,peer,mod,ctx):
     return True
 
 
+def progress_reporter(ops, peer):
+    """Report real work at most twice a minute. A stalled worker still fails health."""
+    next_at = 0
+
+    def progress():
+        nonlocal next_at
+        now = time.monotonic()
+        if now >= next_at:
+            ops.put("heartbeat."+peer, {"pid":os.getpid(),"at":time.time()})
+            next_at = now + 30
+
+    return progress
+
+
 def worker(peer):
     if peer=="music22":
         import beets_runtime25
@@ -142,12 +156,13 @@ def worker(peer):
     if peer=="maintenance22":
         import ntfy35
         threading.Thread(target=ntfy35.run, args=(ctx,STOP), daemon=True, name="ntfy-monitor").start()
-    deadline=gc=heartbeat=backup=0
+    deadline=gc=backup=0
+    progress=progress_reporter(ops,peer)
+    if peer=="music22":
+        ctx['progress43']=progress
     proven=False
     while not STOP.is_set():
-        if time.monotonic()>=heartbeat:
-            ops.put("heartbeat."+peer,{"pid":os.getpid(),"at":time.time()})
-            heartbeat=time.monotonic()+30
+        progress()
         busy=execute(ops,peer,mod,ctx)
         if time.monotonic()>=deadline:
             interval=30

@@ -42,6 +42,9 @@ def rows(args):
             seen.add(name)
             if doc['status'] != 'scanned':
                 continue
+            if doc.get('expanded43') or doc.get('collection43'):
+                need(doc.get('selection43') and args.action in ('trial','preview','import','reconcile'),
+                     'Erweiterte Prüfung zuerst auswählen. Keine Bereinigung mit einem Sammelauftrag')
             originals = set()
             for item in doc['files']:
                 rel = relative('/' + item['path'], '/')
@@ -63,7 +66,12 @@ def source(args, doc, albums, *, deleting=False):
     with opened(args.root, folder, directory=True) as fd:
         need(stamp(os.fstat(fd)) == doc['directory'], 'Quellordner geändert')
     policy = dict(LIMITS, quiet=3600 if deleting else LIMITS['quiet'])
-    entries = inventory(args.root, folder, policy, allow_empty=True)
+    if doc.get('collection43'):
+        from music_batch43 import collection_inventory
+        need(not deleting and doc.get('selection43'), 'Sammelordner nicht für diese Aktion zugelassen')
+        entries = collection_inventory(args.root, folder)
+    else:
+        entries = inventory(args.root, folder, policy, allow_empty=True)
     need(entries == doc['entries'] and all(s[-1] == 1 for s in entries.values()),
          'Paket geändert oder verknüpft')
 
@@ -120,6 +128,9 @@ def identify(api, cfg, target, choices):
     relative(artist['path'], cfg['library'])
     known = assignments(info)
     facts = {t['id']: t for t in tracks}
+    if any(v['target'].get('match43') for v in choices):
+        from music_match43 import verify_live
+        verify_live(choices, album, release, facts)
     recordings = set()
     for item in choices:
         data = item['target']
@@ -134,7 +145,9 @@ def identify(api, cfg, target, choices):
              and t.get('duration') == data['ms'] and data['recording'] not in recordings,
              'Titel oder bisher freie Position geändert')
         recordings.add(data['recording'])
-        terms = [album['title'], t['title'], item['path']]
+        tags = item.get('tags', {})
+        terms = [v for v in (album['title'], t['title'], item['path'], tags.get('album'), tags.get('title'),
+                             data.get('match43',{}).get('release_title')) if v]
         need(Path(item['path']).suffix.lower()[1:] in cfg['formats']
              and not any(norm(term) in norm(' '.join(terms)) for term in cfg['exclude'])
              and not filter_reason(cfg, artist, album, terms, len(tracks)),
@@ -151,16 +164,12 @@ def stream_info(proof):
     return [proof[x] for x in ('pcm', 'rate', 'bits', 'channels', 'samples')]
 
 
-def prepare_one(args, doc, item, path, job, cfg):
-    tag = doc['entries'][item['path']]
-    original = copy_checked(args.root, Path(doc['folder']) / item['path'], path, tag)
-    remember(job, path, original)
-    proof = verify_copy(path)
-    ms = round(proof['samples'] * 1000 / proof['rate'])
-    need(compatible(proof['tags'], ms, item['target'], cfg['tolerance_ms']),
-         'Tag oder dekodierte Laufzeit passt nicht')
-    return dict(track=item['target']['track'], original=original, copy=original,
-                path=path.name, old=proof['tags'], changes={}, pcm=proof['pcm'],
+def prepare_one(args, doc, item, path, job, cfg, current):
+    from music_repair43 import prepare
+    proof, original, copied, changes = prepare(args, doc, item, path, job, cfg, current, verify_copy)
+    # Never use newly added IDs as evidence for exceptions in preview().
+    return dict(track=item['target']['track'], original=original, copy=copied,
+                path=path.name, old=proof['tags'], changes=changes, pcm=proof['pcm'],
                 stream40=stream_info(proof), source40=item['path'])
 
 
@@ -256,6 +265,12 @@ def submit(args, doc, group, db, api, ctx):
         return dict(state='previously_verified', tracks=len(prior['evidence']))
     need(not prior, 'Vorige Übergabe offen. Keine automatische Wiederholung')
     need(args.action != 'import' or db.get(trial), 'Bestätigter Probelauf für diesen Bestand fehlt')
+    from music_batch43 import policy
+    options = policy(db)
+    if doc.get('selection43'):
+        need(doc.get('policy43') == options and doc.get('config43') == digest(cfg), 'Einstellungen geändert. Auswahl erneuern')
+    else:
+        doc['policy43'] = options
     eligible(db, api, ctx, doc, target, args)
     need(len(group) <= cfg['max_tracks']
          and sum(doc['entries'][i['path']][2] for i in group) <= cfg['max_mb'] * 1024**2,
@@ -273,7 +288,7 @@ def submit(args, doc, group, db, api, ctx):
         for i, item in enumerate(group):
             music22.require_window(ctx)
             path = directory / (str(i+1).zfill(3) + Path(item['path']).suffix.lower())
-            evidence = prepare_one(args, doc, item, path, job, cfg)
+            evidence = prepare_one(args, doc, item, path, job, cfg, current)
             evidence['recording40'] = item['target']['recording']
             job['evidence'].append(evidence)
         plan, body = preview(api, cfg, job, group, current)

@@ -2,6 +2,8 @@
 
 Für den Grundbetrieb genügt ein Linux-Server mit Docker Engine und Docker Compose v2. Python, Node.js und die Medienwerkzeuge laufen im Container. [compose.server.yaml](compose.server.yaml) baut Books & Audio direkt aus dem entpackten Quellcode. Eine Anmeldung bei GitHub, ein veröffentlichtes Books-&-Audio-Image, Dockge und feste Medienpfade sind dafür entbehrlich. Der erste Build braucht Zugriff auf die Basisimages und die Paketquellen von Debian, Python und Node.js. Die Anleitung beschreibt also keinen Offline-Build.
 
+[Beta 43](BETA43.md) erweitert den Musikimport um Albumgruppen, lokale Tonproben und Reparaturen auf getrennten Arbeitskopien.
+
 [Beta 42](BETA42.md) aktualisiert die Prüfung fehlgeschlagener Lidarr-Importe mit SABnzbd.
 
 [Beta 41](BETA41.md) erweitert die Wartungssteuerung, die ntfy-Meldungen und die Jellyfin-Anbindung. Die ausführende Systemkomponente setzt ein vorbereitetes Linux-Hostprofil voraus.

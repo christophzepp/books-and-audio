@@ -30,6 +30,8 @@ EDITABLE = ('artist', 'albumartist', 'album', 'title', 'discnumber', 'tracknumbe
 
 
 def check_window(ctx):
+    if ctx.get('progress43'):
+        ctx['progress43']()
     if not ctx['media_allowed']():
         raise Review('Medienfenster geschlossen oder Wartung gesperrt')
 

@@ -545,6 +545,8 @@ def artist_gaps(artist, albums, tracks, selection, threshold, offset, tuning=Non
 
 
 def step(db, api, ctx, run, now):
+    if ctx.get('progress43'):
+        ctx['progress43']()
     check_window(ctx)
     if not run or run['scope'] != scope(db) or run.get('finished'):
         raise Review('Kein offener Durchlauf für diese Einstellungen')

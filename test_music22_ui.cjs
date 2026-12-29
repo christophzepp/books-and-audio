@@ -16,6 +16,9 @@ const calls=[];
 async function call(action,data){
   calls.push([action,data]);
   if(action==='status')return {
+    batch43:{options:{collections:true,variations:true,fingerprints:true,repairs:true},
+      report:{at:1767000000,verified:7,ai:{held:1,suggestions:1,assessed:3,
+        examples:[{artist:'A',album:'B',release:4321}]}}},
     config:{enabled:true,formats:['mp3','flac']},page:1,history:[],total:1,orphan40:{at:1767000000,folders:27,verified:3},
     jobs:[{id:'one',title:'<img onerror=alert()>',status:'ready',download:'abc',reason:'OK'}]};
   if(action==='history')return {row:{warnings:[]},plan:{artist:'One',album:'Song',mbid:'abc',incoming:[],issues:[],tracks:[],actions:[]}};
@@ -35,6 +38,9 @@ async function call(action,data){
   const button=text=>root.nodes().find(n=>n.tagName==='button'&&n.textContent===text);
   assert.ok(root.nodes().some(n=>n.textContent.includes('<img onerror=alert()>')));
   assert.equal(button('Testimport und Automatik freigeben'),undefined);
+  assert.ok(button('Importoptionen speichern'));
+  assert.ok(root.nodes().some(n=>n.textContent.includes('Lidarr-Ausgabe 4321')));
+  assert.ok(root.nodes().some(n=>n.textContent.includes('7 Titel am Ziel bestätigt')));
   await button('Nachweise anzeigen').onclick();
   await button('Testimport und Automatik freigeben').onclick();
   assert.deepEqual(calls.map(c=>c[0]),['status','history']);

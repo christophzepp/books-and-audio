@@ -428,6 +428,38 @@ window.BAmusic22 = async function(root, call) {
     if(d.config.enabled)button(controls,'Warteschlange abrufen',async()=>render(await call('poll')));
     if(d.tested)button(controls,d.auto?'Automatik pausieren':'Automatik fortsetzen',async()=>render(await call('auto',{enabled:!d.auto})));
     button(controls,'Verlauf als CSV',async()=>file('Musikverlauf.csv','text/csv;charset=utf-8','\ufeff'+(await call('csv')).csv));
+    if(d.batch43?.options){
+      const o=d.batch43.options, report=d.batch43.report||{};
+      const section=block(root,'panel');
+      node(section,'h3','Musik aus dem Downloadordner');
+      note(section,report.at?'Letzter Bestandslauf '+date(report.at):'Noch kein erweiterter Bestandslauf abgeschlossen.');
+      if(report.at){
+        for(const [k,v] of [['folders','Ordner geprüft'],['tracks','Audiodateien erfasst'],['candidates','Titel für die Vorschau'],['verified','Titel am Ziel bestätigt'],['repairs','Arbeitskopien repariert'],['editions','andere Ausgaben zur Prüfung'],['samples','lokale Tonproben verglichen'],['conflicts','Treffer mit abweichenden Angaben']]){
+          if(Number.isSafeInteger(report[k]))note(section,report[k]+' '+v);
+        }
+        if(report.ai){
+          const ai=report.ai;
+          note(section,ai.assessed+' Albumgruppen mit KI geprüft · '+ai.suggestions+' Vorschläge · '+ai.held+' zurückgestellt');
+          if(ai.examples?.length){
+            const list=fold(section,'KI-Vorschläge zu Ausgaben');
+            for(const row of ai.examples)note(list,row.artist+' – '+row.album+' · Lidarr-Ausgabe '+row.release);
+          }
+        }
+        if(report.examples?.length){
+          const list=fold(section,'Andere Ausgaben ansehen');
+          for(const row of report.examples)note(list,row.artist+' – '+row.album+' · '+row.tracks+' Titel');
+        }
+      }
+      note(section,'Die KI nutzt für unklare Ausgaben das freigegebene Profil für Musikzuordnung in Lidarr. Anbieter, Modell und API-Schlüssel verwaltest du im KI-Bereich. Vorschläge wechseln keine Ausgaben.');
+      const settings=fold(section,'Erkennung und Reparatur');
+      const inputs={};
+      for(const [key,label] of [['collections','Sammelordner nach Alben aufteilen'],['variations','Schreibweisen und alternative Ausgaben prüfen'],['fingerprints','Tonproben lokal auf mögliche Dubletten prüfen'],['repairs','Belegte Fehler nur auf separaten Arbeitskopien reparieren']]){
+        inputs[key]=field(settings,label,o[key],'checkbox');
+      }
+      note(settings,'Die Auswahl gilt für den nächsten Bestandslauf. Reparaturen gelten auch für neue Lidarr-Importe. Die normalen Freigaben bleiben erforderlich. Audioähnlichkeit allein löst keinen Import aus.');
+      note(settings,'Der Bestandslauf benötigt eine aktuelle Warteschlangenprüfung auf dem Server. Das Speichern startet keinen Lauf und weckt keine Medienplatte.');
+      button(settings,'Importoptionen speichern',async()=>render(await call('options43',Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.checked])))));
+    }
     const orphan=d.orphan40;
     if(orphan && Number.isSafeInteger(orphan.at) && orphan.at>0){
       const audit=block(root,'panel');
