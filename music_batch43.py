@@ -28,7 +28,10 @@ def collection_inventory(root, folder):
     # A wider read-only envelope for batches. The per-album write limits still apply.
     entries = ba.inventory(root, folder, dict(ba.LIMITS, max_tracks=4096, max_mb=131072),
                            allow_empty=True, collections=True)
-    need(all(v[-1]==1 and v[2]<=2**31 for v in entries.values()), 'Große oder verknüpfte Datei')
+    # A large companion disc image is not an audio input. Still pin its
+    # identity and reject links, unfinished downloads and path changes.
+    need(all(v[-1] == 1 and (Path(name).suffix.lower() not in ba.AUDIO or v[2] <= 2**31)
+             for name, v in entries.items()), 'Große Audiodatei oder verknüpfte Datei')
     return entries
 
 

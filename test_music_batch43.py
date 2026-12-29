@@ -413,6 +413,20 @@ class BatchSelection(unittest.TestCase):
         with self.assertRaises(Review):
             self.plan()
 
+    def test_size_cap_only_applies_to_audio_while_link_checks_cover_every_file(self):
+        from unittest.mock import patch
+        signature = [1, 2, 8_008_499_200, 3, 4, 1]
+        entries = {'bonus.iso':signature}
+        with patch.object(batch.ba,'inventory',return_value=entries):
+            self.assertEqual(batch.collection_inventory(self.a.root, 'Set A'),entries)
+            signature[-1] = 2
+            with self.assertRaises(Review):
+                batch.collection_inventory(self.a.root, 'Set A')
+            signature[-1] = 1
+            entries['big.FLAC'] = signature
+            with self.assertRaises(Review):
+                batch.collection_inventory(self.a.root, 'Set A')
+
     def test_unfinished_and_linked_collections_rejected(self):
         folder = self.a.root / 'Set A'
         self.assertEqual(batch.collection_inventory(self.a.root, 'Set A'), self.one['entries'])
