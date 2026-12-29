@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -38,6 +39,10 @@ def tool(name):
 
 class Retry(Review):
     """The package has not reached a stable state."""
+
+    def __init__(self, message='', *, not_before=0):
+        super().__init__(message)
+        self.not_before = not_before
 
 
 def mounted(path):
@@ -136,8 +141,11 @@ def inventory(root, folder, cfg, *, allow_empty=False, collections=False):
                         ('.part', '.partial', '.crdownload', '.!qb', '.tmp', '.rar', '.zip')
                     ):
                         raise Retry('Nicht abgeschlossener oder noch verpackter Download')
-                    if st.st_mtime > time.time() - cfg['quiet']:
-                        raise Retry('Ruhezeit noch nicht erreicht')
+                    now = time.time()
+                    if st.st_mtime > now - cfg['quiet']:
+                        # Do not let a future timestamp postpone work indefinitely.
+                        ready_at = math.ceil(st.st_mtime + cfg['quiet']) if st.st_mtime <= now else 0
+                        raise Retry('Ruhezeit noch nicht erreicht', not_before=ready_at)
                     entries[name] = stamp(st)
                 else:
                     raise Review('Verknüpfung oder Sonderdatei im Download')

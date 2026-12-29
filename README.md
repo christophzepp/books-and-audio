@@ -1,6 +1,8 @@
 # Books & Audio
 
-**v0.1.0-beta.43** · [Musik aus dem Downloadordner](BETA43.md) · [Lidarr und SABnzbd](BETA42.md) · [Wartungssteuerung und Meldungen](BETA41.md) · [Nachtbetrieb, Meldungen und NVMe-Musikimport](BETA40.md) · [Tdarr-Sammelaustausch](BETA39.md) · [Ausführung, Images und Zustellung](BETA38.md) · [Serverwerte vergleichen](NACHTLAUF37.md) · [Nachtlauf und Wartung](BETA36.md) · [ntfy einrichten](NTFY35.md) · [Hostprüfungen](HOST-NTFY35.md) · [Releases, Sicherungen und Downloads](RELEASES35.md)
+**v0.1.0-beta.44** · [Musikarchiv und Automatik](BETA44.md) · [Musik aus dem Downloadordner](BETA43.md) · [Lidarr und SABnzbd](BETA42.md) · [Wartungssteuerung und Meldungen](BETA41.md) · [Nachtbetrieb, Meldungen und NVMe-Musikimport](BETA40.md) · [Tdarr-Sammelaustausch](BETA39.md) · [Ausführung, Images und Zustellung](BETA38.md) · [Serverwerte vergleichen](NACHTLAUF37.md) · [Nachtlauf und Wartung](BETA36.md) · [ntfy einrichten](NTFY35.md) · [Hostprüfungen](HOST-NTFY35.md) · [Releases, Sicherungen und Downloads](RELEASES35.md)
+
+Beta 44 prüft auch tiefe Musikarchive, setzt abgebrochene Inventuren fort und plant blockierte Lidarr-Prüfungen neu. [Betrieb und Grenzen](BETA44.md)
 
 Beta 43 prüft Musiksammlungen albumweise und vergleicht lokale Tonproben. [Sichere Übernahme und Kopienreparatur](BETA43.md)
 

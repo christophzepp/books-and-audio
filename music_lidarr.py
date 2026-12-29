@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from music_audio import AUDIO, RULE, Review, digest, norm, relative
+from music_audio import AUDIO, RULE, Retry, Review, digest, norm, relative
 
 
 def origin(value):
@@ -244,9 +244,17 @@ class Lidarr:
         return rows
 
     def check_idle(self):
+        busy = False
         for command in self.commands():
-            if norm(command.get('status')) not in ('completed', 'failed', 'aborted', 'cancelled'):
+            status = norm(command.get('status'))
+            if status in ('started', 'queued'):
+                busy = True
+            elif status not in ('completed', 'failed', 'aborted', 'cancelled'):
                 raise Review('Anderer Lidarr-Auftrag läuft')
+        # Retry is still a hard stop. Only an unsubmitted automatic job can
+        # schedule a fresh check within the existing per-profile retry budget.
+        if busy:
+            raise Retry('Anderer Lidarr-Auftrag läuft')
 
     def verify(self, job):
         """One confirmed event and one new file per track. HTTP success alone never counts."""

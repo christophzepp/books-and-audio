@@ -618,7 +618,8 @@ def failure(db, job, exc, now):
         and count < len(db.config['retries'])
         and job['status'] == 'new'
     ):
-        job.update(next=now + db.config['retries'][count], attempts=count + 1)
+        not_before = exc.not_before if isinstance(exc, Retry) else 0
+        job.update(next=max(now + db.config['retries'][count], not_before), attempts=count + 1)
         return db.save(job, 'retry', reason)
     db.save(job, 'review', reason)
 
@@ -648,8 +649,13 @@ def tick(ctx):
 
         if recheck_due(db, now):
             return
+        # Select a due job before applying the page limit. Deferred retries must
+        # not hide runnable jobs later in the queue or yield to background work.
         for job in db.jobs(
-            "status IN ('sent','sending','uncertain','preparing','trial','approved','retry','new')",
+            """status IN ('sent','sending','uncertain','preparing','trial','approved','retry','new')
+            AND (status<>'retry' OR COALESCE(CAST(json_extract(data,'$.next') AS BIGINT),0)<=?)""",
+            (now,),
+            limit=1,
             order="CASE WHEN status IN ('sent','sending','uncertain') THEN 0 WHEN status IN ('trial','approved') THEN 1 ELSE 2 END,updated",
         ):
             if ctx.get('progress43'):
@@ -663,8 +669,6 @@ def tick(ctx):
 
                     cleanup_failed(job)
                     db.save(job, 'review', 'Unterbrochene Arbeitskopie prüfen')
-                elif job['status'] == 'retry' and job.get('next', 0) > now:
-                    continue
                 else:
                     if job['status'] == 'retry':
                         job['status'] = 'new'
