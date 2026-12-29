@@ -1,6 +1,8 @@
 # Books & Audio
 
-**v0.1.0-beta.41** · [Wartungssteuerung und Meldungen](BETA41.md) · [Nachtbetrieb, Meldungen und NVMe-Musikimport](BETA40.md) · [Tdarr-Sammelaustausch](BETA39.md) · [Ausführung, Images und Zustellung](BETA38.md) · [Serverwerte vergleichen](NACHTLAUF37.md) · [Nachtlauf und Wartung](BETA36.md) · [ntfy einrichten](NTFY35.md) · [Hostprüfungen](HOST-NTFY35.md) · [Releases, Sicherungen und Downloads](RELEASES35.md)
+**v0.1.0-beta.42** · [Lidarr und SABnzbd](BETA42.md) · [Wartungssteuerung und Meldungen](BETA41.md) · [Nachtbetrieb, Meldungen und NVMe-Musikimport](BETA40.md) · [Tdarr-Sammelaustausch](BETA39.md) · [Ausführung, Images und Zustellung](BETA38.md) · [Serverwerte vergleichen](NACHTLAUF37.md) · [Nachtlauf und Wartung](BETA36.md) · [ntfy einrichten](NTFY35.md) · [Hostprüfungen](HOST-NTFY35.md) · [Releases, Sicherungen und Downloads](RELEASES35.md)
+
+Beta 42 erkennt abgeschlossene Usenet-Aufträge von Lidarr 3.1.6 und prüft bei SABnzbd auch ältere Abschlüsse einzeln anhand der Download-ID. [So ordnest du die Downloadpfade zu.](BETA42.md)
 
 Mit Beta 41 lässt sich der Medienlauf im vorbereiteten [Hostprofil](host_plan40/README.md) pausieren und fortsetzen. Die drei Schutzaufträge bleiben aktiv. Die Oberfläche zeigt den nächsten Termin und die Rückmeldung des Hosts. Für neue Installationen bleibt diese Funktion zunächst ausgeschaltet.
 

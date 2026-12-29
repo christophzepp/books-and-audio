@@ -218,6 +218,13 @@ def configure(db, payload, ctx):
         db.config = cfg
 
 
+def _canonical_protocol(row):
+    """Lidarr 3.1.6 also emits this exact name. Leave other protocols untouched."""
+    if row is not None and row.get('protocol') == 'UsenetDownloadProtocol':
+        return dict(row, protocol='usenet')
+    return row
+
+
 def queue_record(row):
     fields = (
         'id',
@@ -239,7 +246,7 @@ def queue_record(row):
     if out.get('status') == 'completed':
         out['timeleft'] = None
     out['warnings'] = [str(x.get('title', ''))[:300] for x in (row.get('statusMessages') or [])[:8]]
-    return out
+    return _canonical_protocol(out)
 
 
 def identity(cfg, row):
@@ -255,7 +262,7 @@ def ready(cfg, row):
         and row.get('status') == 'completed'
         and row.get('sizeleft') == 0
         and row.get('trackedDownloadState') == 'importFailed'
-        and row.get('protocol') == protocol
+        and _canonical_protocol(row).get('protocol') == protocol
         and row.get('albumId')
         and row.get('artistId')
     )
@@ -291,13 +298,16 @@ def poll(db, api, now):
             'preparing',
         ) or job.get('prep_error'):
             continue
+        # A previous beta could leave an otherwise complete Usenet download waiting.
+        # Re-evaluate that state even when only the interpretation of the protocol changed.
+        previous = _canonical_protocol(job.get('row'))
         if (
-            job.get('row') == row
+            previous == row
             and job.get('config') == digest(cfg)
             and job.get('status') not in ('gone', 'waiting')
         ):
             continue
-        if job.get('row') != row:
+        if previous != row:
             job['progress'] = now
             job['attempts'] = 0
         job.update(row=row, config=digest(cfg))
@@ -348,6 +358,7 @@ def require_window(ctx):
 
 
 def refresh(api, cfg, row):
+    row = _canonical_protocol(row)
     rows = [r for r in api.queue() if r.get('downloadId') == row['downloadId']]
     if len(rows) != 1 or queue_record(rows[0]) != row or not ready(cfg, row):
         raise Review('Download inzwischen geändert, mehrfach vorhanden oder nicht mehr betroffen')

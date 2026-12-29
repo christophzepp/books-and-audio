@@ -280,6 +280,52 @@ def inspect(cfg, ctx):
         session.http.close()
 
 
+_SAB_ID = re.compile(r'[A-Za-z0-9_-]{1,160}')
+
+
+def _sab_storage(source, ctx, ident):
+    """Revalidate one download even when it has left the 500-entry UI history."""
+    if not isinstance(ident, str) or not _SAB_ID.fullmatch(ident):
+        raise Review('Ungültige SABnzbd-Auftragskennung')
+    session = Session(source, ctx)
+    try:
+        for mode in ('queue', 'history'):
+            response = session.fetch(
+                '/api', params=dict(mode=mode, nzo_ids=ident, output='json', apikey=session.key)
+            )
+            page = response.get(mode) if isinstance(response, dict) else None
+            slots = page.get('slots') if isinstance(page, dict) else None
+            if (
+                not isinstance(slots, list) or len(slots) > 1000
+                or response.get('error') or response.get('status') is False
+                or page.get('error') or page.get('status') is False
+                or any(
+                    not isinstance(s, dict) or not isinstance(s.get('nzo_id'), str)
+                    or not _SAB_ID.fullmatch(s['nzo_id']) for s in slots
+                )
+            ):
+                raise Review('Ungültige Antwort von SABnzbd')
+            # Some clients also return unrelated downloads. Never accept a
+            # spelling variant as proof, but treat it as a possible active job.
+            matches = [s for s in slots if s['nzo_id'].casefold() == ident.casefold()]
+            if mode == 'queue':
+                if matches:
+                    raise Review('Downloadclient arbeitet noch')
+                if 'noofslots' in page and str(page['noofslots']) != str(len(slots)):
+                    raise Review('SABnzbd-Warteschlange unvollständig')
+            elif (
+                len(matches) != 1 or matches[0]['nzo_id'] != ident
+                or matches[0].get('status') != 'Completed'
+                or matches[0].get('category') != source['category']
+                or matches[0].get('fail_message')
+            ):
+                raise Review('Abschluss oder Kategorie in SABnzbd nicht eindeutig bestätigt')
+            else:
+                return matches[0].get('storage')
+    finally:
+        session.http.close()
+
+
 def require_complete(cfg, ctx, source, row_data):
     if source.get('kind') in READ_ONLY:
         raise Review('Dieses Clientprofil erlaubt nur Prüfungen')
@@ -289,11 +335,15 @@ def require_complete(cfg, ctx, source, row_data):
         or cfg['client'] != cfg['source']
     ):
         raise Review('Kategorie oder Clientname weicht ab')
-    ident = row_data['downloadId'].casefold()
-    unique = [i for i in inspect(source, ctx) if i['id'].casefold() == ident]
-    if len(unique) != 1 or not unique[0]['eligible']:
-        raise Review('Kein eindeutiger abgeschlossener Auftrag mit erreichtem Seedziel')
-    if relative(unique[0]['path'], source['prefix']) != relative(row_data['outputPath'], cfg['inbox']):
+    if source.get('kind') == 'sabnzbd':
+        path = _sab_storage(source, ctx, row_data.get('downloadId'))
+    else:
+        ident = row_data['downloadId'].casefold()
+        unique = [i for i in inspect(source, ctx) if i['id'].casefold() == ident]
+        if len(unique) != 1 or not unique[0]['eligible']:
+            raise Review('Kein eindeutiger abgeschlossener Auftrag mit erreichtem Seedziel')
+        path = unique[0]['path']
+    if relative(path, source['prefix']) != relative(row_data['outputPath'], cfg['inbox']):
         raise Review('Client und Lidarr melden unterschiedliche Downloadpfade')
 
 
