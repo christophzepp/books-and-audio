@@ -165,6 +165,25 @@ def _storage(create=False):
         return [root, stamp(os.fstat(fd))[:2]]
 
 
+def _new_inbox(db, s):
+    """Pre-authorize a fresh, empty scope. No import or ticket can be inherited."""
+    watch._armed(db)
+    need(
+        not s.get('storage') and not s['rows'] and not s['paused'] and not s['settings']['enabled']
+        and not db.pending() and not db.get('imports25.run') and not db.get('error')
+        and not db.db.execute(
+            "SELECT 1 FROM jobs WHERE status IN ('preparing','trial','approved','retry') LIMIT 1"
+        ).fetchone(),
+        'Erste Freigabe erfordert einen neuen Papierkorb ohne laufende Übertragung',
+    )
+    _exclusive(db)
+    root = _root()
+    with fs.directory(WRITE, Path()) as fd:
+        with os.scandir(fd) as entries:
+            need(stamp(os.fstat(fd))[:2] == root and next(entries, None) is None,
+                 'Nur einen neuen, leeren Musikeingang vormerken')
+
+
 def _settings(db, s, p):
     cfg = p.get('settings')
     need(
@@ -175,12 +194,16 @@ def _settings(db, s, p):
         and all(lo <= cfg[k] <= hi for k, (lo, hi) in LIMITS.items()),
         'Einstellungen erneut prüfen',
     )
+    deferred = cfg['enabled'] and p.get('wait_for_idle') is True
     if cfg['enabled']:
         need(
             p.get('confirm') == ('ENDGÜLTIG LÖSCHEN' if cfg['auto_purge'] else 'PAPIERKORB'),
             'Eigene Freigabe für diese Aktion erforderlich',
         )
-        _armed(db)
+        if deferred:
+            _new_inbox(db, s)
+        else:
+            _armed(db)
         need(
             not any(r['state'] in BUSY or r['state'] == 'absent' for r in s['rows'].values()),
             'Unterbrochene Verschiebung zuerst prüfen',
@@ -210,7 +233,7 @@ def _settings(db, s, p):
                 )
     else:
         need(not cfg['auto_purge'], 'Automatisches Leeren deaktivieren')
-    s.update(settings=cfg.copy(), revision=secrets.token_hex(16))
+    s.update(wait_for_idle=deferred, settings=cfg.copy(), revision=secrets.token_hex(16))
     _put(db, s)
 
 
@@ -330,7 +353,7 @@ def _facts(db, job):
 def verified(db, job, now):
     """Queue only new receipts. No filesystem, network or audio work in this hook."""
     s = _state(db)
-    if not s['settings']['enabled'] or s['paused'] or job.get('sent_at', 0) < s.get('since', now):
+    if not s['settings']['enabled'] or s.get('wait_for_idle') or s['paused'] or job.get('sent_at', 0) < s.get('since', now):
         return
     if _binding(db) != s.get('binding'):
         s.update(paused=True, reason='Musikprofil geändert. Papierkorb neu bestätigen.')
@@ -708,6 +731,26 @@ def tick(db, api, ctx, now):
         _put(db, s)
         _notify(ctx, 'Musik-Papierkorb pausiert. Profil oder unterbrochene Aktion prüfen.')
         return False
+    if s.get('wait_for_idle'):
+        # The same guard as immediate activation runs before accepting
+        # any evidence, followed by a fresh mount and binding check.
+        if db.db.execute(
+            "SELECT 1 FROM jobs WHERE status IN ('preparing','trial','approved','new','retry') LIMIT 1"
+        ).fetchone():
+            return False
+        try:
+            _armed(db)
+            _exclusive(db)
+            need(not s['rows'] and s['scope'] == str(_scope()) and s['storage'] == _storage(),
+                 'Eingang vor dem ersten Leerlauf geändert')
+        except (OSError, ValueError):
+            s.update(paused=True, reason='Eingang oder Freigabe vor dem ersten Leerlauf prüfen')
+            _put(db, s)
+            _notify(ctx, 'Musik-Papierkorb pausiert. Eingangsprofil erneut prüfen.')
+            return False
+        s.update(wait_for_idle=False, since=now + 1, revision=secrets.token_hex(16))
+        _put(db, s)
+        return True
     todo = [
         r
         for r in s['rows'].values()
@@ -790,6 +833,7 @@ def _summary(db, s, now):
     paused = s['paused'] or bool(busy) or stale
     return {
         'enabled': s['settings']['enabled'],
+        'wait_for_idle': bool(s.get('wait_for_idle')),
         'paused': paused,
         'critical': busy or int(paused),
         'held': sum(
@@ -876,6 +920,7 @@ def _status(db, offset=0):
     return {
         'settings': s['settings'],
         'scope': scope,
+        'can_defer': not s.get('storage') and not s['rows'] and not s['paused'],
         'mounted': ready,
         'revision': _rev(db, s),
         'summary': _summary(db, s, now),

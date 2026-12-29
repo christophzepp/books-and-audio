@@ -75,7 +75,14 @@ window.BArecovery50 = async function(root, call) {
     field('max_files','Dateien pro Durchlauf',1,25);
     field('max_mb','MiB pro Durchlauf',1,4096);
     field('stop_after','Stopp nach so vielen Fehlern in Folge',1,5);
+    let defer;
+    if(data.can_defer){
+      defer=add(add(fields,'label','Neuen leeren Musikeingang erst nach Abarbeitung der Warteschlange freischalten'),'input');
+      defer.type='checkbox';
+      defer.name='wait_for_idle';
+    }
     function toggle() {
+      if(defer) defer.disabled=!inputs.enabled.checked;
       inputs.auto_purge.disabled=!inputs.enabled.checked;
       if(inputs.auto_purge.disabled) inputs.auto_purge.checked=false;
     }
@@ -91,7 +98,9 @@ window.BArecovery50 = async function(root, call) {
       if(word&&!ask(values.auto_purge?
         'Auch bereits fällige Kopien im Papierkorb werden nach erfolgreicher Prüfung unwiderruflich entfernt.':
         'Nur neue und bereits vorgemerkte, bytegleiche Downloadkopien im freigegebenen Unterordner verschieben?',word)) return;
-      run('configure',{settings:values,revision:data.revision,confirm:word});
+      const body={settings:values,revision:data.revision,confirm:word};
+      if(values.enabled&&defer?.checked) body.wait_for_idle=true;
+      run('configure',body);
     };
   }
   const labels={pending:'Vorgemerkt',stored:'Im Papierkorb',held:'Zurückgestellt',moving:'Verschiebung prüfen',
@@ -108,9 +117,10 @@ window.BArecovery50 = async function(root, call) {
   function draw(data) {
     main.replaceChildren();
     const s=data.summary;
-    add(main,'h3',s.paused?'Automatik angehalten':s.enabled?'Automatik aktiv':'Automatik aus');
+    add(main,'h3',s.paused?'Automatik angehalten':s.wait_for_idle?'Freigegeben · wartet auf Leerlauf':s.enabled?'Automatik aktiv':'Automatik aus');
     note(main,[s.pending+' vorgemerkt',s.trashed+' im Papierkorb',s.due+' fällig',s.held+' zurückgestellt',
       s.errors+' Fehler in Folge',data.skipped+' übersprungen'].join(' · '));
+    if(s.wait_for_idle) note(main,'Die Freigabe wird nach der Warteschlange im Medienfenster erneut geprüft. Erst danach zählen neue Übernahmen.');
     if(s.reason) add(main,'p',s.reason,'notice error');
     if(data.next&&s.enabled&&!s.paused) note(main,'Nächste Bearbeitung frühestens am '+date(data.next)+' im Medienfenster.');
     note(main,data.mounted?'Freigegebener Download-Unterordner „'+data.scope+'“':

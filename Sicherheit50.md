@@ -2,6 +2,10 @@
 
 **Musik → Papierkorb und Wiederherstellung** enthält die Freigabe, die einzelnen Dateibelege und die Rücknahmefunktionen. Der Bereich lädt beim Aufklappen. „Handlungsbedarf“ zeigt unterbrochene Aktionen, zurückgestellte Dateien und abgelaufene Fristen an. Die Übersicht verwendet die gespeicherten Zustände und öffnet keine Musikdateien.
 
+## Freigabe während des Nachtlaufs
+
+Falls bereits Importe vorgemerkt sind, kann die erste Freigabe für einen neuen, leeren Musikeingang auf den nächsten Leerlauf im Medienfenster warten. Die GUI zeigt den Wartezustand an. Bis dahin kann die Freigabe wieder ausgeschaltet werden. In dieser Zeit nimmt Books & Audio keine Löschbelege an. Die Automatik prüft bei leerer Warteschlange alle Freigaben und beide Verzeichniskennungen erneut. Nur danach gestartete Übernahmen kommen für den Papierkorb infrage.
+
 ## Vor der Freigabe
 
 Verschieben und endgültiges Löschen sind getrennt und anfangs ausgeschaltet. Der normale Download-Mount bleibt schreibgeschützt. Für den Papierkorb ist ein eigener, exklusiv für abgeschlossene Musikdownloads genutzter NVMe-Unterordner erforderlich. Keine allgemeine Downloadwurzel, Bibliothek, Arbeitskopien, aktiven Torrent-Verzeichnisse oder Ordner anderer Dienste freigeben. Der Container kann über den zusätzlichen Mount technisch in diesem gesamten Unterordner schreiben. Den Ordner auf dem Host entsprechend klein wählen.

@@ -68,6 +68,57 @@ class Base:
 class Watcher(Base, unittest.TestCase):
     fixture = test_music_watch45.Receipt
 
+    def first_idle(self):
+        data = self.call()
+        return self.call('configure', settings=dict(data['settings'], enabled=True, auto_purge=True),
+                         confirm='ENDGÜLTIG LÖSCHEN', revision=data['revision'], wait_for_idle=True)
+
+    def test_deferred_permission_requires_empty_scope_and_real_idle(self):
+        self.api = self.f.api
+        with self.assertRaises(ValueError):
+            self.first_idle()
+        fresh = (self.f.download / 'fresh').resolve()
+        fresh.mkdir()
+        self.add(patch.dict(os.environ, BA_RECOVERY50_SCOPE='fresh'))
+        self.add(patch.object(r, 'WRITE', fresh))
+        j = dict(id='b'*64)
+        with music22.database(self.ctx) as db:
+            db.save(j, 'sending', 'busy')
+        with self.assertRaises(ValueError):
+            self.first_idle()
+        with music22.database(self.ctx) as db:
+            db.save(j, 'new', 'queued')
+        with self.assertRaises(ValueError):
+            self.enable()
+        self.assertTrue(self.first_idle()['summary']['wait_for_idle'])
+        with music22.database(self.ctx) as db, patch.object(r, '_facts', side_effect=AssertionError):
+            r.verified(db, dict(sent_at=int(time.time())+5), int(time.time()))
+        self.assertFalse(self.worker())
+        with music22.database(self.ctx) as db:
+            db.save(j, 'gone', 'completed')
+        with patch.dict(self.ctx, media_allowed=lambda:False):
+            self.assertFalse(self.worker())
+        self.assertTrue(self.call()['summary']['wait_for_idle'])
+        self.assertTrue(self.worker())
+        self.assertFalse(self.call()['summary']['wait_for_idle'])
+        self.assertFalse(self.call()['rows'])
+        self.assertTrue(self.path.is_file())
+
+    def test_cancel_or_changed_mount_prevents_deferred_activation(self):
+        self.api = self.f.api
+        fresh = (self.f.download / 'fresh').resolve()
+        fresh.mkdir()
+        self.add(patch.dict(os.environ, BA_RECOVERY50_SCOPE='fresh'))
+        self.add(patch.object(r, 'WRITE', fresh))
+        self.first_idle()
+        with patch.object(r, '_storage', return_value=[[1, 2], [1, 3]]):
+            self.assertFalse(self.worker())
+        self.assertTrue(self.call()['summary']['paused'])
+        settings = self.enable(enabled=False, auto_purge=False)
+        self.assertFalse(settings['summary']['wait_for_idle'])
+        self.assertFalse(self.worker())
+        self.assertFalse(self.call()['summary']['enabled'])
+
     def test_watcher_resave_needs_confirmation_then_only_return(self):
         self.api = self.f.api
         self.enable(auto_purge=True, retention_days=1)

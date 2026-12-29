@@ -74,3 +74,30 @@ test('Lazy status, isolated permissions, receipt-only restore and separate purge
   await wait();
   assert.deepEqual(requests[3],['recovery50_purge',{id:'b',signature:'receipt',confirm:'ENDGÜLTIG LÖSCHEN'}]);
 });
+
+test('Initial approval can wait for an idle media window',async()=>{
+  const requests=[], dom=new Element('main');
+  const data={settings:{enabled:false,auto_purge:false,interval:900,max_files:2,max_mb:50,retention_days:30,stop_after:2},
+    summary:{enabled:false,paused:false,pending:0,trashed:0,due:0,held:0,errors:0},revision:'a',
+    rows:[],metadata:[],upgrades:[],offset:0,total:0,skipped:0,next:0,mounted:true,scope:'fresh',can_defer:true};
+  await window.BArecovery50(dom,async(action,payload)=>{
+    requests.push([action,payload]);
+    if(action==='recovery50_configure') Object.assign(data.summary,{enabled:true,wait_for_idle:true});
+    return data;
+  });
+  const panel=dom.find('details');
+  panel.open=true;
+  panel.ontoggle();
+  await wait();
+  const inputs=Object.fromEntries(panel.list().filter(x=>x.tag==='input').map(x=>[x.name,x]));
+  assert.equal(inputs.wait_for_idle.disabled,true);
+  inputs.enabled.checked=true;
+  inputs.enabled.onchange();
+  inputs.wait_for_idle.checked=true;
+  window.prompt=()=> 'PAPIERKORB';
+  panel.find('form').onsubmit({preventDefault(){}});
+  await wait();
+  assert.equal(requests[1][1].wait_for_idle,true);
+  assert.equal(requests[1][1].confirm,'PAPIERKORB');
+  assert.ok(panel.list().some(n=>n.textContent.includes('wartet auf Leerlauf')));
+});
