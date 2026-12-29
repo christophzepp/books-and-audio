@@ -45,11 +45,17 @@ start_stack() {
   exit 1
 }
 if [ "${CI:-}" = true ] || command -v node >/dev/null 2>&1; then
-  node --test test_*.cjs
-  node test_livetv26_gui.js
-  if node -e "require.resolve('jsdom')" >/dev/null 2>&1; then
-    node --test services-ui26.cjs dav-ui26.cjs
+  # Install only in the test runner. The application image stays Node-free.
+  if [ "${CI:-}" = true ] || ! node -e "require('jsdom')" >/dev/null 2>&1; then
+    if [ "${BA22_OFFLINE:-0}" = 1 ]; then
+      npm_config_offline=true
+      export npm_config_offline
+    fi
+    npm ci --prefix packaging/ui-tests --ignore-scripts --no-audit --no-fund
+    export NODE_PATH="$PWD/packaging/ui-tests/node_modules${NODE_PATH:+:$NODE_PATH}"
   fi
+  node -e "require('jsdom')"
+  node --test --test-concurrency=3 test_*.cjs test_*.js services-ui26.cjs dav-ui26.cjs
   for file in admin_static/*.js; do node --check "$file"; done
 fi
 start_stack
