@@ -237,7 +237,8 @@ def complete(p, key, model, system, prompt, options, deadline):
         path, body = '/chat/completions', {'model': model, 'messages': turns, 'stream': stream,
                                            'response_format': {'type': 'json_object'}}
         body['max_completion_tokens' if proto == 'openai' else 'max_tokens'] = tokens
-        if not model.lower().startswith(('gpt-5', 'o1', 'o3', 'o4')):
+        # GPT-6 accepts only the provider default, including during JSON probes.
+        if not model.lower().startswith(('gpt-5', 'gpt-6', 'o1', 'o3', 'o4')):
             body['temperature'] = temp
         if stream and proto == 'openai':
             body['stream_options'] = {'include_usage': True}

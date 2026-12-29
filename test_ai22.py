@@ -292,6 +292,25 @@ class MockServer(BaseHTTPRequestHandler):
 
 
 class Providers(unittest.TestCase):
+    def test_openai_temperature_for_probes_and_music_comparisons(self):
+        profile = dict(protocol='openai')
+        example = {'choices':[{'message':{'content':VALID}}]}
+        for model in ('gpt-6.3-astra', 'gpt-6-luna', 'gpt-5.4', 'gpt-4.1'):
+            for temp in (0.1, 1.0):
+                with self.subTest(model=model, temperature=temp), patch.object(
+                    providers, '_request', return_value=example
+                ) as request:
+                    actual = providers.complete(profile, KEY, model, 'system', '{}',
+                                                dict(ai22.DEFAULT,temperature=temp),time.monotonic()+10)
+                    self.assertEqual(actual[0],VALID)
+                    body = request.call_args.args[3]
+                    self.assertEqual(body['model'],model)
+                    self.assertEqual(body['max_completion_tokens'],ai22.DEFAULT['tokens'])
+                    if model == 'gpt-4.1':
+                        self.assertEqual(body['temperature'],temp)
+                    else:
+                        self.assertNotIn('temperature',body)
+
     def test_interactive_case_via_job_queue_and_loopback_ollama(self):
         import runtime22
         from operations22 import Operations

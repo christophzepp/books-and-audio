@@ -32,3 +32,7 @@ Das zusätzliche Archiv `Books-Audio-0.1.0-beta.43-Nachtrag.zip` enthält zwei n
 - `music_advice43.py --all --openai-only` verlangt ein geprüftes, für Metadaten freigegebenes OpenAI-Profil am offiziellen Endpunkt. Bei einem Proxy, zusätzlichen Datenfeldern, einem zweiten Modell oder einer Ausweichroute stoppt der Vergleich vor der Übertragung. Beim Anbieterwechsel eine neue Berichtsdatei verwenden. Das bisherige Protokoll bleibt als Nachweis erhalten.
 
 Für die KI-Prüfung das Modell in der Aufgabe für den Lidarr-Ausgabenvergleich wählen und testen. Den Projektschlüssel nur über die geschützte Verbindungsverwaltung hinterlegen. Die KI erhält eine begrenzte Auswahl an Titelangaben und Laufzeiten. Lokale Dateipfade, Audiodateien und Zugänge bleiben außerhalb der Modellanfrage.
+
+## Zweiter Nachtrag für GPT-6
+
+Das Quellpaket `Books-Audio-0.1.0-beta.43-Nachtrag-2.zip` umfasst beide Nachträge. Für GPT-6 überlässt Books & Audio die Temperatur dem Modell. Das gilt auch beim Verbindungstest. Im ursprünglichen Docker-Image unterstützt der Aufruf der Musikaufgaben GPT-6.3 Astra mit der Temperatur 1. Die separate Testschaltfläche dieses Images verwendet einen anderen Vorgabewert und kann daher HTTP 400 melden.
