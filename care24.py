@@ -178,7 +178,7 @@ def inspect(db, api, rows, state, now):
     counts = Counter(total=len(rows))
     fallback = {}
     if any(not r.get("category") for r in rows):
-        fallback = arr._categories(api.queue, api.base)
+        fallback = arr._categories(api.queue, api.base, read_only=cfg["dry"] is True)
     ids = Counter(str(r.get("downloadId")).casefold() for r in rows)
     paths = Counter(
         str(r.get("outputPath")).rstrip("/").casefold()

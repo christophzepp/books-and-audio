@@ -113,6 +113,41 @@ class Care(unittest.TestCase):
                 second=care.read_profile(self.ctx,'radarr','storage')
             self.assertEqual(second['tracks'][0]['daysLeft'],9)
 
+    def test_jellyfin_care_and_discovery_use_same_personal_authorization(self):
+        import music_discovery
+        expected = 'MediaBrowser Token="test-token"'
+        self.configure('jellyfin')
+        with patch.object(care, 'request', side_effect=[{'Id':'a'*32}, {'Version':'1'}]) as get:
+            result = care.read_profile(self.ctx, 'jellyfin')
+        self.assertNotIn('test-token', str(result))
+        self.assertEqual([call.args[0] for call in get.call_args_list],
+                         ['http://local/Users/'+'a'*32, 'http://local/System/Info/Public'])
+        for call in get.call_args_list:
+            self.assertEqual(call.args[2], {'Authorization':expected})
+            self.assertNotIn('test-token', str(call.args[:2]))
+        cfg = dict(url='http://local', secret=self.ctx['seal']('test-token'), scope='a'*32)
+        with patch.object(music_discovery, 'request', return_value={'Items':[]}) as get:
+            self.assertEqual(list(music_discovery.feed('jellyfin', cfg, self.ctx, 'song', 5)), [])
+        url, params, headers, body = get.call_args.args
+        self.assertEqual(url, 'http://local/Items')
+        self.assertIsNone(body)
+        self.assertEqual(params['userId'], 'a'*32)
+        self.assertNotIn('test-token', str(params))
+        self.assertNotIn('X-Emby-Token', headers)
+        self.assertEqual(headers['Authorization'], expected)
+
+    def test_jellyfin_rejects_malformed_authorization_before_http(self):
+        import music_discovery
+        with patch.object(care,'request') as remote, patch.object(music_discovery,'request') as search:
+            for key in ('', 'token"', 'token\\', 'token,Token=x', 'token\nHeader:x'):
+                with self.assertRaises(ValueError):
+                    care.api(dict(key=key,url='http://local'),'jellyfin','/Users/Me')
+                with self.assertRaises(ValueError):
+                    cfg=dict(url='http://local',scope='a'*32,secret=self.ctx['seal'](key))
+                    list(music_discovery.feed('jellyfin',cfg,self.ctx,'song',1))
+            remote.assert_not_called()
+            search.assert_not_called()
+
     def test_jellyfin_filters_unplayed_history_and_plex_scope(self):
         self.configure('jellyfin')
         rows={'Items':[dict(Type='Audio',Name='Played',UserData={'Played':True}),

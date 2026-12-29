@@ -109,6 +109,44 @@ class Arr(unittest.TestCase):
             self.assertNotIn(secret.encode(), (self.root/'music.sqlite').read_bytes())
         self.ctx['notify'].assert_not_called()
 
+    def test_book_forks_read_only_categories_per_enabled_download_client(self):
+        def client(name, **fields):
+            return dict(name=name, enable=True, fields=[dict(name=k, value=v) for k,v in fields.items()])
+        profiles = [
+            client('Readarr', musicCategory='redarr'),
+            client('Bookshelf', musicCategory='bookshelf'),
+            client('Chaptarr', audiobookCategory='chaptarr', ebookCategory='chaptarr', musicCategory='chaptarr'),
+            client('Tidarr', audiobookCategory='chaptarr-tidarr', ebookCategory='', musicCategory=''),
+            client('Mixed', audiobookCategory='a', ebookCategory='b'),
+            client('Invalid', bookCategory='a', musicCategory='a '),
+            client('Duplicate', musicCategory='bookshelf'),
+            client('Duplicate', musicCategory='bookshelf-tidarr'),
+            dict(client('Disabled', musicCategory='unused'), enable=False),
+        ]
+        get = Mock(return_value=profiles)
+        result = care23_arr._categories(get, 'readarr', read_only=True)
+        self.assertEqual(result, {'Readarr':'redarr', 'Bookshelf':'bookshelf', 'Chaptarr':'chaptarr',
+                                  'Tidarr':'chaptarr-tidarr', 'Mixed':None, 'Invalid':None, 'Duplicate':None})
+        get.assert_called_once_with('downloadclient')
+        self.assertIsNone(care23_arr._categories(get, 'readarr')['Chaptarr'])
+        self.assertIsNone(care23_arr._categories(get, 'sonarr', read_only=True)['Bookshelf'])
+
+    def test_readarr_scan_keeps_explicit_tidarr_category_separate(self):
+        self.setup_profile('readarr')
+        self.entries['readarr'] = [
+            row('a', category=None),
+            row('b', category='redarr-tidarr', id=2),
+        ]
+        def read(url, params, headers):
+            if url.endswith('/downloadclient'):
+                return [dict(name='Downloader',enable=True,fields=[dict(name='musicCategory',value='redarr')])]
+            return self.api(url, params, headers)
+        self.get.side_effect = read
+        result = self.finish([dict(id='care/readarr',category='redarr')])['results'][0]
+        self.assertEqual(result['inspected'], 1)
+        self.assertEqual(result['counts'].get('other'), 1)
+        self.ctx['notify'].assert_not_called()
+
     def test_collisions_even_in_other_categories_and_hidden_rows(self):
         self.setup_profile('sonarr')
         self.setup_profile('radarr')

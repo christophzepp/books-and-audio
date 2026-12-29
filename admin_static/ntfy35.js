@@ -311,7 +311,7 @@ window.BAntfy35=async function(root,call){
     function removeButton(bar,item,type){
       const category=type==='Kategorie';
       button(bar,type+' entfernen',async()=>{
-        if(category&&draft.watches.some(w=>w.category===item.id)){
+        if(category&&draft.watches.some(w=>w.category===item.id||w.health_category===item.id)){
           message('Diese Kategorie ist noch zugeordnet. Weise den zugehörigen Prüfungen zuerst eine andere Kategorie zu.',true);
           return;
         }
@@ -469,6 +469,8 @@ window.BAntfy35=async function(root,call){
       field(fields,'Quelle',item,'kind','select',kinds,kind=>{
         resetPermission();
         delete item.hibiscus_reference;
+        delete item.health_category;
+        delete item.local_sab;
         Object.assign(item,defaults(kind));
         item.minutes=kind==='inventory'?360:Math.max(floor(kind),item.minutes||1);
         minutes.value=item.minutes;
@@ -543,6 +545,21 @@ window.BAntfy35=async function(root,call){
           help(extra,'Der Server prüft die verbleibende Gültigkeit des TLS-Zertifikats. Den Zielhost zuerst über BA35_HTTPS_HOSTS freigeben.');
           if(Array.isArray(next.https_hosts))help(extra,next.https_hosts.length?'Freigegebene Prüfziele · '+next.https_hosts.join(', '):'Derzeit sind keine Prüfziele freigegeben.');
         }else{
+          if(k==='kopia'||k==='sabnzbd'){
+            field(spec,'Ersten Abruffehler und Entwarnung melden an',item,'health_category','select',
+              [['','Standard · nach zwei Fehlern in der Hauptkategorie'],...draft.categories.map(c=>[c.id,c.name||c.id])],v=>{
+                if(!v)delete item.health_category;
+                resetPermission();
+              });
+            help(extra,'Die gewählte Kategorie erhält den ersten fehlgeschlagenen Abruf und eine einmalige Entwarnung. Einzelne Aufträge und Sicherungen bleiben in der Hauptkategorie.');
+            if(k==='sabnzbd'){
+              field(spec,'Verlauf aussetzen, wenn Docker den lokalen Container sabnzbd als gestoppt bestätigt',item,'local_sab','checkbox',[],v=>{
+                if(!v)delete item.local_sab;
+                resetPermission();
+              });
+              help(extra,'Nur für den lokalen Container mit diesem Namen aktivieren. Docker überwacht seinen Zustand weiterhin.');
+            }
+          }
           if(k==='kopia'){
             const maxAge=field(spec,'Maximales Sicherungsalter in Stunden',item,'minimum','number');
             maxAge.min=1;maxAge.max=720;

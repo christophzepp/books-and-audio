@@ -404,9 +404,11 @@ window.BAmaintenance22=async function(root,call){
     const box=card(root,'Geschützte Servereinstellungen');
     const source=info.source==='collector'?'Lokaler Prüfbericht':info.source==='direct'?'Direkt vom Server':'Messwerte fehlen';
     help(box,source+(Number.isFinite(info.timestamp)?' · '+date(info.timestamp)+' · '+data.config.zone:''));
-    help(box,'Die Freigaben unter „Zeiten & Vorschau“ beschreiben den erwarteten Zustand. Die Übernahme ändert weder Serverrechte noch die Einplanung von „tdarr_video“. Die Tdarr-Grenzen bearbeitest du unter „Aufgaben“.');
+    if(data.managed40)help(box,'Die geschützten Grenzwerte werden direkt vom Server gemeldet.');
+    else help(box,'Die Freigaben unter „Zeiten & Vorschau“ beschreiben den erwarteten Zustand. Die Übernahme ändert weder Serverrechte noch die Einplanung von „tdarr_video“. Die Tdarr-Grenzen bearbeitest du unter „Aufgaben“.');
     const rows=info.rows||[],different=rows.filter(r=>r.state==='different');
     comparison(box,rows,['Einstellung','Sollwert','Serverwert','Vergleich']);
+    if(data.managed40)return;
     if(info.reason)create(box,'p',info.reason,'notice');
     const complete=rows.length===10&&new Set(rows.map(r=>r.id)).size===10&&rows.every(r=>['match','different'].includes(r.state));
     if(data.config.mode!=='compare'||!complete||!different.length||different.length!==info.changes||
@@ -454,9 +456,28 @@ window.BAmaintenance22=async function(root,call){
       await render();
     });
   }
+  function managed(top){
+    const status=data.managed40;
+    const label={'media-nightly':'NeutArr und Mediennacht','stacks-backup':'Kopia-Sicherung','snapraid-guard':'SnapRAID und Speicherwartung','storage-maintenance-retry':'Nachholprüfung'};
+    const states={idle:'Eingeplant',pending:'Start vorgemerkt',started:'Übergeben',failed:'Fehlgeschlagen',skipped:'Übersprungen',running:'Läuft',done:'Abgeschlossen'};
+    create(top,'p',status.ready?(data.config.paused?'Medien pausiert · Sicherungen und Speicherwartung aktiv':'Zeitplan aktiv'):(status.connected?'Planänderung oder Sperre prüfen':'Kein aktueller Zeitplanbeleg vom Server'),status.ready?'badge good':'notice error');
+    if(status.connected){
+      help(top,'Rückmeldung vom '+date(status.updated)+' · Europe/Berlin');
+      table(top,['Auftrag','Nächster Start','Letzter Termin','Status'],Object.entries(label).map(([k,name])=>{
+        const row=status.jobs[k];
+        return [name,row.next?date(row.next):'–',row.last_slot?.replace('T',' ')||'–',row.enabled?states[row.status]:'Pausiert oder gesperrt'];
+      }));
+    }
+    help(top,'Die Serverkomponente von Books & Audio übernimmt die Zeitsteuerung. Ein laufender Auftrag wird durch Pausieren nicht abgebrochen. Sicherung, Speicherprüfung und Nachholversuche bleiben geschützt.');
+    const bar=actions(top);
+    button(bar,data.config.paused?'Medienlauf fortsetzen':'Medienlauf pausieren',async()=>{
+      await changes(data.config.paused?'resume':'pause');
+    });
+    button(bar,'Aktualisieren',render);
+  }
   function night(){
     const n=data.night36,c=data.config;
-    const overview=card(root,'Nachtlauf im Vergleich');
+    const overview=card(root,data.managed40?'Nachtlauf und letzte Ergebnisse':'Nachtlauf im Vergleich');
     help(overview,'Medienplan in '+c.zone+' · Geschützte Termine in Berliner Ortszeit. Sicherung, SnapRAID und Speicherwartung bleiben auf dem Host gesteuert.');
     const states={match:'Stimmt überein',different:'Abweichung',unavailable:'Nicht prüfbar',missing:'Fehlt',extra:'Zusätzlich',disabled:'Pausiert'};
     function display(value,id){
@@ -472,7 +493,7 @@ window.BAmaintenance22=async function(root,call){
         create(status,'span',states[entry.state]||entry.state,entry.state==='match'?'badge good':'badge warning');
       });
     }
-    execution(overview);
+    if(!data.managed40)execution(overview);
     lastNight(overview,n.protected37?.last);
     tdarrExchange(overview,n.tdarr39);
     for(const gap of n.gaps||[])create(overview,'p',gap,'notice');
@@ -500,6 +521,7 @@ window.BAmaintenance22=async function(root,call){
       }
     }
     if(n.protected37)protectedValues(n.protected37,comparison,display);
+    if(data.managed40)return;
     const preset=n.preset;
     if(!preset)return;
     const box=card(root,'Vorlage für den Nachtlauf');
@@ -838,6 +860,16 @@ window.BAmaintenance22=async function(root,call){
   async function render(){
     data=await call('status');
     root.replaceChildren();
+    if(data.managed40){
+      if(!['night','reports','activity'].includes(tab))tab='night';
+      const box=card(root,'Wartung mit Books & Audio');
+      managed(box);
+      const nav=actions(box);
+      for(const [id,title] of [['night','Nachtlauf'],['activity','Betrieb & Importe'],['reports','Meldungen']])
+        button(nav,title,()=>{tab=id;return render();},id===tab).setAttribute('aria-pressed',String(tab===id));
+      ({night,activity,reports})[tab]();
+      return;
+    }
     const top=card(root,data.config.mode==='compare'?'Parallelvergleich':'Eigene Planung');
     help(top,data.host.timestamp?'Hostbericht vom '+date(data.host.timestamp)+' · '+data.host.free_gib+' GiB frei':'Hostbericht fehlt. Plattenarbeit und Serverbefehle bleiben gesperrt.');
     const a=actions(top);

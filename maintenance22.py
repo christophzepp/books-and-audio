@@ -1,6 +1,7 @@
 """Local time schedules, host-approved templates and side-effect-free comparison."""
 import datetime as dt
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+import fcntl
 import json
 import math
 import os
@@ -9,6 +10,7 @@ import socket
 from zoneinfo import ZoneInfo
 from operations22 import dump, digest
 import host38
+import managed40
 
 DEFAULTS = dict(zone="Europe/Berlin", start="22:00", media_end="00:00", heavy_end="02:30",
                 latest="03:15", end="03:30", tdarr_queue="23:15", tdarr_encode="23:50",
@@ -147,7 +149,19 @@ def _socket_request(path,req):
 def host(req):
     observer=os.getenv("BA22_HOST_SOCKET","/host-bridge/agent.sock")
     execution=os.getenv("BA38_EXEC_SOCKET","")
-    if not execution or req["op"] in ("night36","ntfy35"):
+    if req["op"] in ("night36","ntfy35"):
+        return _socket_request(observer,req)
+    if managed40.selected():
+        if req!={"op":"status"}:
+            return {}
+        info=_socket_request(observer,req).get("night36") is True
+        if not execution:
+            return {"night36":info}
+        live=_socket_request(execution,req)
+        if live.get("resources40") is not True:
+            return {"night36":info}
+        return dict(live,night36=info)
+    if not execution:
         return _socket_request(observer,req)
     if req["op"]=="status":
         # A legacy observer may establish inventory only. Never merge its safety,
@@ -503,8 +517,34 @@ def _transition40(task,prior,plan,day,snap,observed):
     return prediction[3]
 
 
+@contextmanager
+def _plan40_lock(*, skip_busy=False):
+    # Lock the stable directory, not the atomically replaced request file.
+    # Overlapping containers must not publish a pre-pause snapshot. Keep the
+    # worker's own notification transactions independent of the GUI transaction.
+    fd=os.open(managed40.REQUEST.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            if skip_busy:
+                yield False
+                return
+            raise ValueError("Zeitplan wird gerade aktualisiert. Bitte erneut versuchen.") from exc
+        yield True
+    finally:
+        os.close(fd)
+
+
 def tick(ctx):
     ops=ctx["ops"]
+    if managed40.selected():
+        with _plan40_lock(skip_busy=True) as acquired:
+            if not acquired:
+                return
+            cfg=ops.get("schedule",DEFAULTS)
+            now=dt.datetime.fromtimestamp(ops.clock(),ZoneInfo(cfg["zone"]))
+            return managed40.tick(ctx,cfg,now)
     cfg,now,snap,runs,checks,decisions=inspect(ctx)
     day=str(night(now))
     prior=ops.get("timeline",{})
@@ -624,12 +664,15 @@ def handle(action,payload,ctx):
             observed=ctx.get("host",host)({"op":"night36"}) if snap.get("night36") is True else {}
         except (OSError,ValueError,KeyError):
             observed={}
+        status40=managed40.read(ops.clock(),cfg) if managed40.selected() else None
+        if status40:
+            observed=managed40.inventory(observed,status40)
         data=night36.report(cfg,now,observed)
         native=set(snap.get("media36_tasks",[]))
         if native and not all(snap.get("approved_tasks",{}).get(t["id"])==digest(template(t))
                               for t in cfg["tasks"] if t["id"] in native and t["enabled"]):
             data["gaps"].append("Geänderte Medienvorlagen brauchen eine passende neue Hostfreigabe.")
-        if any(t["id"]=="neutarr_handoff" and t["enabled"] for t in cfg["tasks"]):
+        if not status40 and any(t["id"]=="neutarr_handoff" and t["enabled"] for t in cfg["tasks"]):
             if not any(r["task"]=="neutarr_handoff" and r["observed"]=="start" for r in checks):
                 data["gaps"].append("Ein Startbeleg für die NeutArr-Übergabe fehlt. Eine automatische Übernahme bleibt gesperrt.")
         protected=data["protection"]
@@ -642,7 +685,8 @@ def handle(action,payload,ctx):
                 "host":{k:snap.get(k) for k in ("timestamp","approved","approved_tasks","containers","owner","timer_active","last_ok",
                          "free_gib","backup","snapraid","storage","busy","heavy_busy","all_drives_running",
                          "downloads40","compare_only40")},
-                "night36":data,"execution38":execution_status(cfg,snap,runs,checks,ops),
+                "night36":data,"managed40":status40,
+                "execution38":None if status40 else execution_status(cfg,snap,runs,checks,ops),
                 "protected":{"backup":protected["backup_time"],"snapraid":protected["snapraid_time"],
                              "storage":protected["retry_start"]},"today":str(night(now)),"decisions":decisions,"runs":runs,
                 "comparison":checks,"preview":preview(cfg,now),"previous":bool(ops.get("previous"))}
@@ -650,6 +694,8 @@ def handle(action,payload,ctx):
         return ctx["ai"]("maintenance.schedule",{"title":"Nachtlauf","context":str(decisions)[:1500]})
     if payload.get("revision")!=digest(cfg):
         raise ValueError("Zeitplan hat sich geändert. Bitte neu laden.")
+    if managed40.selected() and action not in ("reports","reports.test","pause","resume"):
+        raise ValueError("Für dieses Hostprofil ist nur die Steuerung des gemeinsamen Zeitplans freigegeben.")
     if action=="probe38":
         if set(payload)!={"revision","confirm"} or payload["confirm"] is not True:
             raise ValueError("Ausführungsprüfung ausdrücklich bestätigen.")
@@ -752,7 +798,8 @@ def handle(action,payload,ctx):
     new=validate(new)
     if cfg["mode"]=="active" and signature(new)!=signature(cfg):
         raise ValueError("Vor einer Planänderung zuerst pausieren und in den Vergleichsmodus wechseln")
-    with ops.transaction() as con:
+    managed=managed40.selected()
+    with (_plan40_lock() if managed else nullcontext()), ops.transaction() as con:
         if digest(ops.get("schedule",DEFAULTS,con))!=payload["revision"]:
             raise ValueError("Stand veraltet")
         if action in ("compare","activate","preset36","protected37") and con.execute(
@@ -766,4 +813,7 @@ def handle(action,payload,ctx):
             import direct25
             ops.put(direct25.STORE,{},con)
         ops.put("schedule",new,con)
+        if managed:
+            # A failed publication must roll back the GUI change as well.
+            managed40.write(new)
     return {"ok":True}

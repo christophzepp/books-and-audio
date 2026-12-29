@@ -144,11 +144,19 @@ def title(row):
                 or (row.get('book') or {}).get('title') or 'Ohne Titel')
 
 
+def jellyfin_headers(token):
+    """Same MediaBrowser authorization as the bundled Jellyfin adapter."""
+    if (not isinstance(token, str) or not re.fullmatch(r'[!-~]{1,4096}', token)
+            or any(c in token for c in ('"', '\\', ','))):
+        raise Review('Ungültiger Jellyfin-Zugang')
+    return {'Authorization': 'MediaBrowser Token="' + token + '"'}
+
+
 def api(cfg,service,path,params=None):
     if service=='plex':
         headers={'Accept':'application/json','X-Plex-Token':cfg['key']}
     elif service=='jellyfin':
-        headers={'X-Emby-Token':cfg['key']}
+        headers=jellyfin_headers(cfg['key'])
     else:
         headers={'X-Api-Key':cfg['key']}
     return request(origin(cfg['url'])+path,params or {},headers)

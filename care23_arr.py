@@ -156,7 +156,7 @@ def _progress(plan, sources):
     return dict(done=False, token=plan['token'], index=done, total=len(names), current=_label(sources[names[done]]))
 
 
-def _categories(fetch, service):
+def _categories(fetch, service, *, read_only=False):
     """Fallback for Arr versions omitting category in QueueResource."""
     result = {}
     profiles = fetch('downloadclient')
@@ -167,8 +167,16 @@ def _categories(fetch, service):
         name = profile.get('name')
         if not _valid(name) or profile.get('enable') is False:
             continue
+        fields = wanted
+        # Bookshelf, Readarr and Chaptarr may expose SAB categories under
+        # different media labels. Never expand a live action's scope this way.
+        if read_only and service == 'readarr' and profile.get('enable') is True:
+            fields += ('musiccategory', 'audiobookcategory', 'ebookcategory')
         choices = [f.get('value') for f in profile.get('fields', [])
-                   if str(f.get('name', '')).casefold() in wanted and _valid(f.get('value'))]
+                   if str(f.get('name', '')).casefold() in fields and f.get('value') not in ('', None)]
+        if not all(_valid(value) for value in choices):
+            result[name] = None
+            continue
         result[name] = choices[0] if name not in result and len(set(choices)) == 1 else None
     return result
 
@@ -273,7 +281,7 @@ def _scan(ctx, selected, category, options, rules, budget):
         if len(rows) >= budget:
             raise Review('Gemeinsames Prüflimit erreicht')
         if not row.get('category') and fallback is None:
-            fallback = _categories(fetch, service)
+            fallback = _categories(fetch, service, read_only=True)
         rows.append(_sample(row, cfg, category, fallback or {}, rules, options))
     return dict(endpoint=endpoint, rows=rows)
 

@@ -207,6 +207,11 @@ def watch(row, topics):
     check(isinstance(row, dict))
     key = string(row.get("kind"))
     check(key in KINDS and row.get("category") in topics, "Prüfung einer vorhandenen Kategorie zuordnen.")
+    health = string(row.get("health_category", ""))
+    check(not health or (key in ("kopia", "sabnzbd") and health in topics),
+          "Für den ersten Abruffehler eine vorhandene Kategorie wählen.")
+    local_sab = boolean(row.get("local_sab", False))
+    check(not local_sab or key == "sabnzbd", "Containerpause ist nur für SABnzbd verfügbar.")
     target = string(row.get("target", ""), 512)
     tag = string(row.get("tag", ""))
     if key in RELEASE:
@@ -245,6 +250,8 @@ def watch(row, topics):
         id=identifier(row.get("id")),
         kind=key,
         category=row["category"],
+        **({"health_category": health} if health else {}),
+        **({"local_sab": True} if local_sab else {}),
         **({"hibiscus_reference": reference} if reference else {}),
         enabled=boolean(row.get("enabled")),
         **({"send": True} if boolean(row.get("send", False)) else {}),
@@ -481,6 +488,24 @@ def _image(ops, cfg, w, old, now):
     )
 
 
+def _sab_container_stopped(ops, cfg, now):
+    """Keep the Docker outage alarm separate from the history API alert."""
+    monitors = [d for d in cfg["watches"] if d["kind"] == "docker" and active(cfg, d)]
+    if len(monitors) != 1:
+        return False
+    with ops.transaction(False) as con:
+        wid = monitors[0]["id"]
+        state = ops.get("ntfy35.source." + wid, {}, con)
+        images = ops.get("ntfy35.images." + wid, {}, con)
+        at = images.get("at", 0)
+        stamp = state.get("verified_at", 0)
+        return bool(stamp and stamp == state.get("since") and 0 <= now - stamp <= 90
+                    and stamp <= at <= now and not state.get("issues")
+                    and not runtime(ops, con)["status"].get(wid, {}).get("error")
+                    and images.get("containers", {}).get("sabnzbd") in
+                    ("created", "paused", "exited", "restarting", "dead", "removing"))
+
+
 def probe(ops, cfg, w, old, now, *, preview=False):
     key = w["kind"]
     if key == "inventory":
@@ -492,6 +517,9 @@ def probe(ops, cfg, w, old, now, *, preview=False):
                              hibiscus_reference=w.get("hibiscus_reference", ""))
     if key == "books":
         return _books(ops, cfg, w, old)
+    if key == "sabnzbd" and w.get("local_sab") and _sab_container_stopped(ops, cfg, now):
+        return old, [], dict(pending=True, deferred=True, retry_after=60,
+                             summary="SABnzbd ist gestoppt. Verlauf beim nächsten Abruf prüfen.")
     if key == "https":
         return _https(w, old, now)
     if key == "image":
@@ -670,8 +698,11 @@ def sends(cfg, w):
 
 
 def _permitted(cfg, item):
-    return any(w["id"] == item.get("watch") and w["category"] == item.get("category") and sends(cfg, w)
-               for w in cfg["watches"])
+    w = next((w for w in cfg["watches"] if w["id"] == item.get("watch")), None)
+    if not sends(cfg, w):
+        return False
+    target = w.get("health_category") if item.get("probe_alert") else w["category"]
+    return bool(target and item.get("category") == target and categories(cfg).get(target, {}).get("enabled"))
 
 
 def route(cfg, w):
@@ -795,13 +826,13 @@ def _image_deadline(cfg, now):
     return int(due.timestamp())
 
 
-def _record(rt, cfg, w, events, now, baseline):
+def _record(rt, cfg, w, events, now, baseline, *, probe_alert=False):
     # State and pending notifications commit together. Multiple overlapping filters
     # for the same topic do not deliver the same event twice.
-    cat = categories(cfg)[w["category"]]
+    cat = categories(cfg)[w["health_category"] if probe_alert else w["category"]]
     items = []
     seen = rt["seen"]
-    deliver = sends(cfg, w)
+    deliver = sends(cfg, w) and cat["enabled"]
     for event in events:
         key = digest([cat["topic"], event["id"]])
         # A shadow check must not consume the live check's deduplication key.
@@ -812,8 +843,9 @@ def _record(rt, cfg, w, events, now, baseline):
         seen[key] = now
         item = dict(
             id=uuid.uuid4().hex,
-            category=w["category"],
+            category=cat["id"],
             watch=w["id"],
+            **({"probe_alert": True} if probe_alert else {}),
             title=_clean(event["title"], cfg, 180),
             body=_clean(event["message"], cfg, 3400),
             attempts=0,
@@ -863,7 +895,8 @@ def _record(rt, cfg, w, events, now, baseline):
 
 
 def _source(w):
-    return {k: v for k, v in w.items() if k not in ("enabled", "category", "minutes", "start", "send", "hibiscus_reference")}
+    return {k: v for k, v in w.items() if k not in
+            ("enabled", "category", "minutes", "start", "send", "hibiscus_reference", "health_category", "local_sab")}
 
 
 def _due_after(cfg, w, now):
@@ -928,7 +961,10 @@ def _save(ops, con, cfg, new, rt, now):
         check(
             item["state"] != "sending", "Eine Nachricht wird gerade gesendet. Bitte gleich erneut speichern."
         )
-        if item["watch"] in invalid or not _permitted(new, item):
+        changed_alert_route = item.get("probe_alert") and (
+            item["category"] not in categories(cfg) or item["category"] not in categories(new)
+            or route(cfg, item) != route(new, item))
+        if changed_alert_route or item["watch"] in invalid or not _permitted(new, item):
             history(rt, now, item, "dismissed")
         else:
             pending.append(item)
@@ -1051,17 +1087,24 @@ def _observe(ops, cfg, revision, w, now, manual=False):
                                                          local_ids=details.get("local_ids", {}),
                                                          disabled=details.get("images_disabled", False)), con)
             # Distinguish provider failure from an individual service incident.
-            if (row["failures"] == 2 and failure) or (failures >= 2 and not pending and not interim and not failure):
+            # The optional app-event route mirrors the host watcher's first
+            # retrieval error and its one recovery. Never move a job name,
+            # backup or failure reason into the infrastructure health topic.
+            health = w.get("health_category")
+            limit = 1 if health else 2
+            if (row["failures"] == limit and failure) or (failures >= limit and not pending and not interim and not failure):
                 label = KINDS[key] + " · " + (w["target"] or wid)
-                events.append(
-                    dict(
-                        id=digest([wid, now, failure]),
-                        kind="problem" if failure else "recovery",
-                        priority=4 if failure else 3,
-                        title=("Prüfung gestört · " if failure else "Prüfung wieder verfügbar · ") + label,
-                        message=failure or "Die Quelle konnte wieder abgefragt werden.",
-                    )
+                alert = dict(
+                    id=digest([wid, now, failure]),
+                    kind="problem" if failure else "recovery",
+                    priority=4 if failure else 3,
+                    title=("Prüfung gestört · " if failure else "Prüfung wieder verfügbar · ") + label,
+                    message=failure or "Die Quelle konnte wieder abgefragt werden.",
                 )
+                if health:
+                    _record(rt, cfg, w, [alert], now, not old, probe_alert=True)
+                else:
+                    events.append(alert)
             rt["status"][wid] = row
             _record(rt, cfg, w, events, now, not old)
         ops.put(RUNTIME, rt, con)

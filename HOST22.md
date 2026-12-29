@@ -4,6 +4,10 @@ Die Hostbrücke ist optional. Sie liefert Books & Audio aktuelle Messwerte und f
 
 **Ab Beta 36** sind [Medienvorlagen und Zeitvergleich](BETA36.md) optional verfügbar. Die Vorlage prüft die tatsächliche Aufgabenkennung, die freigegebene Aktion und das Zeitbudget. Der reine Beobachter hat keine Ausführungsrechte. Den Dienst in einem bestehenden Stack zuerst im Vergleichsmodus belassen.
 
+## Zeitsteuerung ab Beta 41
+
+Für einen Host mit vier statischen Wartungsdiensten steht ein separates [Hostprofil zur aktiven Zeitsteuerung](host_plan40/README.md) bereit. In diesem Profil löst ausschließlich der Zeitgeber von Books & Audio die vier Dienste aus. Die folgenden Hinweise zum Parallelvergleich gelten für den Betrieb vor einer Übergabe.
+
 ## Native Medienplanung ab Beta 40
 
 Die Weboberfläche zeigt unter **Wartung → Ausführung auf dem Server** den Vergleichsmodus, die bestätigten Vorlagen, die Übergabeschnittstelle sowie die beiden Downloadquellen. Ein bestätigter Timerabruf bescheinigt die Verbindung. Erst ein vollständig geprüfter Plan erlaubt die Übernahme.

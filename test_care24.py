@@ -89,6 +89,26 @@ class Care24(unittest.TestCase):
         self.assertNotIn("SENSITIVE", str(p))
         return {k: p[k] for k in ("id", "revision")}
 
+    def test_chaptarr_missing_category_uses_aliases_only_in_dry_mode(self):
+        self.queue[0].update(category=None, bookId=23)
+        def read(url, params, headers, data, method):
+            self.assertIsNone(data)
+            self.assertIsNone(method)
+            if url.endswith("/system/status"):
+                return dict(version="1.0", appName="Chaptarr")
+            if url.endswith("/downloadclient"):
+                return [dict(name="SAB", enable=True, fields=[
+                    dict(name="audiobookCategory", value="books"),
+                    dict(name="ebookCategory", value="books")])]
+            return self.http(url, params, headers, data, method)
+        self.http_calls.side_effect = read
+        cfg = dict(service="chaptarr", category="books", name="Books", url="http://chaptarr")
+        dry = self.profile(**cfg)
+        self.assertTrue(self.request("preview", **dry)["ticket"])
+        live = self.profile(**cfg, **dry, dry=False, confirm=True)
+        self.assertIsNone(self.request("preview", **live)["ticket"])
+        self.assertFalse(self.writes)
+
     def test_explicit_profiles_and_secret_binding(self):
         one = self.profile()
         self.profile(name="Shows", url="http://shows")

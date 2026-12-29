@@ -754,3 +754,22 @@ browser('Testnachweis unterscheidet Server, Speicher und manuelle Empfangsbestä
   assert.match(root.textContent,/Empfang per Prüfcode bestätigt/);
   assert.doesNotMatch(root.textContent,/abcdef123456/);
 });
+browser('Kopia und SABnzbd trennen Abruffehler von Auftragsdaten und prüfen die Versandfreigabe neu',async t=>{
+  for (const kind of ['kopia','sabnzbd']){
+    const s=state('selective');
+    s.config.categories.push({...s.config.categories[0],id:'main',topic:'media',name:'Medien'});
+    s.config.watches[0]={...s.config.watches[0],kind,send:true,category:'main'};
+    const {change,press,input,row,calls}=await mount(t,s);
+    await press('Prüfungen');
+    assert.equal(input('health_category',row('docker')).value,'');
+    change('health_category','infra',row('docker'));
+    assert.equal(input('send',row('docker')).checked,false);
+    await press('Änderungen speichern');
+    assert.equal(calls[1].p.config.watches[0].health_category,'infra');
+    assert.equal(calls[1].p.config.watches[0].category,'main');
+    change('kind','docker',row('docker'));
+    assert.equal(input('health_category',row('docker')),null);
+    await press('Änderungen speichern');
+    assert.equal(calls[2].p.config.watches[0].health_category,undefined);
+  }
+});

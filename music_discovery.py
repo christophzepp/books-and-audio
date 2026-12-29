@@ -317,7 +317,8 @@ def feed(key, cfg, ctx, query, limit, mode='default', period='overall'):
             if str(row.get('user_id')) == scope and row.get('media_type')=='track':
                 yield item(row['title'],row.get('grandparent_title'),row.get('parent_title'),row.get('rating_key'))
     elif key == 'jellyfin':
-        headers['X-Emby-Token'] = token
+        from music_care import jellyfin_headers
+        headers.update(jellyfin_headers(token))
         params = dict(userId=scope,recursive='true',includeItemTypes='Audio',filters='IsPlayed',limit=limit,
                       sortBy='DatePlayed',sortOrder='Descending',searchTerm=query)
         for row in read('/Items',params)['Items']:
