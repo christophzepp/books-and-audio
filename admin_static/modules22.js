@@ -1,7 +1,7 @@
 /* Session-bound durable commands. Never retry a write with a different id on network loss. */
 (() => {
   'use strict';
-  const names={series22:'Hörspiele',music22:'Musik',maintenance22:'Wartung',ai22:'KI'};
+  const names={attention49:'Handlungsbedarf',series22:'Hörspiele',music22:'Musik',maintenance22:'Wartung',ai22:'KI'};
   const extra=['books','audiobooks','podcasts','deliveries','events','reviews','activity','overview'];
   let generation=0;
   const make=(p,t,txt='',cls='')=>{const el=document.createElement(t);el.className=cls;el.textContent=txt;p.append(el);return el;};
@@ -131,13 +131,14 @@
       if(!list.length)make(box,'p','Noch keine aktiven Aufgaben. Vorhandene Serverzeitpläne laufen unabhängig weiter.','muted');
       for(const [name,why] of list.slice(0,4))make(box,'p',name+' · '+why);
       go(box,'maintenance22');
+      const attention=make(root,'div','','panel');go(attention,'attention49');
       return;
     }
     const box=make(root,'details','','panel');
     make(box,'summary',page==='events'?'Modulprotokoll und Benachrichtigungen':page==='reviews'?'Freigaben der neuen Bereiche':'Zugriffe und Aufträge nach Bereich');
     const filter=make(box,'select');
     filter.setAttribute('aria-label','Bereich filtern');
-    for(const [key,name] of Object.entries(names))make(filter,'option',name).value=key;
+    for(const [key,name] of Object.entries(names))if(key!=='attention49')make(filter,'option',name).value=key;
     const target=make(box,'div');
     filter.onchange=async()=>{
       const peer=filter.value;
@@ -190,7 +191,7 @@
       if(mod){
         const wait=make(host,'p','Lade '+(page==='ntfy35'?'ntfy':names[page])+' …','help');
         const mount=make(host,'div');
-        await window['BA'+page](mount,callFor(page==='ntfy35'?'maintenance22':page),focusTask);
+        await window['BA'+page](mount,callFor(page==='attention49'?'music22':page==='ntfy35'?'maintenance22':page),focusTask);
         wait.remove();
       }else{
         if(page==='books'||page==='audiobooks')window.BAbookgui30?.(host,()=>generation===id&&state.authenticated);

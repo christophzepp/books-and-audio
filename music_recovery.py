@@ -156,6 +156,8 @@ def rollback(db, api, ctx, job, p):
         api.check_idle()
         if not api.verify(job):
             raise Review('Ziel vor Übergabe geändert')
+        import safety50
+        safety50.library(db, ctx)
         require_window(ctx)
     except Exception:
         cleanup_failed(draft)

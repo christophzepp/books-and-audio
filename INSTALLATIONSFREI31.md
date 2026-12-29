@@ -1,5 +1,7 @@
 # Books & Audio aus dem Quell-ZIP starten
 
+**[v0.1.0-beta.50](BETA50.md)** · [Musikanalyse und KI](BETA46.md) · [Bibliothekspflege](BETA47.md) · [Medienindex](BETA48.md) · [Handlungsbedarf](BETA49.md) · [Papierkorb und Rücknahmen](Sicherheit50.md)
+
 Für den Grundbetrieb genügt ein Linux-Server mit Docker Engine und Docker Compose v2. Python, Node.js und die Medienwerkzeuge laufen im Container. [compose.server.yaml](compose.server.yaml) baut Books & Audio direkt aus dem entpackten Quellcode. Eine Anmeldung bei GitHub, ein veröffentlichtes Books-&-Audio-Image, Dockge und feste Medienpfade sind dafür entbehrlich. Der erste Build braucht Zugriff auf die Basisimages und die Paketquellen von Debian, Python und Node.js. Die Anleitung beschreibt also keinen Offline-Build.
 
 [Beta 43](BETA43.md) erweitert den Musikimport um Albumgruppen, lokale Tonproben und Reparaturen auf getrennten Arbeitskopien.

@@ -205,6 +205,14 @@ def _check_ollama(p,key,model,deadline):
             raise AIError('cloud')
 
 
+class Completion(tuple):
+    """Preserve the three field interface for existing provider clients."""
+    def __new__(cls, values, cost=None):
+        value = super().__new__(cls, values)
+        value.cost = cost
+        return value
+
+
 def complete(p, key, model, system, prompt, options, deadline):
     model_id(model)
     proto = p['protocol']
@@ -259,7 +267,7 @@ def complete(p, key, model, system, prompt, options, deadline):
             result = data['choices'][0]['message']['content'], usage.get('prompt_tokens'), usage.get('completion_tokens')
         if not isinstance(result[0], str) or key and key in result[0]:
             raise AIError('malformed')
-        return result
+        return Completion(result, usage.get('cost'))
     except Exception:
         raise AIError('malformed') from None
 

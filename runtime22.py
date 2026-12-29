@@ -66,6 +66,8 @@ def context(ops):
     def allow(night=False):
         if pressure()["busy"] or not media_allowed(ctx,night):
             return False
+        if ctx.get('production50') and not ctx.get('checked50',{}).get('ok'):
+            return False
         return True
     def replacement(album_id,release_id,event_id):
         from operations22 import digest
@@ -114,7 +116,10 @@ def execute(ops,peer,mod,ctx):
             import rationale25
             stream = peer == 'music22' and action in rationale25.ACTIONS
             with rationale25.observe(ops, job) if stream else contextlib.nullcontext():
-                response=mod.handle(action,payload,dict(ctx,job_id=job))
+                request_ctx = dict(ctx,job_id=job)
+                response=mod.handle(action,payload,request_ctx)
+                if action in ('safety50_check','safety50_confirm_mounts') and peer == 'music22':
+                    ctx['checked50'] = request_ctx['checked50']
         ops.finish(job,response)
     except ValueError as exc:
         # Only controlled validation errors cross the boundary.
@@ -160,6 +165,13 @@ def worker(peer):
     progress=progress_reporter(ops,peer)
     if peer=="music22":
         ctx['progress43']=progress
+        ctx['production50']=True
+        import safety50
+        try:
+            with mod.database(ctx) as db:
+                safety50.ensure(db, ctx, int(time.time()))
+        except Exception:
+            ops.notify('music-selfcheck50', 'Startprüfung konnte nicht abgeschlossen werden.', 'critical')
     proven=False
     while not STOP.is_set():
         progress()

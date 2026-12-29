@@ -296,6 +296,13 @@ def process(ctx, db, archive):
             if api.csrf:
                 api.call('account/logout', {})
     dispatch(archive, db, ctx, result)
+    if ctx.get('root'):
+        try:
+            from media48 import observe
+        except ImportError:
+            pass  # standalone worker
+        else:
+            observe('drama', ((json.loads(v),None) for (v,) in db.execute('SELECT value FROM episodes')),ctx)
     return result
 
 

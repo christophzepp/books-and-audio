@@ -770,6 +770,9 @@ window.BAmusic22 = async function(root, call) {
     if(d.jobs.length===50)button(nav,'Weiter',async()=>render(await call('list',{page:d.page+1})));
     catalog(root,d);
     monitor45(root);
+    window.BApipeline46?.(root,call);
+    window.BAlibrary47?.(root,call);
+    window.BArecovery50?.(root,call);
     inputs(root);
     metadata(root);
     const log=fold(root,'Importverlauf','panel podcast-settings');

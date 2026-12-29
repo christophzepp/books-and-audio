@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import ai22_providers as providers
+import costs46
 from ai22_providers import AIError
 
 AREAS = {'music': 'Musik', 'series': 'Hörspiele', 'books': 'Bücher', 'audiobooks': 'Hörbücher',
@@ -182,6 +183,7 @@ def _profile(conn, data, ctx):
              models=old['models'] if reused else [], tested=old['tested'] if reused else {})
     save(conn, 'profile:' + id_, p)
     if old and not reused:
+        costs46.revoke(conn, id_)
         for name in TASKS:
             rule=load(conn,'task:'+name)
             if rule and any(g['profile']==id_ for g in rule['grants']):
@@ -240,6 +242,11 @@ def _save_task(conn, task, data, profiles, ctx):
     if task in ARR_TASKS and selection=='inherit':
         options.update(fallback=[], second=None)
         primary=None
+    if selection != 'off' and options['second'] and any(
+        item and item['model'].casefold() == options['second']['model'].casefold()
+        for item in [primary, *options['fallback']]
+    ):
+        raise AIError('duplicate')
     seen = set()
     for entry in [primary, *options['fallback'], options['second']]:
         if not entry or selection == 'off':
@@ -406,6 +413,8 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
     profile_id, model = entry['profile'], entry['model']
     row_id, lease, owner, cache_key = None, None, secrets.token_hex(10), None
     status, charge, units = 'failed', 0, 0
+    input_tokens = output_tokens = None
+    basis = 'reserved'
     try:
         with database(ctx) as conn:
             conn.execute('BEGIN IMMEDIATE')
@@ -431,7 +440,7 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
                 if cached:
                     result = json.loads(ctx['unseal'](cached[0]))
                     status = 'cache'
-                    return {**result, 'cached': True}
+                    return {**result, 'cached': True, 'cost': 0, 'tokens': 0, 'basis': 'cache'}
             key = ctx['unseal'](p['secret']) if p['secret'] else ''
             if p['secret'] and not key:
                 raise AIError('key')
@@ -445,12 +454,7 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
                 upper += 2048
             if upper > p['context']:
                 raise AIError('context')
-            reserve = upper * p['rate'] / 1e6
-            if p['daily']:
-                spent = conn.execute('SELECT coalesce(sum(cost),0) FROM ledger WHERE profile=? AND at>=?',
-                                     (profile_id, now-now%86400)).fetchone()[0]
-                if spent + reserve > p['daily']:
-                    raise AIError('budget')
+            reserve, rates = costs46.reserve(conn, now, p, model, upper-options['tokens'], options['tokens'])
             if p['local']:
                 if _busy(ctx):
                     raise AIError('busy')
@@ -463,7 +467,10 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
                     VALUES(?,?,?,?,?,'running',?)""", (now, task, profile_id, model, route, reserve)).lastrowid
             charge = reserve
         if feature == 'json':
-            text, input_tokens, output_tokens = providers.complete(p, key, model, system, prompt, options, deadline)
+            response = providers.complete(p, key, model, system, prompt, options, deadline)
+            text, input_tokens, output_tokens = response
+            charge, units, basis = costs46.settle(reserve, rates, input_tokens, output_tokens,
+                                                  getattr(response, 'cost', None))
             if not testing and ARR_TASKS.get(task, task) in ('music.match','music.second'):
                 import replay25
                 replay25.capture(system, prompt, text, key, model, route)
@@ -472,13 +479,10 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
             providers.capability(p, key, model, feature, deadline)
             input_tokens, output_tokens = None, None
             answer = dict(ok=True, candidate_id=None, confidence=0, reason='Modellfunktion bestätigt.')
-        if all(type(v) is int and 0 <= v < 10000000 for v in (input_tokens, output_tokens)) and output_tokens:
-            units = input_tokens + output_tokens
-            charge = units * p['rate'] / 1e6
         if time.monotonic() > deadline:
             raise AIError('timeout')
         result = {**answer, 'model': model, 'provider': p['name'], 'profile': profile_id,
-                  'mode': options['mode'], 'route': route, 'tokens': units, 'cost': charge}
+                  'mode': options['mode'], 'route': route, 'tokens': units, 'cost': charge, 'basis': basis}
         with database(ctx) as conn:
             conn.execute('BEGIN IMMEDIATE')
             current = load(conn, 'profile:' + profile_id)
@@ -509,6 +513,9 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
             if lease:
                 conn.execute('DELETE FROM leases WHERE name=? AND owner=?', (lease, owner))
             if row_id:
+                if not conn.in_transaction:
+                    conn.execute('BEGIN IMMEDIATE')
+                costs46.receipt(conn, row_id, basis, input_tokens, output_tokens)
                 conn.execute('UPDATE ledger SET status=?,latency=?,cost=?,tokens=? WHERE id=?',
                              (status, elapsed, charge, units, row_id))
             else:
@@ -539,7 +546,7 @@ def _classify(task,options,payload,prepared,result,ctx,*,test):
     if task=='music.discard' and result['mode']=='auto':
         # The worker separately proves both file identities and checks its revocable grant.
         return result
-    exact=(result['mode']=='auto' and task in ('music.match','music.metadata','books.match','audiobooks.match')
+    exact=(result['mode']=='auto' and ARR_TASKS.get(task,task) in ('music.match','music.metadata','books.match','audiobooks.match')
            and _matching_candidate(payload,result))
     if not exact:
         result['mode']='review'
@@ -673,8 +680,11 @@ def invoke(task, payload, ctx, *, refresh=False, preview_id=None, case=False, se
                               preview_routes=routes)
             if result['ok']:
                 if options['second']:
-                    second = _attempt(ctx, task, options, options['second'], 'second', deadline, prepared,
-                                      refresh=refresh, preview_routes=routes)
+                    if entry['model'].casefold() == options['second']['model'].casefold():
+                        second = _failed('duplicate')
+                    else:
+                        second = _attempt(ctx, task, options, options['second'], 'second', deadline, prepared,
+                                          refresh=refresh, preview_routes=routes)
                     result['second'] = second
                     if not second['ok'] or second['candidate_id'] != result['candidate_id']:
                         result.update(mode='review', candidate_id=None, confidence=0, warning=ERRORS['review'])
@@ -695,7 +705,7 @@ def _state(conn, ctx):
     profiles = _profiles(conn)
     for p in profiles.values():
         p['has_key'] = bool(p.pop('secret', ''))
-    return dict(areas=AREAS, tasks={k: _task(conn, k) for k in TASKS}, profiles=profiles,
+    return dict(budget46=costs46.state(conn), areas=AREAS, tasks={k: _task(conn, k) for k in TASKS}, profiles=profiles,
                 defaults={k: load(conn, 'area:' + k) for k in AREAS}, presets=providers.PRESETS,
                 errors=ERRORS, mcp=mcp22.state(conn, ctx), sample=SAMPLE, discard=discard24.visible(conn),
                 reviews=_reviews(conn,ctx), pending=conn.execute("SELECT COUNT(*) FROM proposals WHERE state='pending'").fetchone()[0],
@@ -716,6 +726,8 @@ def _handle(action, data, ctx):
     with database(ctx) as conn:
         if action == 'state':
             return _state(conn, ctx)
+        if action == 'budget46':
+            return costs46.configure(conn, data)
         if action=='decide':
             conn.execute('BEGIN IMMEDIATE')
             record=conn.execute('SELECT task,rev FROM proposals WHERE id=? AND state=?',
@@ -737,6 +749,7 @@ def _handle(action, data, ctx):
             pid = data['id']
             if pid not in profiles:
                 raise AIError('profile')
+            costs46.revoke(conn, pid)
             conn.execute('DELETE FROM config WHERE name=?', ('profile:' + pid,))
             for area in AREAS:
                 if (load(conn, 'area:' + area) or {}).get('profile') == pid:

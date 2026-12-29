@@ -75,6 +75,11 @@ def paths(ops):
         yield name, ops.root / name
     state = Path(os.environ.get("BA22_STATE", ops.root.parent))
     yield "state.sqlite", state / "state.sqlite"
+    index = ops.root / "media48"
+    if index.is_symlink():
+        raise ValueError("Medienindexpfad prüfen.")
+    if (index / "media.sqlite").is_file():
+        yield "media48/media.sqlite", index / "media.sqlite"
     books = ops.root / "book30"
     if books.is_symlink():
         raise ValueError("Buchquellenordner prüfen.")

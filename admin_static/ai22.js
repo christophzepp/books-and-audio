@@ -444,13 +444,48 @@ window.BAai22 = async function (root, call, focusTask) {
     if(state.pending>100) help(box,'Zuerst werden die neuesten 100 offenen Vorschläge angezeigt.');
   }
 
+  function budgets(){
+    const b=state.budget46;
+    if(!b)return;
+    const box=panel(root,'Kosten für alle Aufgaben');
+    help(box,'UTC · 0 deaktiviert die jeweilige Grenze. Modellpreise und Anbieterbeträge müssen in derselben Währung vorliegen. Kontolimits beim Anbieter bleiben maßgeblich.');
+    const form=grid(box);
+    const day=field(form,'Heute '+b.spentDay.toFixed(5)+' · Tageslimit',b.day,'number');
+    const month=field(form,'Diesen Monat '+b.spentMonth.toFixed(5)+' · Monatslimit',b.month,'number');
+    help(box,'Pro Million Tokens. Bei 0 oder ohne Modellpreis gilt der Höchstpreis der Verbindung. Ohne Preis können externe Anfragen bei aktivem Budget gesperrt werden.');
+    const prices=new Set(), rows=e(box,'div');
+    function row(rate={}){
+      const f=grid(rows);
+      const profile=select(f,'Verbindung',Object.fromEntries(Object.entries(state.profiles).map(([id,p])=>[id,p.name])),rate.profile||Object.keys(state.profiles)[0]);
+      const model=field(f,'Modell-ID',rate.model);
+      const input=field(f,'Eingabe',rate.input??0,'number'),output=field(f,'Ausgabe',rate.output??0,'number');
+      const value=()=>({profile:profile.value,model:model.value,input:amount(input),output:amount(output)});
+      prices.add(value);
+      button(f,'Preis entfernen',()=>{prices.delete(value);f.remove();});
+    }
+    function amount(f){
+      if(f.value===''||!Number.isFinite(+f.value)||+f.value<0)throw new Error('Bitte einen gültigen Betrag eingeben.');
+      return +f.value;
+    }
+    b.rates.filter(v=>state.profiles[v.profile]).forEach(row);
+    const bar=actions(box);
+    button(bar,'Modellpreis ergänzen',()=>row());
+    button(bar,'Budgets speichern',async()=>{
+      await call('budget46',{day:amount(day),month:amount(month),rates:Array.from(prices,f=>f()),revision:b.revision});
+      await reload();
+    },true);
+  }
   function history(){
+    budgets();
+    const sources={provider:'Anbieter',estimate:'Schätzung',reserved:'Reservierung',unknown:'Preis fehlt',cache:'Cache'};
+    const receipts=new Map((state.budget46?.receipts||[]).map(r=>[r.id,r]));
+    const basis=a=>sources[receipts.get(a.id)?.basis]||(a.status==='cache'?'Cache':a.status==='running'?'Reservierung':'–');
     table(panel(root,'Letzte sieben Tage'),['Aufgabe','Verbindung','Modell','Versuche','Fehler','Tokens','Kosten'],
       state.totals.map(a=>[title[a.task]||a.task,providerName(a.profile),a.model,a.attempts,a.failures,a.tokens,a.cost.toFixed(5)]));
-    table(panel(root,'Letzte 100 Versuche'),['Zeit','Aufgabe','Verbindung','Modell','Grund','Ergebnis','ms','Tokens','Kosten'],
+    table(panel(root,'Letzte 100 Versuche'),['Zeit','Aufgabe','Verbindung','Modell','Grund','Ergebnis','ms','Tokens','Kosten','Beleg'],
       state.attempts.map(a=>[date(a.at),title[a.task]||a.task,providerName(a.profile),a.model,
         a.route.startsWith('fallback:')?'Ersatz · '+(state.errors[a.route.slice(9)]||a.route.slice(9)):a.route,
-        state.errors[a.status]||a.status,a.latency,a.tokens,a.cost.toFixed(5)]));
+        state.errors[a.status]||a.status,a.latency,a.tokens,a.cost.toFixed(5),basis(a)]));
   }
   function draw(){
     root.replaceChildren();

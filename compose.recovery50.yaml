@@ -1,0 +1,13 @@
+# Optional overlay. Both variables must identify the SAME dedicated download
+# subdirectory. Keep /music-downloads read-only in the base Compose service.
+services:
+  books-audio:
+    environment:
+      BA_RECOVERY50_SCOPE: "${BA_RECOVERY50_SCOPE:?Unterordner des Downloadpfads angeben}"
+    volumes:
+      - type: bind
+        source: "${BA_RECOVERY50_SOURCE:?Absoluten Pfad zum selben Unterordner angeben}"
+        target: /music-recovery50
+        read_only: false
+        bind:
+          create_host_path: false

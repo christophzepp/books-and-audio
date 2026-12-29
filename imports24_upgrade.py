@@ -351,6 +351,8 @@ def attempt(db, api, ctx, row):
             if stamp(os.fstat(fd)) != prior:
                 raise Review("MP3 vor Übergabe verändert.")
         body = command(ref, proposal, [str(PurePosixPath(cfg["stage"]) / token / path.name)])
+        import safety50
+        safety50.library(db, ctx)
         check_window(ctx)
     except Exception:
         cleanup_failed(job)

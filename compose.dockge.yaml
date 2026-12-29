@@ -107,6 +107,7 @@ services:
       # - /mnt/storage/podcasts:/podcasts:ro
       # - ./series-intake:/series-intake:ro
       # - /mnt/storage/music:/music-library:ro
+      # - /mnt/storage/music-archive:/music-archive:ro
       # - /opt/downloads:/music-downloads:ro
       # - /opt/downloads/books-audio:/music-stage:rw
       # Optional, nur mit separat freigegebenen Schreibaktionen.

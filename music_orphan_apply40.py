@@ -302,6 +302,8 @@ def submit(args, doc, group, db, api, ctx):
             need(not path.is_symlink() and path.stat().st_nlink == 1 and sha256_file(path) == proof['copy'],
                  'Arbeitskopie geändert')
         eligible(db, api, ctx, doc, target, args)
+        import safety50
+        safety50.library(db, ctx)
         music22.require_window(ctx)
         job.update(plan=plan, body=body, sent_at=int(time.time()))
         db.save(job, 'sending', 'NVMe-Import mit bestätigter Lücke')

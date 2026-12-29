@@ -1004,6 +1004,7 @@ class Bridge:
             from jellyfin_audio import AudioCoordinator
             jf_audio = AudioCoordinator(self, self.jellyfin)
             result['jellyfin_audio'] = {'matched':0,'awaiting_index':[]}
+        confirmed_media=[]
         for mapping in mappings:
             if getattr(self,"serve_preview",None):self.serve_preview()
             id=mapping['abs_id']; stored=self.load(id)
@@ -1040,6 +1041,7 @@ class Bridge:
                         result['jellyfin_audio']['matched'] += 1
                         if jf_action == 'proposed': result['proposed'].append({'title':mapping['title'],'direction':'jellyfin_three_way'})
                         else: result[jf_action] += 1
+                        if jf_action in ('synced','unchanged'):confirmed_media.append((mapping,None))
                         continue
                     result['jellyfin_audio']['awaiting_index'].append(mapping['title'])
                 previous = stored.get('baseline')
@@ -1052,6 +1054,7 @@ class Bridge:
                         self.save(id, {'baseline':pair})
                         if first_agreement:
                             bookorbit_scope.mark_agreement(self, 'audio:'+id)
+                        confirmed_media.append((mapping,None))
                     continue
                 proposal={'title':mapping['title'],'direction':action,'abs':pair['abs'],'bo':pair['bo']}
                 result['proposed'].append(proposal)
@@ -1065,6 +1068,7 @@ class Bridge:
                     result['waiting']+=1;continue
                 final=self.apply(mapping,pair,raw,action,stored.get('baseline'))
                 self.save(id,{'baseline':final});result['synced']+=1
+                confirmed_media.append((mapping,None))
             except native_discovery.NativeEnrollmentPending as exc:
                 result['waiting'] += 1
                 result.setdefault('native_readalong', []).append({'title': mapping['title'], 'reason': str(exc)})
@@ -1083,6 +1087,13 @@ class Bridge:
                     stored['last_error']=error;self.save(id,stored)
                     self.event(id,'blocked',issue)
                     self.alert(id,'Hoerbuch-Sync zurueckgestellt: '+mapping['title']+' — '+error)
+        if apply and confirmed_media and os.getenv('BA22_ROOT'):
+            try:
+                from media48 import observe
+            except ImportError:
+                pass  # standalone worker
+            else:
+                observe('audiobook',confirmed_media)
         if self.jellyfin and (self.config['jellyfin'].get('ebooks') or self.config['jellyfin'].get('auto_ebooks')):
             from jellyfin_ebook import EbookCoordinator
             result['ebooks']=EbookCoordinator(self).cycle(apply,settle)

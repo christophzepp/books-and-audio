@@ -1368,6 +1368,14 @@ class PodcastCoordinator:
                 episode['delivery_lookup'] = delivery_keys[episode['id']]
         for status in ('waiting','enrolled','joining','blocked'):
             result['pine_'+status] = sum(row.get('pine_status') == status for row in result['episodes'])
+        if apply and os.getenv('BA22_ROOT'):
+            try:
+                from media48 import observe
+            except ImportError:
+                pass  # standalone worker
+            else:
+                states = {row['id']:row for row in result['episodes']}
+                observe('podcast', ((m,states[m['id']]) for m in mappings if m['id'] in states))
         result['file_checks_pending'] = file_checks.pending_count
         result['ok'] = not result['blocked']
         return result

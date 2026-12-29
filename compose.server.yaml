@@ -55,6 +55,11 @@ services:
       - state:/state
       - control:/state/control
       - control:/admin-state/control
+      # Optionale Musikpfade. Fehlende Verzeichnisse vorab prüfen.
+      # - /mnt/storage/music:/music-library:ro
+      # - /mnt/storage/music-archive:/music-archive:ro
+      # - /opt/downloads:/music-downloads:ro
+      # - /opt/downloads/books-audio:/music-stage:rw
       # Optionaler, auf dem Host freigegebener Beobachter (HOST-NTFY35.md)
       # - /run/books-audio-host:/host-bridge:ro
     healthcheck:

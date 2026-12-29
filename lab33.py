@@ -212,6 +212,13 @@ def main():
                 "test_host38",
                 "test_images38",
                 "test_ntfy_receipts38",
+                "test_costs46",
+                "test_music_pipeline46",
+                "test_library47",
+                "test_media48",
+                "test_attention49",
+                "test_safety50",
+                "test_recovery50",
             ]
         )
         result = unittest.TextTestRunner(verbosity=1).run(suite)

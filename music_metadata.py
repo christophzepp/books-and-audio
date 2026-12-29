@@ -508,6 +508,8 @@ def submit(db, api, ctx, row, p):
         if row.get('batch'):
             validate(db, api, ctx, row['batch'])
         require_window(ctx)
+        import safety50
+        safety50.library(db, ctx)
         if work.is_symlink() or work.stat().st_nlink != 1 or sha256_file(work) != job['evidence'][0]['copy']:
             raise Review('Kopie vor Übergabe verändert')
     except Exception:

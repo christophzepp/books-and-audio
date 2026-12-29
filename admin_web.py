@@ -403,7 +403,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 result["csrf"] = nonce
             return self.respond(200, result, cookies=[self.set_cookie(CSRF_COOKIE, nonce, max_age=self.server.auth.seconds25 if session else CSRF_SECONDS)])
         static = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
-        for name in ("ntfy35","catalogue33","ownmedia31","mcp31","arr31","beets31","providers31","bookgui30","lidarr29","podcast27","services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
+        for name in ("attention49","pipeline46","library47","recovery50","ntfy35","catalogue33","ownmedia31","mcp31","arr31","beets31","providers31","bookgui30","lidarr29","podcast27","services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
                      "media_context22","admin_context22","context22","arr23","care23","imports23","discovery23","helpers23"):
             static["/"+name+".js"]=(name+".js","text/javascript; charset=utf-8")
         if self.command == "GET" and path in static:

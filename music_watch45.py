@@ -8,6 +8,7 @@ import time
 
 import music22
 import music_blocks32
+import music_pipeline46 as pipeline
 from music_audio import (
     AUDIO, Review, Retry, digest, mounted, relative, opened, stamp, inventory,
     copy_checked, verify_copy, sha256_file, norm,
@@ -40,6 +41,7 @@ def _safe(db, path):
     from imports24 import guard
     from imports25_held import protect_paths
     cfg = db.config
+    need('.books-audio-trash50' not in PurePosixPath(path).parts, 'Papierkorb ist geschützt')
     blocked = [cfg['stage'], cfg['library'], *protect_paths(db)]
     blocked.extend(i['folder'] for i in db.get('inputs', {}).values())
     need(not guard(cfg, str(path)) and not any(overlap(path, p) for p in blocked),
@@ -147,6 +149,8 @@ def _packages(db, ctx, p):
     base = relative(p['folder'], db.config['inbox'])
     with opened(music22.DOWNLOADS, base, directory=True) as fd, os.scandir(fd) as entries:
         for entry in entries:
+            if entry.name == '.books-audio-trash50':
+                continue
             if entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.lower() not in AUDIO:
                 continue
             yield base / entry.name, ''
@@ -186,6 +190,7 @@ def _snapshot(db, p, rel):
     audio = {}
     for name, signature in entries.items():
         item = rel / name if name else rel
+        need('.books-audio-trash50' not in item.parts, 'Papierkorb ist geschützt')
         need(not guard(cfg, str(PurePosixPath(cfg['inbox']) / item)), 'Ausgeschlossener Unterpfad')
         if p['kind'] != 'tidarr':
             need(all(norm(v) != 'tidarr' for v in item.parts), 'Tidarr-Auftrag erfordert einen Musikbeleg')
@@ -227,6 +232,7 @@ def _scan(db, ctx, p, s, now):
                 old['state'] = 'due'
         else:
             current[key] = dict(state='seen', first=now, rel=str(rel), job=ident, source=source)
+    pipeline.expire_watch(db, s['items'], current, now)
     s.update(items=current, error='', reason=next((v['reason'] for v in current.values()
                                                    if v['state'] == 'held'), ''))
 
@@ -319,16 +325,21 @@ def canonical_copy(path, job, old, ms, target, release_title):
     return verify_prepared(path, edits), edits
 
 
-def _choose(api, cfg, job, directory, repairs):
+def _choose(api, cfg, job, directory, repairs, hint=None):
     from music_repair43 import _position, IDS
     from music_orphan_apply40 import identify, stream_info
     remote = PurePosixPath(cfg['stage']) / job['work']
-    proposed = api.get('manualimport', folder=str(remote), filterExistingFiles='true', replaceExistingFiles='false')
+    params = {'artistId': positive(hint['artistId'])} if hint else {}
+    proposed = api.get('manualimport', folder=str(remote), filterExistingFiles='true', replaceExistingFiles='false', **params)
     need(isinstance(proposed, list) and len(proposed) == len(job['evidence']), 'Unvollständige Lidarr-Vorschau')
     first = proposed[0]
     ref = dict(artistId=positive((first.get('artist') or {}).get('id')),
                albumId=positive((first.get('album') or {}).get('id')))
     album, release, tracks, _ = api.album(ref)
+    if hint:
+        need(ref['artistId'] == hint['artistId'] and ref['albumId'] == hint['albumId']
+             and album.get('foreignAlbumId') == hint['group'] and release['id'] == hint['release']
+             and release.get('foreignReleaseId') == hint['mbrelease'], 'Vorgemerkte Ausgabe nicht bestätigt')
     artist = api.get('artist/' + str(ref['artistId']))
     seen = set()
     choices = []
@@ -376,10 +387,12 @@ def _choose(api, cfg, job, directory, repairs):
     return choices, current
 
 
-def _submit(db, ctx, api, p, item):
+def _submit(db, ctx, api, p, item, now=None):
     from music_orphan_apply40 import identify, preview
     cfg = db.config
     key = item['job']
+    if now is None:
+        now = int(time.time())
     files = _checkpoint(db, ctx, api, p, item)
     need(not db.job(key), 'Paket wurde bereits bearbeitet')
     token = secrets.token_hex(16)
@@ -390,12 +403,14 @@ def _submit(db, ctx, api, p, item):
     directory = mounted(music22.STAGE) / token
     directory.mkdir(mode=0o750)
     begin_work(job, directory)
+    assessment = pipeline.Watch(db, api, ctx, p, job, files, now,
+                                lambda: _checkpoint(db, ctx, api, p, item))
     try:
-        repairs = policy(db)['repairs']
+        repairs = policy(db)['repairs'] and pipeline.allowed(db, 'repair')
         for rel, signature in sorted(files.items()):
             music22.require_window(ctx)
             _copy(job, directory, rel, signature, repairs)
-        choices, current = _choose(api, cfg, job, directory, repairs)
+        choices, current = assessment.choose(directory, repairs and pipeline.allowed(db, 'rename'))
         job['prior40'] = current[0]
         plan, body = preview(api, cfg, job, choices, current)
         again = identify(api, cfg, choices[0]['target'], choices)
@@ -406,21 +421,31 @@ def _submit(db, ctx, api, p, item):
             need(stamp(path.lstat()) == job['prep']['files'][path.name]['stamp']
                  and sha256_file(path) == proof['copy'], 'Arbeitskopie verändert')
         _checkpoint(db, ctx, api, p, item, job['row']['albumId'])
+        need(pipeline.allowed(db, 'import'), 'Automatisches Importrecht fehlt oder Musikprofil geändert')
+        import safety50
+        safety50.library(db, ctx)
         music22.require_window(ctx)
+        # Pin the complete source identity for an explicitly enabled, later
+        # recovery run. The watcher itself never changes its intake files.
+        job['recovery_source50'] = {'rel': item['rel'], 'source': item.get('source', ''), 'files': files}
         job.update(plan=plan, body=body, sent_at=int(time.time()))
         db.save(job, 'sending', 'Ordnerwächter übermittelt bestätigte Lücke')
         result = api.call('command', data=body)
         job['command'] = positive(result['id'])
         db.save(job, 'sent', 'Warte auf Zielbeleg und Tonvergleich')
-    except Exception:
+    except Exception as exc:
         if job.get('sent_at'):
             db.save(job, 'uncertain', 'Antwort unklar, keine doppelte Übergabe')
+        else:
+            assessment.failure(exc)
         raise
     finally:
         if not job.get('sent_at'):
             cleanup_failed(job)
             if job.get('prep_error'):
                 db.save(job, 'held', 'Zurückgebliebene Arbeitskopie prüfen')
+        else:
+            assessment.pending()
 
 
 def verified(db, job):
@@ -441,6 +466,7 @@ def process_due(db, api, ctx, now):
             or db.pending() or db.get('error') or db.get('imports25.run')):
         return False
     candidate = None
+    held_due = None
     for p in config['profiles']:
         if not p['enabled'] or not p['auto']:
             continue
@@ -448,8 +474,15 @@ def process_due(db, api, ctx, now):
         if s.get('error') or not s['at'] or not 0 <= now - s['at'] <= p['interval']:
             continue
         for item in s['items'].values():
-            if item['state'] != 'due' or item.get('next', 0) > now:
+            if item.get('next', 0) > now:
                 continue
+            if item['state'] != 'due':
+                if item['state'] != 'held' or 'first' not in item or not item.get('job'):
+                    continue
+                if held_due is None:
+                    held_due = pipeline.due_watch(db, now)
+                if not held_due(item['job']):
+                    continue
             # A busy client must not keep earlier packages at the head of
             # every tick and starve other profiles or newly arrived albums.
             priority = (item.get('next', 0), item['first'])
@@ -458,7 +491,7 @@ def process_due(db, api, ctx, now):
     if candidate:
         _, p, s, item = candidate
         try:
-            _submit(db, ctx, api, p, item)
+            _submit(db, ctx, api, p, item, now)
             item.update(state='pending', reason='Zielprüfung steht aus')
         except Exception as exc:
             job = db.job(item['job'])
@@ -473,6 +506,12 @@ def process_due(db, api, ctx, now):
                 item.update(next=now + db.config['retries'][attempt], attempts=attempt + 1, reason=reason)
             else:
                 item.update(state='held', reason=reason)
+                # An exception at the first checkpoint cannot create an assessment.
+                # Give that packet a bounded retry delay, too.
+                if not job and pipeline.active(db):
+                    assessment = db.get(pipeline.CASES+item['job']) or {}
+                    if assessment.get('at') != now:
+                        item['next'] = now + p['interval']
             s['reason'] = item['reason']
         db.put(_state_key(p), s)
         # A busy queue may defer many candidates. Do not starve other music
