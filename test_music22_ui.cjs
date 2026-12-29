@@ -13,9 +13,24 @@ class Element {
 const ui={window:{},document:{createElement:t=>new Element(t)},confirm:()=>false};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'admin_static/music22.js'),'utf8'),ui);
 const calls=[];
+let trial={profile:'profile-a',available:true,armed:false,state:'off',reason:'Test ausstehend'};
+let monitor={revision:'v1',inbox:'/ssd_downloads',profiles:[
+  {name:'Alt',kind:'folder',folder:'/ssd_downloads/Alt',enabled:true,auto:false,
+   interval:3600,minimum_age:300,waiting:2,verified:3,held:4,count:9,at:1767000000,
+   error:'Hinweis <img>',reason:'Ordner geprüft',trial:'Test läuft'}]};
 async function call(action,data){
   calls.push([action,data]);
+  if(action==='monitor45_status')return monitor;
+  if(action==='monitor45_save'){
+    monitor={inbox:monitor.inbox,revision:'v2',profiles:data.profiles};
+    return monitor;
+  }
+  if(action==='first_trial45'){
+    trial={...trial,armed:data.enabled,available:!data.enabled,state:data.enabled?'armed':'off'};
+    return call('status');
+  }
   if(action==='status')return {
+    first_trial45:trial,
     batch43:{options:{collections:true,variations:true,fingerprints:true,repairs:true},
       report:{at:1767000000,verified:7,ai:{held:1,suggestions:1,assessed:3,
         examples:[{artist:'A',album:'B',release:4321}]}}},
@@ -53,5 +68,47 @@ async function call(action,data){
   await button('Korrekturen vormerken').onclick();
   assert.equal(calls.at(-1)[0],'batch_preview');
   assert.ok(root.nodes().some(n=>n.textContent.includes('Test → Track')));
+  const field=(title,index=0)=>root.nodes().filter(n=>n.tagName==='label'&&n.textContent===title)[index].children[0];
+  const wire=x=>JSON.parse(JSON.stringify(x));
+  await button('Automatischen Testimport vormerken').onclick();
+  assert.equal(calls.at(-1)[0],'batch_preview');
+  ui.confirm=()=>true;
+  await button('Automatischen Testimport vormerken').onclick();
+  assert.deepEqual(wire(calls.at(-2)),['first_trial45',{profile:'profile-a',enabled:true}]);
+  await button('Vormerkung aufheben').onclick();
+  assert.deepEqual(wire(calls.at(-2)),['first_trial45',{profile:'profile-a',enabled:false}]);
+  await button('Ordnerwächter laden').onclick();
+  assert.equal(calls.at(-1)[0],'monitor45_status');
+  assert.ok(root.nodes().some(n=>n.textContent.includes('3 bestätigt · 4 zurückgestellt')));
+  assert.ok(root.nodes().some(n=>n.textContent==='Test läuft'));
+  assert.ok(root.nodes().some(n=>n.textContent==='Hinweis <img>'));
+  await button('Wächter hinzufügen').onclick();
+  field('Kanalname',1).value='SAB';
+  const sab=field('Eingangsart',1);
+  sab.value='sab';sab.onchange();
+  assert.equal(field('Absoluter Ordner im Downloadpfad',1).disabled,true);
+  assert.equal(field('Absoluter Ordner im Downloadpfad',1).value,monitor.inbox);
+  field('Wächter aktiv',1).checked=true;
+  field('Eindeutige Lücken automatisch importieren',1).checked=true;
+  ui.confirm=()=>false;
+  await button('Wächter entfernen').onclick();
+  await button('Ordnerwächter speichern').onclick();
+  assert.equal(calls.at(-1)[0],'monitor45_status');
+  ui.confirm=()=>true;
+  field('Prüfintervall in Sekunden').value=299;
+  await button('Ordnerwächter speichern').onclick();
+  assert.equal(calls.at(-1)[0],'monitor45_status');
+  field('Prüfintervall in Sekunden').value=300;
+  field('Kanalname').value='Musik';
+  field('Eingangsart').value='tidarr';
+  field('Eingangsart').onchange();
+  await button('Ordnerwächter speichern').onclick();
+  const expectedSab={name:'SAB',kind:'sab',folder:'/ssd_downloads',interval:3600,minimum_age:120,enabled:true,auto:true};
+  assert.deepEqual(wire(calls.at(-1)),['monitor45_save',{revision:'v1',confirmed:true,profiles:[
+    {name:'Musik',kind:'tidarr',folder:'/ssd_downloads/Alt',interval:300,minimum_age:300,enabled:true,auto:false},
+    expectedSab]}]);
+  await button('Wächter entfernen').onclick();
+  await button('Ordnerwächter speichern').onclick();
+  assert.deepEqual(wire(calls.at(-1)),['monitor45_save',{revision:'v2',confirmed:true,profiles:[expectedSab]}]);
   console.log('Musikansicht und abgebrochene Freigabe ohne Schreibzugriff geprüft');
 })().catch(err=>{console.error(err);process.exitCode=1;});

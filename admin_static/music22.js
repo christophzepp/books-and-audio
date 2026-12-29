@@ -76,6 +76,89 @@ window.BAmusic22 = async function(root, call) {
     }
     button(box,'Profile öffnen',async()=>show(await call('profiles')));
   }
+  function monitor45(parent){
+    const box=fold(parent,'Ordnerwächter für Musikimporte','panel podcast-settings');
+    note(box,'Die Wächter prüfen neue Titel im Medienfenster. Quelldateien bleiben geschützt. Jeder Kanal beginnt mit einem echten Testimport für eine eindeutige Lücke. Erst die bestätigte Übernahme erlaubt weitere automatische Importe.');
+    const types={folder:'Exklusiver NVMe-Unterordner',tidarr:'Tidarr mit Musikbeleg',sab:'SABnzbd-Musikhistorie'};
+    const contents=block(box);
+    let dirty=false;
+    function show(data,saved=false){
+      contents.replaceChildren();
+      dirty=false;
+      if(saved)node(contents,'p','Ordnerwächter gespeichert.','notice').setAttribute('role','status');
+      note(contents,'Downloadpfad '+data.inbox+' · Bei Tidarr bleiben Bücher und Hörspiele reserviert. SABnzbd berücksichtigt nur abgeschlossene Aufträge der Musikkategorie.');
+      const cards=block(contents),rows=[],controls=block(contents,'card-actions');
+      function add(item={}){
+        const fresh=!item.name,kindName=types[item.kind]||types.folder;
+        const panel=fold(cards,fresh?'Neuer Ordnerwächter':item.name+' · '+kindName+
+          (item.enabled?(item.auto?' · Automatik':' · Prüfung'):' · inaktiv'));
+        panel.open=fresh;
+        if(!fresh){
+          note(panel,['Letzter Lauf '+date(item.at),(item.count??0)+' erfasst',(item.waiting??0)+' wartend',
+            (item.verified??0)+' bestätigt',(item.held??0)+' zurückgestellt'].join(' · '));
+          if(item.trial)note(panel,item.trial);
+          if(item.examples?.length){
+            const cases=fold(panel,'Zurückgestellte Pakete · bis zu fünf Beispiele');
+            for(const example of item.examples)note(cases,example.folder+' · '+example.reason);
+          }else if(item.reason)note(panel,item.reason);
+          if(item.error)node(panel,'p',item.error,'notice error');
+        }
+        const form=block(panel,'schedule-fields'),name=field(form,'Kanalname',item.name||''),
+          kind=node(node(form,'label','Eingangsart'),'select'),
+          folder=field(form,'Absoluter Ordner im Downloadpfad',item.folder||''),
+          interval=field(form,'Prüfintervall in Sekunden',item.interval??3600,'number'),
+          age=field(form,'Mindestalter in Sekunden',item.minimum_age??120,'number'),
+          enabled=field(form,'Wächter aktiv',item.enabled,'checkbox'),
+          auto=field(form,'Eindeutige Lücken automatisch importieren',item.auto,'checkbox');
+        for(const [key,label] of Object.entries(types))node(kind,'option',label).value=key;
+        kind.value=item.kind||'folder';
+        let local=kind.value==='sab'?'':folder.value;
+        const changeKind=()=>{
+          if(!folder.disabled && folder.value!==data.inbox)local=folder.value;
+          folder.disabled=kind.value==='sab';
+          folder.value=folder.disabled?data.inbox:local;
+        };
+        changeKind();
+        kind.onchange=()=>{changeKind();dirty=true;};
+        form.oninput=()=>{dirty=true;};
+        interval.min=300;age.min=120;interval.max=age.max=604800;
+        const row={panel,read(){
+          const value={name:name.value.trim(),kind:kind.value,folder:kind.value==='sab'?data.inbox:folder.value.trim(),
+            interval:Number(interval.value),minimum_age:Number(age.value),enabled:enabled.checked,auto:auto.checked};
+          if(!value.name||!Object.hasOwn(types,value.kind))throw Error('Kanalname und Eingangsart prüfen.');
+          if(value.kind!=='sab'&&(!value.folder.startsWith(data.inbox+'/')||
+            value.folder.slice(data.inbox.length+1).split('/').some(s=>!s||s==='.'||s==='..')))
+            throw Error('Einen eigenen absoluten Unterordner unter '+data.inbox+' angeben.');
+          if(!Number.isInteger(value.interval)||value.interval<300||value.interval>604800||
+            !Number.isInteger(value.minimum_age)||value.minimum_age<120||value.minimum_age>604800)
+            throw Error('Prüfintervall von 300 bis 604800 Sekunden und Mindestalter von 120 bis 604800 Sekunden wählen.');
+          return value;
+        }};
+        rows.push(row);
+        button(panel,'Wächter entfernen',()=>{
+          if(!fresh&&!confirm('Diesen Wächter aus der Liste nehmen? Die Dateien bleiben erhalten. Die Änderung gilt erst nach dem Speichern.'))return;
+          rows.splice(rows.indexOf(row),1);
+          cards.replaceChildren(...rows.map(r=>r.panel));
+          dirty=true;
+        });
+      }
+      for(const entry of data.profiles)add(entry);
+      button(controls,'Wächter hinzufügen',()=>{add();dirty=true;});
+      button(controls,'Ordnerwächter speichern',async()=>{
+        const profiles=rows.map(r=>r.read());
+        if(new Set(profiles.map(p=>p.name)).size!==profiles.length)throw Error('Jeder Kanal braucht einen eigenen Namen.');
+        const consent=profiles.some(p=>p.enabled&&p.auto)
+          ?'Für alle aktiven Automatikkanäle den ersten echten Testimport einer eindeutigen Lücke und nach Bestätigung weitere eindeutige Importe freigeben? Quelldateien bleiben geschützt.'
+          :'Die angezeigte Liste der Ordnerwächter speichern? Entfernte Wächter werden gestoppt. Quelldateien bleiben erhalten.';
+        if(!confirm(consent))return;
+        show(await call('monitor45_save',{revision:data.revision,profiles,confirmed:true}),true);
+      },'primary');
+    }
+    button(box,'Ordnerwächter laden',async()=>{
+      if(!dirty||confirm('Ungespeicherte Eingaben verwerfen und die Ordnerwächter neu laden?'))
+        show(await call('monitor45_status',{}));
+    });
+  }
   function inputs(parent){
     const box=fold(parent,'Weitere Eingänge, Takeout und Ersatzquellen','panel podcast-settings');
     note(box,'Jeder Eingang braucht einen exklusiven Unterordner im Downloadpfad. Gemischte Sammlungen und entpackte Takeouts werden als einzelne MP3- und FLAC-Dateien geprüft. Eine Ersatzquelle liefert nur echte Lücken.');
@@ -316,7 +399,7 @@ window.BAmusic22 = async function(root, call) {
   }
   function config(parent,d) {
     const box=fold(parent,'Lidarr, SABnzbd und Importregeln','panel podcast-settings');
-    note(box,'Erst nach einem bestätigten Testimport arbeitet die Automatik auch bisherige Fehlimporte ab. Änderungen am Profil setzen die Testfreigabe zurück.');
+    note(box,'Nach einem bestätigten Testimport arbeitet die Automatik auch bisherige Fehlimporte ab. Profiländerungen setzen die Testfreigabe und eine aktive Vormerkung zurück.');
     const inputs={}, cfg=d.config;
     const sections=[
       ['Dienste und Pfade',{enabled:'Musikprüfung aktivieren',url:'Lidarr-URL',key:'Lidarr-Schlüssel',sab_url:'SABnzbd-URL',sab_key:'SABnzbd-Schlüssel',
@@ -428,6 +511,19 @@ window.BAmusic22 = async function(root, call) {
     if(d.config.enabled)button(controls,'Warteschlange abrufen',async()=>render(await call('poll')));
     if(d.tested)button(controls,d.auto?'Automatik pausieren':'Automatik fortsetzen',async()=>render(await call('auto',{enabled:!d.auto})));
     button(controls,'Verlauf als CSV',async()=>file('Musikverlauf.csv','text/csv;charset=utf-8','\ufeff'+(await call('csv')).csv));
+    if(d.first_trial45 && !d.tested){
+      const trial=d.first_trial45;
+      node(card,'h3',trial.armed?'Automatischer Testimport vorgemerkt':'Erster Testimport');
+      note(card,trial.reason);
+      if(trial.armed||trial.available){
+        note(card,'Der Test ergänzt nur fehlende Titel. Erst nach Bestätigung durch Lidarr übernimmt die Automatik eindeutige neue und bisherige Fehlimporte gemäß deinen Importregeln.');
+        if(trial.state==='awaiting')note(card,'Bei einer Pause wird der bereits übermittelte Auftrag weiter geprüft. Die Automatik bleibt danach aus.');
+        button(card,trial.armed?'Vormerkung aufheben':'Automatischen Testimport vormerken',async()=>{
+          if(!trial.armed&&!confirm('Den nächsten eindeutigen Lidarr-Fehlimport ohne Austausch vorhandener Titel als echten Test importieren und nach Bestätigung die Automatik für dieses Profil einschalten?'))return;
+          render(await call('first_trial45',{profile:trial.profile,enabled:!trial.armed}));
+        });
+      }
+    }
     if(d.batch43?.options){
       const o=d.batch43.options, report=d.batch43.report||{};
       const section=block(root,'panel');
@@ -673,6 +769,7 @@ window.BAmusic22 = async function(root, call) {
     if(d.page>1)button(nav,'Zurück',async()=>render(await call('list',{page:d.page-1})));
     if(d.jobs.length===50)button(nav,'Weiter',async()=>render(await call('list',{page:d.page+1})));
     catalog(root,d);
+    monitor45(root);
     inputs(root);
     metadata(root);
     const log=fold(root,'Importverlauf','panel podcast-settings');

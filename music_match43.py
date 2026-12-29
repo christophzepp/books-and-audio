@@ -109,6 +109,12 @@ def compatible43(tags, duration, row, tolerance):
     artist = _key(row['artist'], True)
     title = _key(row['title'])
     album = _key(proof.get('release_title'))
+    if proof.get('canonical45'):
+        from music_tags45 import canonical_title
+        if (proof['canonical45'] is not True or proof['suffix'] or not album
+                or not canonical_title(tags, row, proof['release_title'])):
+            return False
+        album = _key(row['album'])
     if (
         not artist
         or not title
@@ -226,6 +232,7 @@ def verify_live(choices, album, release, facts):
                 or p['editions'] != releases
                 or p['group'] != album['foreignAlbumId']
                 or p['release_title'] != release['title']
+                or p.get('canonical45') and x.get('canonical_release45') != release['title']
                 or row['album'] != album['title']
                 or row['release'] != release['id']
                 or row['mbrelease'] != release['foreignReleaseId']
@@ -397,6 +404,11 @@ class Catalog:
             raise Review('Positionsfolge unklar')
         layout = _skeleton(rows)
         named = _album(files[0]['tags']['album'], strip, album['kind']) == _key(release['title'])
+        # A previous isolated correction retains the exact edition in TXXX.
+        # All three source IDs per track remain mandatory for this route.
+        canonical = not named and not strip and all(
+            item.get('canonical_release45') == release['title'] for item in files
+        )
         matched = {}
         folders = {}
         for file in files:
@@ -438,7 +450,9 @@ class Catalog:
             )
             # A generic album name may help the review of a deluxe edition,
             # but a distinct edition title must be explicit to authorize it.
-            check = row if named else dict(row, match43=dict(evidence, release_title=album['title']))
+            if canonical:
+                evidence['canonical45'] = True
+            check = row if named or canonical else dict(row, match43=dict(evidence, release_title=album['title']))
             if not compatible43(tags, file.get('ms'), check, 2000):
                 return
             matched[slot] = row
@@ -449,7 +463,7 @@ class Catalog:
             'rows': list(matched.values()),
             'release': release['id'],
             'monitored': release['enabled'] == 1,
-            'same_title': named,
+            'same_title': named or canonical,
             'free': len(free),
         }
 

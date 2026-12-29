@@ -1,6 +1,7 @@
 """NVMe-backed recovery of failed Lidarr imports. Writes require a verified trial."""
 
 import pgmodules31
+import music_auto45
 import music_blocks32 as blocks
 import contextlib
 import csv
@@ -105,6 +106,10 @@ class Store:
         return json.loads(row[0]) if row else default
 
     def put(self, k, v):
+        # A pause or profile/filter reset revokes a prior one-shot, even when
+        # the previous profile is later restored byte for byte.
+        if k == 'tested' or (k == 'auto' and v is False):
+            self.db.execute('DELETE FROM meta WHERE k=?', (music_auto45.KEY,))
         self.db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)', (k, json.dumps(v)))
 
     def job(self, key):
@@ -211,6 +216,9 @@ def configure(db, payload, ctx):
         from imports23 import profile_change
 
         profile_change(db, old, cfg)
+        monitor = db.get('monitor45')
+        if monitor:
+            db.put('monitor45', dict(monitor, scope=None))
         db.put('auto', False)
         db.put('tested', None)
         db.put('last', 0)
@@ -359,11 +367,14 @@ def require_window(ctx):
         raise Review('Wartet auf das Medienfenster oder auf die Freigabe der Laufwerke')
 
 
-def refresh(api, cfg, row):
+def refresh(api, cfg, row, *, first_trial=False):
     row = _canonical_protocol(row)
-    rows = [r for r in api.queue() if r.get('downloadId') == row['downloadId']]
+    queue = list(api.queue())
+    rows = [r for r in queue if r.get('downloadId') == row['downloadId']]
     if len(rows) != 1 or queue_record(rows[0]) != row or not ready(cfg, row):
         raise Review('Download inzwischen geändert, mehrfach vorhanden oder nicht mehr betroffen')
+    if first_trial:
+        music_auto45.check_queue(row, queue)
     if not (cfg['sole_owner'] and cfg['gate_confirmed']):
         raise Review('Zuständigkeit und vorhandene Audioprüfung zuerst bestätigen')
     if cfg.get('source'):
@@ -433,8 +444,16 @@ def prepare(db, job, folder, entries, ctx):
                 path.unlink()
             continue
         item = actions[name]
-        compare_audio(item, proof, cfg)
-        edits = edit_copy(
+        original_tags = proof['tags']
+        try:
+            compare_audio(item, proof, cfg)
+        except Review:
+            if not (cfg['tags'] and repairs and ext == '.mp3' and not item.get('old_id')):
+                raise
+            proof, correction = music_auto45.edition(path, job, item, proof, cfg, ctx)
+            fixes.update(correction)
+            compare_audio(item, proof, cfg)
+        edits = {} if fixes.get('canonical45') else edit_copy(
             path, item, cfg, proof, DOWNLOADS, folder, entries, external=external.get(str(item['track'])),
             writer=discovery25_beets.select(db, job['plan'].get('mbid'), raw),
         )
@@ -443,7 +462,7 @@ def prepare(db, job, folder, entries, ctx):
         job['evidence'].append(
             {
                 'track': item['track'],
-                'old': proof['tags'],
+                'old': original_tags,
                 'changes': edits,
                 'repairs43': fixes,
                 'original': raw,
@@ -525,14 +544,16 @@ def process(db, api, ctx, job):
             'Offene Lücken' if plan['missing'] else 'Kein Import nötig',
         )
     auto = db.get('auto') and db.get('tested') == digest(cfg)
-    if (approved and prior != plan['revision']) or not (approved or auto):
+    first_trial = not (approved or auto) and music_auto45.candidate(db, job)
+    if (approved and prior != plan['revision']) or not (approved or auto or first_trial):
         return db.save(job, 'ready', 'Vorschau bereit, Freigabe erforderlich')
     if db.pending():
         raise Review('Vorherigen Auftrag abgleichen')
-    refresh(api, cfg, row)
+    refresh(api, cfg, row, first_trial=first_trial)
+    job[music_auto45.KEY] = first_trial
     body = prepare(db, job, folder, entries, ctx)
     require_window(ctx)
-    refresh(api, cfg, row)
+    refresh(api, cfg, row, first_trial=first_trial)
     if api.plan(row, inventory(DOWNLOADS, folder, cfg))['revision'] != plan['revision']:
         raise Review('Belegung oder Vorschau während der Prüfung geändert')
     for item in job['evidence']:
@@ -547,7 +568,9 @@ def process(db, api, ctx, job):
         if sha256_file(STAGE / job['work'] / backup['copy']) != backup['hash']:
             raise Review('Rücknahmekopie nicht mehr gültig')
     require_window(ctx)
-    job.update(body=body, trial=trial, sent_at=int(time.time()))
+    if first_trial:
+        music_auto45.reserve(db, job, body)
+    job.update(body=body, trial=trial or first_trial, sent_at=int(time.time()))
     db.save(job, 'sending', 'Vor dem Senden dauerhaft vorgemerkt')
     response = api.call('command', data=body)
     job['command'] = positive(response['id'])
@@ -562,12 +585,17 @@ def reconcile(db, api, ctx, job, now):
         if not job['command']:
             return db.save(job, 'uncertain', 'Keine eindeutige Antwort, keine doppelte Übermittlung')
     if api.verify(job):
-        if job.get('manifest40'):
+        if job.get(music_auto45.KEY):
+            music_auto45.physical(job, ctx, db.config)
+        if job.get('manifest40') or job.get('monitor45'):
             from music_orphan_apply40 import physical
 
             physical(api, job, lambda: require_window(ctx))
         job['expires'] = now + db.config['retention_days'] * 86400
         db.save(job, 'verified', 'Trackdateien und Importhistorie bestätigt')
+        if job.get('monitor45'):
+            import music_watch45
+            music_watch45.verified(db, job)
         from imports24_journal import mark_applied
         mark_applied(db,job['id'])
         from imports23 import takeout_verified
@@ -583,10 +611,12 @@ def reconcile(db, api, ctx, job, now):
         elif settings['rescan_artist']:
             rescan_after_import(db, api, ctx, job)
         if job.get('trial') and job['config'] == digest(db.config):
+            activate = music_auto45.may_activate(db, job)
             db.put('tested', job['config'])
-            db.put('auto', True)
-            for (key,) in db.db.execute("SELECT id FROM jobs WHERE status='ready'").fetchall():
-                db.save(db.job(key), 'new', 'Testimport bestätigt, erneute Prüfung vor Übermittlung')
+            db.put('auto', activate)
+            if activate:
+                for (key,) in db.db.execute("SELECT id FROM jobs WHERE status='ready'").fetchall():
+                    db.save(db.job(key), 'new', 'Testimport bestätigt, erneute Prüfung vor Übermittlung')
         ctx['notify']('music-' + job['id'], 'Musikimport bestätigt · ' + job['row']['title'])
     elif settings['immediate_review'] or (
         settings['receipt_timeout'] and now - job['sent_at'] > settings['receipt_timeout']
@@ -643,6 +673,8 @@ def tick(ctx):
                 db.put('error', 'Warteschlange nicht aktualisiert (' + type(exc).__name__ + ')')
                 ctx['notify']('music-queue', db.get('error'), 'critical')
                 return
+        import music_watch45
+        music_watch45.observe(db, ctx, now)
         if not ctx['media_allowed']():
             return
         from helpers23 import recheck_due
@@ -682,7 +714,7 @@ def tick(ctx):
                         process(db, api, ctx, job)
             except Exception as exc:
                 failure(db, job, exc, now)
-                if job['status'] == 'quarantine' and job.get('defect'):
+                if job['status'] == 'quarantine' and job.get('defect') and not job.get(music_auto45.KEY):
                     from music_defects import quarantine
 
                     try:
@@ -709,6 +741,8 @@ def tick(ctx):
             import music_discovery
 
             if music_discovery.transfer_tick(db, api, ctx):
+                return
+            if music_watch45.process_due(db, api, ctx, now):
                 return
             music_batch.tick(db, api, ctx, now)
             if db.get('gapWatches'):
@@ -759,6 +793,7 @@ def overview(db, payload):
         orphan40=db.get('orphan_status40', {}),
         batch43=dict(options=policy(db), report=db.get('report43', {})),
         tested=db.get('tested') == digest(cfg),
+        first_trial45=music_auto45.status(db),
         auto=db.get('auto', False),
         pending=db.pending(),
         workflow=dict(
@@ -822,6 +857,7 @@ def approve_import(db, job, action, payload):
     if action == 'trial':
         if db.get('tested') == digest(cfg) or next(db.jobs("status='trial'", limit=1), None):
             raise Review('Ein Test ist bereits vorgemerkt oder abgeschlossen')
+        db.put(music_auto45.KEY, None)
         db.save(job, 'trial', 'Testimport mit anschließender Automatik vorgemerkt')
     else:
         if db.get('tested') != digest(cfg):
@@ -840,6 +876,12 @@ def _handle(action, payload, ctx):
         import decision25
         with database(ctx) as db:
             return decision25.handle(db,ctx,payload)
+    if action in ('monitor45_status', 'monitor45_save'):
+        import music_watch45
+        with database(ctx, write=action == 'monitor45_save') as db:
+            if action == 'monitor45_save':
+                return music_watch45.configure(db, payload)
+            return music_watch45.status(db)
     if action.startswith('helpers.'):
         import helpers23
         return helpers23.handle(action[8:], payload, ctx)
@@ -908,6 +950,9 @@ def _handle(action, payload, ctx):
                 raise Review('Unbekanntes Lidarr-Ereignis')
             db.put('last', 0)
             return {'ok': True}
+        if action == music_auto45.KEY:
+            music_auto45.configure(db, payload)
+            return overview(db, {})
         if action == 'auto':
             if type(payload.get('enabled')) is not bool or (
                 payload['enabled'] and db.get('tested') != digest(cfg)

@@ -173,6 +173,11 @@ def scan_folder(root, folder, index, guard, *, expanded=False):
         try:
             tags, ms = metadata(root, Path(folder) / name, signature)
             item = match(index, tags, ms, signature[2], guard)
+            if expanded and Path(name).suffix.lower()=='.mp3' and item['action']=='candidate':
+                from music_tags45 import original_release
+                title = original_release(root, Path(folder) / name, signature, tags)
+                if title:
+                    item['canonical_release45'] = title
             records.append(dict(path=name, tags=tags, ms=ms, **item))
         except Exception as exc:
             if expanded and Path(name).suffix.lower()=='.flac':

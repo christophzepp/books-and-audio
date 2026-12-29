@@ -21,6 +21,7 @@ from pathlib import Path
 
 import music_batch43 as batch
 import music_orphans40 as ba
+import music_tags45 as canonical
 from music_audio import Review, norm, sha256_file, stamp
 from music_match43 import Catalog
 from music_orphans40 import check_folder, need, path_root, snapshot, write_line
@@ -69,7 +70,10 @@ def _source_name(name):
     # Keep the ordinary importer's 18-level path limit intact. The read-only
     # archive inventory allows 96 levels followed by one file component.
     need(
-        type(name) is str and name.replace('\u00a0', ' ').isprintable() and len(os.fsencode(name)) <= 4096 and name.count('/') <= 96,
+        type(name) is str
+        and name.replace('\u00a0', ' ').isprintable()
+        and len(os.fsencode(name)) <= 4096
+        and name.count('/') <= 96,
         'Ungültiger Archivpfad',
     )
     for part in name.split('/'):
@@ -156,6 +160,32 @@ def _collect(args, index, counts):
     index.commit()
 
 
+def _project(item, size, index, albums, guard):
+    """Model the proposed copy in memory. All regular album checks still apply."""
+    tags = item['tags']
+    if (
+        item['action'] not in ('unmatched', 'size_hint')
+        or size > canonical.mp3.MAX_BYTES
+        or not (' feat. ' in tags['artist'] or "'" in tags['artist'] or tags['album'].endswith(')'))
+    ):
+        return
+    target = canonical.resolve(albums.db, tags, item['ms'], guard, present=albums.present)
+    if not target:
+        return
+    title = target['release_title']
+    edits = canonical.plan(tags, item['ms'], target, title)
+    projected = canonical.project(tags, edits)
+    resolved = ba.match(index, projected, item['ms'], size, guard)
+    if resolved['action'] == 'candidate' and dict(resolved['target'], release_title=title) == target:
+        item.update(
+            original_action=item['action'],
+            original_tags45=tags,
+            tags=projected,
+            canonical_release45=title,
+            **resolved,
+        )
+
+
 def _group(parent, index, albums, guard, root_dev):
     files, entries = [], {}
     for name, encoded in index.execute(
@@ -175,6 +205,8 @@ def _group(parent, index, albums, guard, root_dev):
                 sha256=row.get('sha256'),
                 **ba.match(index, tags, row['ms'], row['size'], guard),
             )
+            if rel.suffix.lower() == '.mp3':
+                _project(item, row['size'], index, albums, guard)
             entries[name] = row['stamp']
         files.append(dict(path=name, **item))
     # For files directly at the root, each exact filename needs its own
@@ -329,10 +361,31 @@ def _policy(group, items, guard, cfg, options, db):
         return 'protected'
     album = {'title': target['album'], 'albumType': target['kind']}
     names = [item['path'] for item in items]
+    original = []
+    for item in items:
+        if 'original_tags45' not in item:
+            continue
+        if not (cfg.get('tags') and options['repairs'] and options['variations']):
+            return 'corrections_off'
+        source = item['original_tags45']
+        record = canonical.resolve(db, source, item['ms'], guard)
+        t = item['target']
+        if (
+            not record
+            or any(record[k] != t.get(k) for k in ('artistId', 'albumId', 'release', 'track'))
+            or item['canonical_release45'] != record['release_title']
+            or item['tags']
+            != canonical.project(source, canonical.plan(source, item['ms'], record, record['release_title']))
+        ):
+            return 'conflict'
+        original.extend((source['artist'], source['albumartist'], source['album']))
     if (
         not all(_inactive(_source_name(name), guard) for name in names)
         or any(protected(cfg, prefix + '/' + name) for name in names for prefix in ('', cfg['inbox']))
-        or filter_reason(cfg, {'tags': tags}, album, [*names, *(x['target']['title'] for x in items)], count)
+        or any(norm(term) in norm(value) for term in cfg['exclude'] for value in original)
+        or filter_reason(
+            cfg, {'tags': tags}, album, [*names, *original, *(x['target']['title'] for x in items)], count
+        )
     ):
         return 'protected'
     doc = {
@@ -369,7 +422,53 @@ def _source(root, rel, sig):
         need(stamp(os.fstat(file)) == sig, 'Archivquelle bei Prüfung geändert')
 
 
-def _copy(root, item, sig, dest, quiet):
+class _UnconfirmedCopy(Review):
+    """Keep the original and continue only with an unrelated album."""
+
+
+def _canonical_copy(root, rel, item, sig, dest, tolerance):
+    """Read from a pinned, read-only descriptor and exclusively create a new copy."""
+    need(rel.suffix.lower() == '.mp3' and sig[2] <= canonical.mp3.MAX_BYTES, 'Unzulässige MP3-Quelle')
+    with _source(root, rel, sig) as fd, os.fdopen(os.dup(fd), 'rb') as src:
+        data = src.read(sig[2] + 1)
+        need(
+            len(data) == sig[2]
+            and (not item.get('sha256') or hashlib.sha256(data).hexdigest() == item['sha256']),
+            'MP3-Quelle nicht bestätigt',
+        )
+    target = dict(item['target'])
+    target.pop('match43', None)
+    try:
+        prepared, changes = canonical.prepare_bytes(
+            data, item['original_tags45'], item['ms'], target, item['canonical_release45']
+        )
+        need(changes.get('canonical45'), 'Tag-Korrektur nicht bestätigt')
+    except Review as exc:
+        raise _UnconfirmedCopy('Quelle nicht für die Tag-Korrektur geeignet') from exc
+    with dest.open('xb') as copy:
+        os.fchmod(copy.fileno(), 0o600)
+        copy.write(prepared)
+        copy.flush()
+        os.fsync(copy.fileno())
+        before = stamp(os.fstat(copy.fileno()))
+    del data, prepared
+    try:
+        info = canonical.verify_prepared(dest, changes)
+        ms = round(1000 * info['samples'] / info['rate'])
+        need(
+            all(info['tags'].get(k) == item['tags'][k] for k in ba.TAGS)
+            and ba.compatible(info['tags'], ms, item['target'], tolerance),
+            'Tag-Korrektur nicht bestätigt',
+        )
+    except Review as exc:
+        raise _UnconfirmedCopy('Arbeitskopie nicht bestätigt') from exc
+    need(stamp(dest.lstat()) == before and before[:2] != sig[:2], 'Arbeitskopie geändert')
+    with _source(root, rel, sig):
+        pass
+    return changes
+
+
+def _copy(root, item, sig, dest, quiet, tolerance=2000):
     rel = _source_name(item['path'])
     need(
         rel.suffix.lower() in ba.AUDIO
@@ -378,6 +477,8 @@ def _copy(root, item, sig, dest, quiet):
         and shutil.disk_usage(dest.parent).free >= sig[2] + 128 * 1024**2,
         'Datei noch aktiv, nicht unterstützt oder zu wenig freier Speicher',
     )
+    if 'original_tags45' in item:
+        return _canonical_copy(root, rel, item, sig, dest, min(2000, tolerance))
     sha = hashlib.sha256()
     size = 0
     with _source(root, rel, sig) as fd, dest.open('xb') as copy:
@@ -471,8 +572,32 @@ def stage(args, cfg, options, window):
                     need(1 <= len(local.parts) <= 2, 'Albumstruktur nicht bestätigt')
                     file = private / local
                     file.parent.mkdir(mode=0o700, exist_ok=True)
-                    value = _copy(root, item, group['entries'][name], file, max(120, cfg['quiet']))
-                    copied.append({'source': name, 'name': str(local), 'sha256': value})
+                    try:
+                        value = _copy(
+                            root,
+                            item,
+                            group['entries'][name],
+                            file,
+                            max(120, cfg['quiet']),
+                            cfg['tolerance_ms'],
+                        )
+                    except _UnconfirmedCopy:
+                        counts['held'] += 1
+                        write_line(out, {'album': aid, 'status': 'held', 'reason': 'unconfirmed_copy'})
+                        break
+                    if 'original_tags45' in item:
+                        copied.append(
+                            {
+                                'source': name,
+                                'name': str(local),
+                                'sha256': value['canonical45']['sha256'],
+                                'changes': value,
+                            }
+                        )
+                    else:
+                        copied.append({'source': name, 'name': str(local), 'sha256': value})
+                if len(copied) != len(items):
+                    continue
                 approved(items)
                 final = args.destination / package
                 need(not os.path.lexists(final), 'Paketname bereits belegt')

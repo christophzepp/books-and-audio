@@ -53,7 +53,9 @@ def configure(db, p):
         if kind not in KINDS or p.get('owner') is not True:
             raise Review('Exklusive Zuständigkeit für den freigegebenen Eingang bestätigen')
         path = PurePosixPath(folder)
-        for other in [cfg['stage'], cfg['library']] + [
+        monitored = [x['folder'] for x in db.get('monitor45', {}).get('profiles', [])
+                     if x['kind'] != 'sab']
+        for other in [cfg['stage'], cfg['library'], *monitored] + [
             item['folder'] for key, item in inputs.items() if key != name
         ]:
             if path.is_relative_to(other) or PurePosixPath(other).is_relative_to(path):

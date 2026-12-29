@@ -304,6 +304,9 @@ def _mp3(path, job, source, undo):
         return {}
     with path.open('rb') as f:
         header = f.read(10)
+        if header[:4] == b'ID3\x04':
+            from music_repair45 import repair_v24
+            return repair_v24(path, job, source, undo)
         f.seek(max(10, size - 2048))
         tail = f.read(2048)
         if (header[:4] != b'ID3\x03' or header[5] or max(header[6:]) >= 128
@@ -458,6 +461,10 @@ def prepare(args, doc, item, path, job, cfg, current, verify):
     need(snapshot[:2] != signature[:2] and sha256_file(path) == original, 'Arbeitskopie nicht unabhängig')
     remember(job, path, original)
     changes = {}
+    if target.get('match43',{}).get('canonical45'):
+        from music_tags45 import original_release
+        need(original_release(path.parent, path.name, snapshot, item['tags'])
+             == target['match43']['release_title'], 'Ursprünglicher Editionstitel fehlt')
     modify = doc.get('policy43', {}).get('repairs', True) is True and _position(item['tags'], target, current)
     if modify:
         before, prefix = _tags(path, job, snapshot)
