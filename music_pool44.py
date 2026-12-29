@@ -152,9 +152,17 @@ def _inspect(parent, name, path, sig, sha256):
         need(stat.S_ISREG(observed.st_mode) and stamp(observed) == sig, 'changed')
         if not ext:
             ext = _sniff(src.fileno())
+        elif ext == '.wvp':
+            # Require WavPack magic before interpreting this alternate suffix.
+            ext = '.wv' if os.pread(src.fileno(), 4, 0) == b'wvpk' else ''
+        elif ext == '.iso' and os.pread(src.fileno(), 8, 510 * 2048) == b'SACDMTOC':
+            # A disc image is not an individual track and cannot enter automatic import.
+            ext = '.sacd'
         row = _row(path, sig, 'other')
-        if ext in AUDIO:
-            row.update(ext=ext, sniffed=not bool(Path(name).suffix))
+        if ext == '.sacd' and Path(name).suffix.lower() == '.iso':
+            row.update(status='audio_disc', codec='SACD', sniffed=True)
+        elif ext in AUDIO:
+            row.update(ext=ext, sniffed=ext != Path(name).suffix.lower())
             try:
                 row.update(_metadata(src, ext))
             except OSError:
@@ -162,9 +170,9 @@ def _inspect(parent, name, path, sig, sha256):
                 raise
             except Exception as exc:  # noqa: BLE001 - malformed tags raise codec-specific exceptions.
                 row.update(status='unreadable', error=type(exc).__name__)
-            if sha256:
-                src.seek(0)
-                row['sha256'] = hashlib.file_digest(src, 'sha256').hexdigest()
+        if sha256 and row['status'] != 'other':
+            src.seek(0)
+            row['sha256'] = hashlib.file_digest(src, 'sha256').hexdigest()
         need(
             stamp(os.fstat(src.fileno())) == sig
             and stamp(os.stat(name, dir_fd=parent, follow_symlinks=False)) == sig,
@@ -191,7 +199,7 @@ def _walk(fd, root_dev, seen, base='', depth=0):
                 yield _row(path, sig, 'unsafe', error='symlink')
             elif st.st_dev != root_dev:
                 yield _row(path, sig, 'unsafe', error='filesystem')
-            elif not path.isprintable():
+            elif not path.replace('\u00a0', ' ').isprintable():
                 yield _row(path, sig, 'unsafe', error='name')
             elif stat.S_ISDIR(st.st_mode):
                 if st.st_ino in seen or depth >= 96:
@@ -290,7 +298,7 @@ def scan(root, out, *, sha256=False, all_files=False, limit=None, hardlinks=Fals
                 ext = Path(name).suffix.lower()
                 if sig[-1] != 1 and not hardlinks:
                     row = _row(path, sig, 'unsafe', error='hardlink')
-                elif ext not in AUDIO and not (sniff and not ext):
+                elif ext not in AUDIO and not (sniff and ext in ('', '.wvp', '.iso')):
                     row = _row(path, sig, 'other')
                 else:
                     signature = digest([VERSION, sig])
@@ -317,7 +325,7 @@ def scan(root, out, *, sha256=False, all_files=False, limit=None, hardlinks=Fals
                         if stats['examined'] % 50 == 0:
                             db.commit()
             stats[row['status']] += 1
-            if row['status'] in ('audio', 'unreadable'):
+            if row['status'] in ('audio', 'unreadable', 'audio_disc'):
                 size += row['size']
             if row.get('error') in (
                 'directory_changed',

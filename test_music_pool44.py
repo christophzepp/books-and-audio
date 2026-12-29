@@ -54,6 +54,24 @@ class Inventory(unittest.TestCase):
         self.assertEqual(len({row['path'] for row in rows}), len(rows))
         return result, {row['path']: row for row in rows}
 
+    def test_alternate_names_and_audio_image_are_content_checked(self):
+        song = self.audio('album/01.\u00a0Song.wav')
+        (self.root / 'song.wv.wvp').write_bytes(b'wvpk' + b'\0' * 13)
+        (self.root / 'other.wvp').write_bytes(b'text')
+        (self.root / 'video.iso').write_bytes(b'some other data')
+        image = self.root / 'disc.iso'
+        with image.open('wb') as fp:
+            fp.seek(510 * 2048)
+            fp.write(b'SACDMTOC')
+        _, rows = self.scan(sniff=True, all_files=True, sha256=True)
+        self.assertEqual(rows[song.relative_to(self.root).as_posix()]['status'], 'audio')
+        self.assertEqual(rows['song.wv.wvp']['ext'], '.wv')
+        self.assertEqual(rows['song.wv.wvp']['status'], 'unreadable')
+        for other in ('other.wvp', 'video.iso'):
+            self.assertEqual(rows[other]['status'], 'other')
+        self.assertEqual(rows['disc.iso']['status'], 'audio_disc')
+        self.assertEqual(rows['disc.iso']['sha256'], hashlib.sha256(image.read_bytes()).hexdigest())
+
     def test_inventory_tags_and_scope(self):
         name = 'Archiv/Größe/a.WAV'
         p = self.audio(name)

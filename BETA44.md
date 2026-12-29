@@ -18,6 +18,7 @@ python -B -m music_archive44 scan --root /music-archive --inventory /audit/archi
 ```
 
 - Die Inventur nutzt einen lokalen SQLite-Zwischenspeicher neben dem Bericht. Ein erneuter Aufruf setzt die Prüfung fort. `--sha256` liest die Audiodateien zusätzlich vollständig. Für die gesamte Analyse gibt es keine 15-Minuten-Grenze.
+- Mit `--sniff` erkennt die Inventur auch WavPack unter der Endung `.wvp` und weist SACD-Abbilder gesondert aus. Der reguläre Import bleibt auf die freigegebenen Titelformate begrenzt.
 - Nur eine vollständige Inventur erlaubt die Vorbereitung. `music_archive44 stage` benötigt den geprüften Bericht, einen frischen Freigabenachweis mit dessen Prüfsumme, ein aktives Medienfenster, einen separaten Arbeitsordner und `--confirm`. Mit `--album` lässt sich die Probe auf ein Album begrenzen. Der Archivbestand bleibt schreibgeschützt.
 - Die Arbeitskopien durchlaufen anschließend die [reguläre Musikauswahl](BETA43.md), eine Vorschau und einen Probeimport. Erst nach dem Abgleich von Ziel und Tonspur zählt ein Titel als übernommen. Ein Archivscan aktiviert keine dauerhafte Bereinigung.
 

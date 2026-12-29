@@ -69,7 +69,7 @@ def _source_name(name):
     # Keep the ordinary importer's 18-level path limit intact. The read-only
     # archive inventory allows 96 levels followed by one file component.
     need(
-        type(name) is str and name.isprintable() and len(os.fsencode(name)) <= 4096 and name.count('/') <= 96,
+        type(name) is str and name.replace('\u00a0', ' ').isprintable() and len(os.fsencode(name)) <= 4096 and name.count('/') <= 96,
         'Ungültiger Archivpfad',
     )
     for part in name.split('/'):
