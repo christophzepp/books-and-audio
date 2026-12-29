@@ -66,6 +66,30 @@ class TestMaintenance(unittest.TestCase):
         self.now = int(time.time())
         self.incoming = music22.DOWNLOADS / "watch" / "Sample"
 
+    def test_confirmed_sab_identity_mapping_is_not_a_cleanup_root(self):
+        profile = dict(prefix="/in", kind="sabnzbd", category="music")
+        self.db.put("clients", {"sab": profile})
+        self.db.config.update(source="sab", source_profile=profile, category="music")
+        rule = dict(folder="/in", post="", enabled=True)
+        raw = dict(clients={"sab": rule})
+        cfg = imports25.validate(self.db, raw)
+        self.assertEqual(clients.translate(profile, cfg["clients"]["sab"], "/in/music/disc"), "/in/music/disc")
+        for path in ("/in", "/other/album", "/in/../escape"):
+            with self.assertRaises(Review):
+                clients.translate(profile, rule, path)
+        for extra in (dict(watch=["/in"]), dict(trash="/in"), dict(clients={"sab": dict(rule, post="books")})):
+            with self.assertRaises(Review):
+                imports25.validate(self.db, raw | extra)
+        for change in (dict(category="books"), dict(source="other"), dict(source_profile={})):
+            with patch.dict(self.db.config, change), self.assertRaises(Review):
+                imports25.validate(self.db, raw)
+        for change in (dict(prefix="/remote"), dict(kind="transmission"), dict(category="")):
+            other = profile | change
+            self.db.put("clients", {"sab": other})
+            self.db.config.update(source_profile=other)
+            with self.assertRaises(Review):
+                imports25.validate(self.db, raw)
+
     def call(self, action, **kw):
         return imports23.handle(self.db, self.api, self.ctx, "care." + action, kw)
 

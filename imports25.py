@@ -179,7 +179,21 @@ def validate(db, raw):
             and (not rule["post"].isprintable() or len(rule["post"]) > 120)
         ):
             raise Review("Clientzuordnung prüfen")
-        relative(rule["folder"], db.config["inbox"])
+        # SAB can expose the same completed root as Lidarr. This is a
+        # translation base only. Actual job paths still require a strict
+        # descendant; do not extend this exception to any cleanup target.
+        profile = profiles[name]
+        if (
+            rule["folder"] == db.config["inbox"] == profile.get("prefix")
+            and name == db.config.get("source")
+            and profile == db.config.get("source_profile")
+            and profile.get("kind") == "sabnzbd"
+            and profile.get("category") and profile["category"] == db.config.get("category")
+            and not rule["post"]
+        ):
+            relative(rule["folder"], "/")
+        else:
+            relative(rule["folder"], db.config["inbox"])
     if v["soularr"]:
         origin(v["soularr"])
         relative(v["soul_local"], db.config["inbox"])
