@@ -5,6 +5,7 @@ Importarr config.py/takeout.py. A queue ID is not a permanent source identity.
 Action requests include both profile/row and file snapshots.
 """
 
+import hashlib
 import os
 import re
 import time
@@ -267,6 +268,30 @@ def files(db, api, ctx, p):
     return selected
 
 
+def source_sha256(ctx, root, rel, expected):
+    """Pin only the chosen queue file. Never read every candidate during listing."""
+    check_window(ctx)
+    sha = hashlib.sha256()
+    with opened(root, rel) as fd:
+        if stamp(os.fstat(fd)) != expected or not 0 < expected[2] <= 2**30:
+            raise Review("Quelldatei geändert, leer oder zu groß.")
+        remaining = expected[2]
+        while remaining:
+            block = os.read(fd, min(remaining, 512 * 1024))
+            if not block:
+                raise Review("Quelldatei während der Prüfung verkürzt.")
+            sha.update(block)
+            remaining -= len(block)
+        if os.read(fd, 1) or stamp(os.fstat(fd)) != expected:
+            raise Review("Quelldatei während der Prüfung geändert.")
+    # The descriptor may still refer to the old inode after a replacement.
+    with opened(root, rel) as fd:
+        if stamp(os.fstat(fd)) != expected:
+            raise Review("Quelldatei während der Prüfung ersetzt.")
+    check_window(ctx)
+    return sha.hexdigest()
+
+
 def handle(db, api, ctx, action, p):
     if action == "roots":
         return dict(roots=roots())
@@ -287,5 +312,9 @@ def handle(db, api, ctx, action, p):
         item = next((x for x in files(db, api, ctx, p) if digest(x) == p.get("key")), None)
         if p.get("confirm") is not True or not item:
             raise Review("Aktuelle Quelldatei auswählen.")
+        from music22 import DOWNLOADS
+
+        rel = relative(item["path"], db.config["inbox"])
+        item["source_sha256"] = source_sha256(ctx, DOWNLOADS, rel, item["stamp"])
         return queue(db, [item], "Warteschlangenprüfung", digest(db.config), "reassign")
     raise Review("Unbekannte Kataloganfrage.")

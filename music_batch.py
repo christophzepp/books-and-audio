@@ -330,6 +330,18 @@ def unmapped(db, api, ctx, p, *, groups=None):
 
 
 def validate(db, api, ctx, task, *, groups=None):
+    root, rel = _validate_snapshot(db, api, ctx, task, groups=groups)
+    if task['source'] == 'reassign':
+        from imports25_review import source_sha256
+
+        file = task['file']
+        if source_sha256(ctx, root, rel, file['stamp']) != file['source_sha256']:
+            raise Review('Dateiinhalt geändert. Neue Auswahl erforderlich.')
+    return root, rel
+
+
+def _validate_snapshot(db, api, ctx, task, *, groups=None):
+    """Validate metadata and admission. Callers must also verify the selected bytes."""
     from music22 import DOWNLOADS, LIBRARY
     from music_clients import require_complete
     from imports24 import guard
@@ -353,7 +365,11 @@ def validate(db, api, ctx, task, *, groups=None):
         base=str(root)
     elif task['source']=='reassign':
         from imports25_review import files
-        if file not in files(db,api,ctx,file):
+        selected = file.copy()
+        expected = selected.pop('source_sha256', None)
+        if not isinstance(expected, str) or len(expected) != 64:
+            raise Review('Inhaltsnachweis fehlt. Datei neu auswählen.')
+        if selected not in files(db, api, ctx, selected):
             raise Review('Warteschlangendatei wurde inzwischen geändert.')
         root,base=DOWNLOADS,cfg['inbox']
     elif task['source'] == 'library':
@@ -450,7 +466,8 @@ def submit(db, ctx, row, p):
 
 
 def work(db, api, ctx, task):
-    root, rel = validate(db, api, ctx, task)
+    # copy_checked computes the content digest while copying. Do not read twice.
+    root, rel = _validate_snapshot(db, api, ctx, task)
     row = meta.create(db, rel.name, task['file']['stamp'][2])
     if task['source'] == 'read':
         row.update(source='library')
@@ -462,6 +479,8 @@ def work(db, api, ctx, task):
     path = meta.path_of(row)
     try:
         sha = copy_checked(root, rel, path, task['file']['stamp'])
+        if task['source'] == 'reassign' and sha != task['file']['source_sha256']:
+            raise Review('Dateiinhalt geändert. Neue Auswahl erforderlich.')
     except Exception:
         if path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1:
             path.unlink()

@@ -1,5 +1,7 @@
 """Integrated correction and source verification. No external traffic."""
 
+import hashlib
+import os
 import unittest
 from unittest.mock import patch
 
@@ -14,7 +16,7 @@ import music_metadata as meta
 import test_imports24_matching as f
 import test_imports25 as fixture
 import test_music22 as codec
-from music_audio import Review, digest
+from music_audio import Review, digest, stamp
 
 
 class Sources(unittest.TestCase):
@@ -24,7 +26,29 @@ class Sources(unittest.TestCase):
     age = fixture.TestMaintenance.age
     call = fixture.TestMaintenance.call
 
+    def _coarse_time(self):
+        # A same-inode rewrite can share the previous ctime tick on overlayfs.
+        def frozen(st):
+            snapshot = stamp(st)
+            snapshot[4] = 100
+            return snapshot
+
+        for module in ("music_audio", "music_batch", "imports25_review", "imports23_inventory"):
+            self.enterContext(patch(module + ".stamp", frozen))
+
+    def _offer(self, *, sibling=False):
+        self.queue()
+        sample = self.sample()
+        if sibling:
+            self.sample("other.flac")
+        offered = self.call("review.rows")["rows"][0]
+        ref = dict(id=14, proof=offered["proof"])
+        files = self.call("review.files", **ref)["items"]
+        key = next(x["key"] for x in files if x["path"].endswith("/test.flac"))
+        return sample, dict(**ref, key=key, confirm=True)
+
     def test_unknown_artist_row_and_change_denial(self):
+        self._coarse_time()
         old = self.queue()
         sample = self.sample()
         row = self.api.queue.return_value[0]
@@ -50,11 +74,74 @@ class Sources(unittest.TestCase):
         self.assertEqual(root / rel, sample)
         sample.write_bytes(b"changed")
         self.age(sample)
-        with self.assertRaises(Review):
+        self.assertEqual(music_batch.stamp(sample.stat()), task["file"]["stamp"])
+        with self.assertRaisesRegex(Review, "Dateiinhalt"):
             music_batch.validate(self.db, self.api, self.ctx, task)
         row.update(downloadId="substituted")
         with self.assertRaises(Review):
             self.call("review.files", **ref)
+
+    def test_hash_only_selected_file_then_reuse_copy_hash(self):
+        with patch.object(imports25_review, "source_sha256", wraps=imports25_review.source_sha256) as read:
+            sample, payload = self._offer(sibling=True)
+            read.assert_not_called()
+            self.call("review.stage", **payload)
+            read.assert_called_once()
+            task = self.db.get("batch")[0]
+            self.assertEqual(task["file"]["source_sha256"], hashlib.sha256(b"fixture").hexdigest())
+            self.assertEqual(read.call_args.args[1] / read.call_args.args[2], sample)
+            with patch.object(meta, "inspect", side_effect=lambda db, row: row):
+                row = music_batch.work(self.db, self.api, self.ctx, task)
+            read.assert_called_once()
+            self.assertEqual(row["hash"], task["file"]["source_sha256"])
+
+    def test_no_grandfathering_of_unpinned_reassignments(self):
+        _, payload = self._offer()
+        self.call("review.stage", **payload)
+        task = self.db.get("batch")[0]
+        del task["file"]["source_sha256"]
+        with patch.object(music_batch, "copy_checked", side_effect=AssertionError):
+            for check in (music_batch.validate, music_batch.work):
+                with self.assertRaisesRegex(Review, "Inhaltsnachweis"):
+                    check(self.db, self.api, self.ctx, task)
+
+    def test_swap_between_snapshot_and_copy_cannot_publish(self):
+        self._coarse_time()
+        sample, payload = self._offer()
+        self.call("review.stage", **payload)
+        task = self.db.get("batch")[0]
+        copy = music_batch.copy_checked
+
+        def changed(*args):
+            sample.write_bytes(b"changed")
+            self.age(sample)
+            self.assertEqual(music_batch.stamp(sample.stat()), task["file"]["stamp"])
+            return copy(*args)
+
+        with patch.object(music_batch, "copy_checked", side_effect=changed), \
+                patch.object(meta, "store", side_effect=AssertionError):
+            with self.assertRaisesRegex(Review, "Dateiinhalt"):
+                music_batch.work(self.db, self.api, self.ctx, task)
+        self.assertFalse(self.db.get("staged", {}))
+        self.assertEqual(list(music22.STAGE.iterdir()), [])
+        self.assertEqual(sample.read_bytes(), b"changed")
+
+    def test_replacement_during_confirmation_is_not_enqueued(self):
+        sample, payload = self._offer()
+        read = os.read
+
+        def changed(fd, count):
+            block = read(fd, count)
+            if block == b"fixture":
+                sample.unlink()
+                sample.write_bytes(b"changed")
+                self.age(sample)
+            return block
+
+        with patch("imports25_review.os.read", side_effect=changed):
+            with self.assertRaises(Review):
+                self.call("review.stage", **payload)
+        self.assertFalse(self.db.get("batch", []))
 
     def test_queue_quality_comparison_includes_external_and_warning_entries(self):
         self.queue()
