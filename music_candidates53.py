@@ -53,7 +53,15 @@ def _groups(db, ids):
         if not rows[0]['cnt'] or tuple(count) != (rows[0]['cnt'],)*2:
             continue
         meta = db.execute('SELECT SecondaryTypes FROM Albums WHERE Id=?',(rows[0]['aid'],)).fetchone()[0]
-        types = json.loads(meta or '[]')
+        try:
+            raw = json.loads(meta or '[]')
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(raw, list):
+            continue
+        types = [x.get('name') if isinstance(x,dict) else x for x in raw]
+        if not all(isinstance(x,str) and x.strip() for x in types) or len(types) != len(set(types)):
+            continue
         for t in rows:
             if all(valid(t[k]) for k in ('rel','rec','ft','gid','artid')) and t['ms'] and not t['file']:
                 for k in (t['rec'], t['ft']):

@@ -65,6 +65,19 @@ class Evidence(unittest.TestCase):
         self.e['ms']=198200
         self.assertEqual(self.result()[0],'duration')
 
+    def test_structured_secondary_types_from_lidarr_export(self):
+        import json
+        with sqlite3.connect(self.ref) as c:
+            for raw in ([dict(id=1,name="Compilation")], ["Compilation"], [dict(id=1)], ["Demo","Demo"]):
+                c.execute("UPDATE Albums SET SecondaryTypes=?",(json.dumps(raw),))
+                c.commit()
+                reason,row=self.result()
+                if raw in ([dict(id=1,name="Compilation")], ["Compilation"]):
+                    self.assertEqual(row["typ"],["Compilation"])
+                else:
+                    self.assertIsNone(row)
+        c.close()
+
     def test_partial_and_nonofficial_reference(self):
         c=sqlite3.connect(self.ref)
         for sql in ('UPDATE AlbumReleases SET TrackCount=2',

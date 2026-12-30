@@ -45,7 +45,7 @@ from music_recognition52 import normalize
 ARCHIVE = Path('/music-archive')
 VA = '89ad4ac3-39f7-470e-963a-56509c546377'
 IDS = ('mbid', 'gid', 'ver', 'tid', 'rec')
-TYPES = {'Compilation', 'Live', 'Soundtrack', 'DJ-mix', 'Mixtape/Street'}
+TYPES = {'Compilation', 'Live', 'Soundtrack', 'DJ-mix', 'Mixtape/Street', 'Demo'}
 ARTIST_FIELDS = ('id', 'artistName', 'foreignArtistId', 'path', 'qualityProfileId',
                  'metadataProfileId', 'monitored', 'monitorNewItems', 'tags',
                  'rootFolderPath', 'useAlbumArtistFolder')
@@ -72,7 +72,7 @@ def _validate(v):
     need(not v.get('song') or normalize(_name(v['song'])) == normalize(p['song']),
          'Titel widerspricht der bestätigten Aufnahme')
     need((v.get('typ') is None or type(v['typ']) is list)
-         and not set(v.get('typ') or []) - TYPES, 'Ausgabeart unklar')
+         and all(isinstance(x, str) and x in TYPES for x in (v.get('typ') or [])), 'Ausgabeart unklar')
     need(('track_artist' in p) == ('track_mbid' in p), 'Unvollständige Interpretenangabe')
     performer = _uuid(p.get('track_mbid', v['mbid']))
     name = _name(p.get('track_artist', v['artist']))
@@ -94,6 +94,8 @@ def _validate(v):
         need(type(known) is list and len(known) == 2 and positive(known[0]) and known[1] == v['artist']
              and not v.get('new_artist'), 'Bekannter Künstler stimmt nicht überein')
     alt = 'original_ver' in v or 'original_tid' in v
+    if 'Demo' in (v.get('typ') or []):
+        need(not alt, 'Eine Demo erfordert die genaue Ausgabe')
     if alt:
         for k in ('original_ver', 'original_tid'):
             need(v[k] == '' or _uuid(v[k]), 'Ursprüngliche Ausgabe nicht eindeutig')
