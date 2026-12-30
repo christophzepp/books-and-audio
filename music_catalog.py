@@ -3,6 +3,7 @@
 from pathlib import PurePosixPath
 import time
 
+from music_activation53 import intake_formats
 from music_audio import AUDIO, Review, digest, norm, relative
 from music_lidarr import positive
 
@@ -17,7 +18,7 @@ def unassigned(cfg, api):
             raise Review('Lidarr liefert trotz Filter bereits zugeordnete Dateien')
         path = PurePosixPath(f['path'])
         relative(f['path'], cfg['library'])
-        if path.suffix.lower() not in AUDIO and not (path.suffix.lower() == '.wav' and 'wav' in cfg.get('formats', [])):
+        if path.suffix.lower() not in AUDIO and not (path.suffix.lower() == '.wav' and 'wav' in intake_formats(cfg)):
             continue
         if str(path.parent) == cfg['library']:
             continue

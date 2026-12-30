@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from music_activation53 import intake_formats
 from music_audio import IMPORT_AUDIO as AUDIO, RULE, Retry, Review, digest, norm, relative
 
 
@@ -397,7 +398,7 @@ def compare(cfg, row, entries, album, artist, release, tracks, files, preview, p
                 raise Review('Fehlende Aufnahme-ID oder Laufzeit')
             if any(norm(term) in norm(name + ' ' + t['title']) for term in cfg['exclude']):
                 raise Review('Vom automatischen Import ausgeschlossen')
-            if Path(name).suffix[1:].lower() not in cfg['formats']:
+            if Path(name).suffix[1:].lower() not in intake_formats(cfg):
                 raise Review('Format nicht aktiviert')
             old = existing.get(t.get('trackFileId'))
             if bool(old) != bool(t.get('hasFile')) or bool(old) != bool(t.get('trackFileId')):

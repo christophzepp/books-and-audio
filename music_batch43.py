@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import time
 
+from music_activation53 import intake_formats
 import music_orphans40 as ba
 from music_orphans40 import check_folder, need, norm, opened, position, stamp, Review
 
@@ -158,7 +159,7 @@ def reason(doc, items, cfg, options, guard, db):
         tids.add(t['track'])
         terms = norm(' '.join([t['title'],t['album'],x['path'],x['tags'].get('album',''),
                                x['tags'].get('title',''),t.get('match43',{}).get('release_title','')]))
-        if (Path(x['path']).suffix.lower()[1:] not in cfg['formats']
+        if (Path(x['path']).suffix.lower()[1:] not in intake_formats(cfg)
                 or any(norm(term) in terms for term in cfg['exclude'])):
             return 'filter'
     rows = db.execute("""SELECT t.Id FROM Tracks t JOIN AlbumReleases r ON t.AlbumReleaseId=r.Id

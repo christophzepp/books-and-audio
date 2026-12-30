@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 import ai22
+from music_activation53 import intake_formats
 import music22
 import music_blocks32
 import music_routes52
@@ -966,7 +967,7 @@ def _probe_job(db, api, ctx, job, row):
         if rel.suffix.lower() not in AUDIO:
             continue
         need(
-            '.books-audio-trash50' not in rel.parts and rel.suffix.lower()[1:] in cfg['formats'],
+            '.books-audio-trash50' not in rel.parts and rel.suffix.lower()[1:] in intake_formats(cfg),
             'Gesperrtes Format oder Pfad',
         )
         files[str(rel)] = sig

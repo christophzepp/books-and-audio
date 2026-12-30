@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import time
 
+from music_activation53 import intake_formats
 from music_audio import (
     Review,
     copy_checked,
@@ -168,7 +169,7 @@ def tidarr(db, event):
         and isinstance(files, list)
         and 1 <= len(files) <= min(cfg['max_tracks'], 250)
         and all(
-            isinstance(f, str) and f.isprintable() and Path(f).suffix.lower()[1:] in cfg['formats']
+            isinstance(f, str) and f.isprintable() and Path(f).suffix.lower()[1:] in intake_formats(cfg)
             for f in files
         )
         and len(set(files)) == len(files)
@@ -292,7 +293,7 @@ def inspect_folder(db, api, ctx, name, *, preview=False):
         for filename, proof in sorted(entries.items()):
             if guard(cfg,absolute / filename) or any((absolute/filename).is_relative_to(h) for h in held):
                 continue
-            if Path(filename).suffix[1:].lower() not in cfg['formats'] and Path(filename).suffix.lower() not in extra:
+            if Path(filename).suffix[1:].lower() not in intake_formats(cfg) and Path(filename).suffix.lower() not in extra:
                 continue
             if any(norm(term) in norm(filename) for term in cfg['exclude']):
                 continue
@@ -406,7 +407,8 @@ def manual(db, api, ctx, p, root, rel):
         st = os.fstat(fd)
     if st.st_mtime > time.time() - db.config['quiet']:
         raise Review('Ruhezeit noch nicht erreicht')
-    if rel.suffix.lower() not in ('.mp3', '.flac') and rel.suffix.lower() not in allowed(db):
+    if (rel.suffix.lower() not in ('.mp3', '.flac') and rel.suffix.lower()[1:] not in intake_formats(db.config)
+            and rel.suffix.lower() not in allowed(db)):
         raise Review('Format nicht für den Musikimport freigegeben')
     item = dict(path=path, stamp=stamp(st))
     source = 'read' if p.get('source') == 'library' else 'manual'

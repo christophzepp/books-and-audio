@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 import stat
 import time
 
+from music_activation53 import intake_formats
 from music_audio import Review, digest, mounted, opened, relative, stamp
 from music_batch import check_window
 from imports24 import guard
@@ -110,7 +111,7 @@ def inspect(db, api, ctx, p):
                         if stat.S_ISDIR(st.st_mode):
                             pending.append(path)
                             continue
-                        category = kind(entry.name, cfg['formats'], st.st_mode)
+                        category = kind(entry.name, intake_formats(cfg), st.st_mode)
                         if category in ('extra', 'unknown') and cleanup._matches(entry.name.lower(), custom):
                             category = 'custom'
                         counts[category] += 1

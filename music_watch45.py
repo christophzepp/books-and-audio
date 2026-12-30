@@ -6,6 +6,7 @@ import secrets
 import stat
 import time
 
+from music_activation53 import intake_formats
 import music22
 import music_blocks32
 import music_pipeline46 as pipeline
@@ -195,7 +196,7 @@ def _snapshot(db, p, rel):
         if p['kind'] != 'tidarr':
             need(all(norm(v) != 'tidarr' for v in item.parts), 'Tidarr-Auftrag erfordert einen Musikbeleg')
         if item.suffix.lower() in AUDIO:
-            need(item.suffix.lower()[1:] in cfg['formats'], 'Format nicht aktiviert')
+            need(item.suffix.lower()[1:] in intake_formats(cfg), 'Format nicht aktiviert')
             audio[str(item)] = signature
     return digest([folder, entries]), audio
 

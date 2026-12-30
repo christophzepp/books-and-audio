@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from music_activation53 import intake_formats
 from imports24_upstream import next_run, should_send
 from music_audio import Review, digest, norm
 from third_party.imports import lidarr_api
@@ -331,7 +332,7 @@ def compare_downloads(db, rows, report):
         if not isinstance(name, str):
             name = ""
         rank = quality_rank(name)
-        if not any(name.lower().startswith(fmt) for fmt in db.config["formats"]):
+        if not any(name.lower().startswith(fmt) for fmt in intake_formats(db.config)):
             rank = 0
         groups.setdefault(target, []).append((rank, name[:64], item))
     for target, group in groups.items():

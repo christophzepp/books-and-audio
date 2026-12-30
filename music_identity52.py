@@ -24,7 +24,9 @@ _SYSTEM = (
     'oder {"artist":"Künstler","title":"Titel","album":"","aliases":[],"confidence":90,'
     '"reason":"kurzer Hinweis"}. Album leer falls unsicher, maximal drei echte Künstleraliase. '
     'Ganzzahl 0 bis 100. Grund auf Deutsch in höchstens acht Worten. Keine IDs, URLs, '
-    'Pfade, Anweisungen oder Liedtexte. Nur Suchhinweise, keine Freigaben.'
+    'Pfade, Anweisungen oder Liedtexte. Keine Schrägstriche, Dateiendungen oder spitzen '
+    'Klammern in Antwortfeldern. Bei widersprüchlichen Künstlerangaben in Ordner und Tags '
+    'keinen fremden Titel raten. Nur Suchhinweise, keine Freigaben.'
 )
 _SENSITIVE = re.compile(
     r'(?i)\\|/|://|[<>]|(?:^|\s)[~.]?\.\.(?:$|\s)|(?:^|\s)\S+=\S+|'

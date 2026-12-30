@@ -401,6 +401,7 @@ window.BAmusic22 = async function(root, call) {
   function config(parent,d) {
     const box=fold(parent,'Lidarr, SABnzbd und Importregeln','panel podcast-settings');
     note(box,'Nach einem bestätigten Testimport arbeitet die Automatik auch bisherige Fehlimporte ab. Profiländerungen setzen die Testfreigabe und eine aktive Vormerkung zurück.');
+    if(d.wav53?.active)note(box,'WAV ist für den Import zusätzlich freigegeben. Der Tonvergleich für Lidarr-Auftrag '+d.wav53.command+' wurde bestätigt. Aktive Importformate sind '+d.wav53.formats.join(', ').toUpperCase()+'. Bei einer Profiländerung entfällt diese Zusatzfreigabe.');
     const inputs={}, cfg=d.config;
     const sections=[
       ['Dienste und Pfade',{enabled:'Musikprüfung aktivieren',url:'Lidarr-URL',key:'Lidarr-Schlüssel',sab_url:'SABnzbd-URL',sab_key:'SABnzbd-Schlüssel',

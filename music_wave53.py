@@ -118,8 +118,9 @@ def _parse(stream):
             tag, codes = _id3(value)
             for key, code in codes.items():
                 need(ids.setdefault(key, code) == code, 'Widersprüchliche WAV-Kennungen')
-            if 'track' in codes:
-                active = (value, tag)
+            if name == b'id3 ':
+                # Never borrow an older tag's recording for a newer title.
+                active = (value, tag) if 'track' in codes else None
     need(blocks[:3] == [b'ID32', b'id3 ', b'dest'] and all(k in (b'id3 ', b'LIST') for k in blocks[3:])
          and active is not None, 'WAV-Aufnahme oder Blockfolge nicht eindeutig')
     return Legacy(offset, tail, active[0], ids['track'], active[1], round(samples_size * 1000 / byte_rate))

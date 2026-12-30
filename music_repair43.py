@@ -15,6 +15,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from music_activation53 import intake_formats
 from music_audio import (
     Review,
     copy_checked,
@@ -481,7 +482,7 @@ def prepare(args, doc, item, path, job, cfg, current, verify):
          and all(type(target[k]) is int and target[k] > 0 for k in ('artistId', 'albumId', 'release', 'track', 'ms'))
          and all(job['row'][k] == target[k] for k in ('artistId', 'albumId'))
          and job['config'] == digest(cfg) and cfg['enabled'] and cfg['gate_confirmed']
-         and path.suffix == Path(name).suffix.lower() and path.suffix[1:] in cfg['formats'],
+         and path.suffix == Path(name).suffix.lower() and path.suffix[1:] in intake_formats(cfg),
          'Ziel oder Importfreigabe nicht bestätigt')
     tolerance = min(2000, cfg['tolerance_ms'])
     need(compatible(item['tags'], item['ms'], target, tolerance), 'Zuordnung des Manifests nicht bestätigt')

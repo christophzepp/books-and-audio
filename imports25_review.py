@@ -10,6 +10,7 @@ import re
 import time
 from pathlib import Path, PurePosixPath
 
+from music_activation53 import intake_formats
 from imports24 import guard
 from music_audio import Review, digest, inventory, mounted, opened, relative, stamp
 from music_batch import check_window, queue
@@ -52,7 +53,7 @@ def tag_file(db, ctx, alias, name):
     root = mounted(BASE / alias)
     rel = relative("/" + name, "/")
     if guard(db.config, root / rel) or rel.suffix.lower() not in (
-        {"." + x for x in db.config["formats"]} | allowed(db)
+        {"." + x for x in intake_formats(db.config)} | allowed(db)
     ):
         raise Review("Datei geschützt oder Format nicht freigegeben.")
     with opened(root, rel) as fd:
@@ -248,7 +249,7 @@ def files(db, api, ctx, p):
     selected = []
     for name, value in sorted(entries.items()):
         path = str(PurePosixPath(row["outputPath"]) / name)
-        if guard(cfg, path) or Path(name).suffix[1:].lower() not in cfg["formats"]:
+        if guard(cfg, path) or Path(name).suffix[1:].lower() not in intake_formats(cfg):
             continue
         selected.append(
             dict(

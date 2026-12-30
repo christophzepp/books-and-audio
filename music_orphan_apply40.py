@@ -15,6 +15,7 @@ import secrets
 import sqlite3
 import time
 
+from music_activation53 import intake_formats
 import music22
 from music_audio import (
     IMPORT_AUDIO as AUDIO, Review, copy_checked, digest, mounted, norm, opened, relative, sha256_file, stamp,
@@ -148,7 +149,7 @@ def identify(api, cfg, target, choices):
         tags = item.get('tags', {})
         terms = [v for v in (album['title'], t['title'], item['path'], tags.get('album'), tags.get('title'),
                              data.get('match43',{}).get('release_title')) if v]
-        need(Path(item['path']).suffix.lower()[1:] in cfg['formats']
+        need(Path(item['path']).suffix.lower()[1:] in intake_formats(cfg)
              and not any(norm(term) in norm(' '.join(terms)) for term in cfg['exclude'])
              and not filter_reason(cfg, artist, album, terms, len(tracks)),
              'Importfilter der Anwendung')

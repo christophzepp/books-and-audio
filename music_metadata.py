@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 
+from music_activation53 import intake_formats
 from music_audio import (
     AUDIO,
     Review,
@@ -97,7 +98,8 @@ def relative_entry(row):
 def create(db, name, limit, *, destination=''):
     from imports25_audio import allowed
     ext = Path(name).suffix.lower()
-    if (ext not in AUDIO and ext not in allowed(db)) or not 1 <= limit <= min(db.config['max_mb'] * 1048576, 2**30):
+    if (ext not in AUDIO and ext[1:] not in intake_formats(db.config) and ext not in allowed(db)
+            or not 1 <= limit <= min(db.config['max_mb'] * 1048576, 2**30)):
         raise Review('Ein freigegebenes Audioformat bis zum konfigurierten Limit wählen')
     if shutil.disk_usage(stage()).free < 2 * limit + 128 * 1048576:
         raise Review('Nicht genügend freier Speicher für unabhängige Kopien')
@@ -354,7 +356,7 @@ def propose(db, api, row, p):
     quality = api.get('qualityprofile/' + str(positive(artist['qualityProfileId'])))
     upgrade(quality, None, choice['quality'])
     from imports25_audio import allowed
-    if (row['ext'][1:] not in cfg['formats'] and row['ext'] not in allowed(db)) or any(
+    if (row['ext'][1:] not in intake_formats(cfg) and row['ext'] not in allowed(db)) or any(
         norm(term) in norm(row['name'] + ' ' + track['title']) for term in cfg['exclude']
     ):
         raise Review('Datei entspricht einem Ausschlussfilter')

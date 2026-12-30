@@ -2,6 +2,7 @@
 
 import pgmodules31
 import music_auto45
+import music_activation53
 import music_blocks32 as blocks
 import contextlib
 import csv
@@ -100,12 +101,15 @@ class Store:
         CREATE TABLE IF NOT EXISTS proofs(key TEXT PRIMARY KEY, result TEXT);
         """)
         self.config = DEFAULT | self.get('config', {})
+        music_activation53.bind(self)
 
     def get(self, k, default=None):
         row = self.db.execute('SELECT v FROM meta WHERE k=?', (k,)).fetchone()
         return json.loads(row[0]) if row else default
 
     def put(self, k, v):
+        if k in ('config', 'tested'):
+            music_activation53.revoke(self)
         # A pause or profile/filter reset revokes a prior one-shot, even when
         # the previous profile is later restored byte for byte.
         if k == 'auto' and v is False:
@@ -854,6 +858,7 @@ def overview(db, payload):
         )
     return dict(
         config={k: cfg[k] for k in DEFAULT},
+        wav53=music_activation53.status(cfg),
         has_key=bool(cfg.get('secret')),
         has_sab=bool(cfg.get('sab_secret')),
         version=db.get('version'),

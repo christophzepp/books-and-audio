@@ -187,6 +187,10 @@ class LegacyWav(unittest.TestCase):
         self.assertRaises(au.Review, copier.repair_wave, self.piece, self.sha, REC)
         self.assertEqual(au.sha256_file(self.piece), self.sha)
 
+    def test_only_the_last_regular_id3_can_supply_the_recording(self):
+        for tail in (trailer(initial=REC, final=None), trailer() + riff(b'id3 ', id3(None))):
+            self.assertRaises(au.Review, legacy.probe, io.BytesIO(raw_wav(tail)))
+
     def test_atomic_failure_and_corruption(self):
         before = pcm(self.piece)
         with patch.object(au, 'verify_copy', side_effect=[before, dict(before, pcm='changed')]):

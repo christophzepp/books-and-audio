@@ -10,6 +10,7 @@ import re
 import secrets
 import time
 
+from music_activation53 import intake_formats
 from imports23 import OPTIONS
 import imports24
 import music_routes52 as routes
@@ -251,7 +252,7 @@ def recovery_file(db, api, ctx, key, index):
     name = job['input_files'][index]
     if digest(entries) != job['input_snapshot'] or name not in entries:
         raise Review('Der fehlgeschlagene Download hat sich geändert')
-    if PurePosixPath(name).suffix.lower()[1:] not in db.config['formats']:
+    if PurePosixPath(name).suffix.lower()[1:] not in intake_formats(db.config):
         raise Review('Dateiformat nicht freigegeben')
     folder = job['row']['outputPath']
     return dict(

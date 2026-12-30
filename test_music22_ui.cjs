@@ -30,6 +30,7 @@ async function call(action,data){
     return call('status');
   }
   if(action==='status')return {
+    wav53:{active:true,command:638,formats:['mp3','flac','wav']},
     first_trial45:trial,
     batch43:{options:{collections:true,variations:true,fingerprints:true,repairs:true},
       report:{at:1767000000,verified:7,ai:{held:1,suggestions:1,assessed:3,
@@ -49,6 +50,7 @@ async function call(action,data){
   const root=new Element('main');
   await ui.window.BAmusic22(root,call);
   assert.deepEqual(calls.map(c=>c[0]),['status']);
+  assert.ok(root.nodes().some(n=>n.textContent.includes('Lidarr-Auftrag 638')&&n.textContent.includes('MP3, FLAC, WAV')));
   assert.ok(root.nodes().some(n=>n.textContent==='3 am Ziel bestätigte Titel'));
   const button=text=>root.nodes().find(n=>n.tagName==='button'&&n.textContent===text);
   assert.ok(root.nodes().some(n=>n.textContent.includes('<img onerror=alert()>')));
