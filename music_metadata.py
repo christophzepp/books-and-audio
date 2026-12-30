@@ -355,6 +355,9 @@ def propose(db, api, row, p):
         raise Review('Lidarr meldet eine andere Albumfassung oder Trackposition')
     quality = api.get('qualityprofile/' + str(positive(artist['qualityProfileId'])))
     upgrade(quality, None, choice['quality'])
+    if source.suffix.lower() == '.mp3':
+        from music_bitrate54 import quality_name
+        quality_name(source)
     from imports25_audio import allowed
     if (row['ext'][1:] not in intake_formats(cfg) and row['ext'] not in allowed(db)) or any(
         norm(term) in norm(row['name'] + ' ' + track['title']) for term in cfg['exclude']

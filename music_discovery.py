@@ -471,7 +471,13 @@ def lidarr_preview(api, cfg, p):
         raise Review('Kein eindeutiger neuer Eintrag')
     record=matches[0]
     artist_id=record['artistId']
-    known=[a for a in artist_rows(api) if a.get('foreignArtistId')==artist_id]
+    # Keep custom discovery adapters in charge of their own validation.
+    # In particular the archive adapter checks every artist path and release.
+    from music_lookup54 import select
+    from music_lidarr import Lidarr as LiveClient
+    catalogue = select(api, {artist_id}) if isinstance(api, LiveClient) else None
+    rows = catalogue.artists if catalogue else artist_rows(api)
+    known=[a for a in rows if a.get('foreignArtistId')==artist_id]
     if len(known)>1 or (known and kind=='artist'):
         raise Review('Künstler bereits vorhanden oder Zuordnung unklar')
     # Lidarr removes a matching list exclusion during manual additions. Never override it.

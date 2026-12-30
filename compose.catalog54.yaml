@@ -1,0 +1,47 @@
+# Optional Linux override for compose.dockge.yaml. See BETA54.md.
+# Use the actual application service name if your stack was migrated.
+services:
+  books-audio:
+    volumes:
+    - type: bind
+      source: ${BA_LIDARR_CONFIG:?Pfad zum aktiven Lidarr-Konfigurationsordner angeben}
+      target: /lidarr-catalog
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: /dev/null
+      target: /lidarr-catalog/config.xml
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: /dev/null
+      target: /lidarr-catalog/logs.db
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: tmpfs
+      target: /lidarr-catalog/Backups
+      read_only: true
+      tmpfs:
+        size: 65536
+        mode: 0
+    - type: tmpfs
+      target: /lidarr-catalog/logs
+      read_only: true
+      tmpfs:
+        size: 65536
+        mode: 0
+    - type: tmpfs
+      target: /lidarr-catalog/asp
+      read_only: true
+      tmpfs:
+        size: 65536
+        mode: 0
+    - type: tmpfs
+      target: /lidarr-catalog/Sentry
+      read_only: true
+      tmpfs:
+        size: 65536
+        mode: 0

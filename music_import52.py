@@ -24,35 +24,32 @@ from music_recovery import album_open, begin_work, remember, cleanup_failed
 
 
 def _quality(path, definitions):
-    audio = mutagen.File(path, easy=True)
-    kb = round(getattr(audio.info, 'bitrate', 0) / 1000)
     if path.suffix == '.mp3':
-        from mutagen.mp3 import BitrateMode
-        need(95 <= kb <= 325, 'MP3-Qualität prüfen')
-        if audio.info.bitrate_mode in (BitrateMode.ABR, BitrateMode.VBR) and 175 <= kb < 310:
-            name = 'MP3-VBR-V0' if kb >= 225 else 'MP3-VBR-V2'
-        else:
-            name = 'MP3-' + str(min((96,112,128,160,192,224,256,320), key=lambda x: abs(x-kb)))
-    elif path.suffix == '.wav':
-        name = 'WAV'
-    elif path.suffix == '.flac':
-        name = 'FLAC 24bit' if audio.info.bits_per_sample == 24 else 'FLAC'
-    elif path.suffix == '.wma' and kb >= 128:
-        name = 'WMA'
-    elif path.suffix == '.m4a' and audio.info.codec == 'alac':
-        name = 'ALAC'
-    elif path.suffix == '.m4a' and audio.info.codec.startswith('mp4a') and kb >= 124:
-        if kb < 180:
-            from music_audio import tool
-            sizes = subprocess.check_output(
-                [tool('ffprobe'), '-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov',
-                 '-select_streams', 'a:0', '-read_intervals', '%+#256', '-show_entries',
-                 'packet=size', '-of', 'csv=p=0', str(path)],
-                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-            need(len(set(sizes.splitlines())) >= 20, 'Variable AAC-Datenrate nicht belegt')
-        name = 'AAC-VBR' if kb < 180 else 'AAC-' + str(min((192,256,320), key=lambda x: abs(x-kb)))
+        from music_bitrate54 import quality_name
+        name = quality_name(path)
     else:
-        raise Review('Format oder Qualität prüfen')
+        audio = mutagen.File(path, easy=True)
+        kb = round(getattr(audio.info, 'bitrate', 0) / 1000)
+        if path.suffix == '.wav':
+            name = 'WAV'
+        elif path.suffix == '.flac':
+            name = 'FLAC 24bit' if audio.info.bits_per_sample == 24 else 'FLAC'
+        elif path.suffix == '.wma' and kb >= 128:
+            name = 'WMA'
+        elif path.suffix == '.m4a' and audio.info.codec == 'alac':
+            name = 'ALAC'
+        elif path.suffix == '.m4a' and audio.info.codec.startswith('mp4a') and kb >= 124:
+            if kb < 180:
+                from music_audio import tool
+                sizes = subprocess.check_output(
+                    [tool('ffprobe'), '-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov',
+                     '-select_streams', 'a:0', '-read_intervals', '%+#256', '-show_entries',
+                     'packet=size', '-of', 'csv=p=0', str(path)],
+                    stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                need(len(set(sizes.splitlines())) >= 20, 'Variable AAC-Datenrate nicht belegt')
+            name = 'AAC-VBR' if kb < 180 else 'AAC-' + str(min((192,256,320), key=lambda x: abs(x-kb)))
+        else:
+            raise Review('Format oder Qualität prüfen')
     available = [d['quality'] for d in definitions if d['quality']['name'] == name]
     need(len(available) == 1 and positive(available[0]['id']), 'Qualitätsdefinition fehlt')
     return dict(quality=available[0], revision=dict(version=1,real=0,isRepack=False))

@@ -307,6 +307,9 @@ def _copy(job, directory, rel, signature, repairs):
             raise
         proof = verify_copy(path)
     need(not proof.get('legacy_wave53'), 'WAV-Reparatur nicht bestätigt')
+    if path.suffix == '.mp3':
+        from music_bitrate54 import quality_name
+        quality_name(path)
     record = job['prep']['files'][path.name]
     if path.suffix == '.wav':
         need(record['hash'] == proof['unchanged'], 'WAV-Arbeitskopie verändert')

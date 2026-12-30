@@ -32,6 +32,7 @@ import mutagen
 import discovery25_artist
 import music22
 import music_discovery
+import music_lookup54
 import music_pipeline46 as pipeline
 import safety50
 from library47_services import artist_rows
@@ -154,6 +155,9 @@ def _evidence(ctx, cfg, v, alternative):
         info = _metadata(stream, ext)
         need(not info['ambiguous'], 'Archivangaben nicht eindeutig')
         codes = _identifiers(stream, ext)
+        if ext == '.mp3':
+            from music_bitrate54 import quality_name
+            quality_name(stream)
     t = info['tags']
     for label, key in [('trackid', 'rec'), ('albumid', 'ver'), ('releasetrackid', 'tid')]:
         code = t['musicbrainz_' + label].lower()
@@ -192,7 +196,8 @@ def _vacant(api, cfg, row):
     seen, existing, check, paths = set(), [], [], set()
     name = normalize(row['artist'])
     performer = row['proof53'].get('track_mbid', row['mbid'])
-    for item in artist_rows(api):
+    catalogue = music_lookup54.select(api, {row['mbid'], performer}, row)
+    for item in catalogue.artists if catalogue else artist_rows(api):
         key = positive(item['id'])
         need(key not in seen, 'Lidarr-Künstlerliste nicht eindeutig')
         seen.add(key)
@@ -219,7 +224,7 @@ def _vacant(api, cfg, row):
             with os.scandir(folder) as entries:
                 need(all(normalize(row['title']) not in _folder_names(item.name) for item in entries),
                      'Separater Albumordner vorhanden')
-        albums = api.get('album', artistId=a['id'])
+        albums = catalogue.albums if catalogue else api.get('album', artistId=a['id'])
         need(isinstance(albums, list) and all(
             item['artistId'] == a['id'] and item['foreignAlbumId'] != row['gid']
             and normalize(item['title']) != normalize(row['title'])
@@ -229,6 +234,9 @@ def _vacant(api, cfg, row):
     else:
         with os.scandir(library) as entries:
             need(all(normalize(item.name) != name for item in entries), 'Künstlerordner bereits vorhanden')
+    if catalogue:
+        # The local collision check includes every edition and track artist.
+        return current
     for key in check:
         tracks = api.get('track', artistId=key)
         need(isinstance(tracks, list) and not any(

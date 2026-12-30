@@ -455,6 +455,9 @@ def prepare(db, job, folder, entries, ctx):
             if not path.is_symlink() and path.stat().st_nlink == 1 and sha256_file(path) == raw:
                 path.unlink()
             continue
+        if ext == '.mp3':
+            from music_bitrate54 import quality_name
+            quality_name(path)
         item = actions[name]
         if proof.get('legacy_wave53'):
             raise Review('WAV-Reparatur nicht bestätigt')

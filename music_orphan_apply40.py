@@ -295,6 +295,9 @@ def submit(args, doc, group, db, api, ctx):
             music22.require_window(ctx)
             path = directory / (str(i+1).zfill(3) + Path(item['path']).suffix.lower())
             evidence = prepare_one(args, doc, item, path, job, cfg, current)
+            if path.suffix == '.mp3':
+                from music_bitrate54 import quality_name
+                quality_name(path)
             evidence['recording40'] = item['target']['recording']
             job['evidence'].append(evidence)
         plan, body = preview(api, cfg, job, group, current)
