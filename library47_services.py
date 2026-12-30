@@ -506,7 +506,8 @@ def _objects(chunks):
         raise Review('Unvollständige Lidarr-Liste')
 
 
-def artists(api):
+def artist_rows(api):
+    """Stream oversized catalogues. Consume to exhaustion before deciding."""
     try:
         rows = api.get('artist')
     except Review as exc:
@@ -531,15 +532,25 @@ def artists(api):
             ) as response:
                 if response.status_code != 200:
                     raise Review('Künstlerliste nicht abrufbar')
-                ids = []
+                seen = set()
                 for item in _objects(response.iter_content(chunk_size=65536)):
                     if time.monotonic() - started > 90:
                         raise Review('Künstlerliste nicht rechtzeitig empfangen')
-                    ids.append(positive(item['id']))
+                    ident = positive(item['id'])
+                    if ident in seen or len(seen) >= 50000:
+                        raise Review('Künstlerliste nicht eindeutig oder zu groß')
+                    seen.add(ident)
+                    yield item
     else:
-        if not isinstance(rows, list) or len(rows) > 50000:
+        yield from rows
+
+
+def artists(api):
+    ids = []
+    for row in artist_rows(api):
+        if len(ids) >= 50000 or not isinstance(row, dict):
             raise Review('Künstlerliste nicht vollständig')
-        ids = [positive(x['id']) for x in rows]
+        ids.append(positive(row['id']))
     if len(set(ids)) != len(ids):
         raise Review('Doppelte Künstlerkennung')
     return ids

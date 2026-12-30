@@ -179,7 +179,7 @@ def paths(items, folder):
     return [str(Path(folder) / ba.relative('/'+item['path'], '/')) for item in items]
 
 
-def plan(args, cfg, options):
+def plan(args, cfg, options, *, recognition=None):
     """Prepare a pinned subset on the NVMe. No writes to the library or the catalogue."""
     from music_fingerprint43 import Fingerprints
     root = ba.path_root(args.root)
@@ -231,6 +231,14 @@ def plan(args, cfg, options):
             need(doc.get('expanded43') is True, 'Erweiterte Prüfung erforderlich')
             folder = doc['folder']
             counts['tracks'] += len(doc['files'])
+            if recognition:
+                from music_routes52 import detached
+                from music_batch import check_window
+                ctx, prefs = recognition
+                for hint in detached(ctx, prefs, doc, db, args.guard, root=root,
+                                     checkpoint=lambda: check_window(ctx)):
+                    counts['identity_' + hint['identity52']['status']] += 1
+                    ba.write_line(report, hint)
             for row in doc.get('album_groups43', []):
                 counts['albums'] += 1
                 album_counts[row['status']] += 1
@@ -326,7 +334,7 @@ def review_summary(advice, proof, scan):
             row = json.loads(line)
             need(row.get('schema')==SCHEMA and row.get('scan')==scan and row.get('review_only') is True
                  and row.get('status') in ('held','suggestion','uncertain'), 'KI-Bericht gehört zu anderem Lauf')
-            key = (row['folder'],row['albumId'],row['artist'],row['album'])
+            key = row['key'] if 'identity52' in row else (row['folder'],row['albumId'],row['artist'],row['album'])
             rows[key] = row
     need(ba.manifest_hash(advice)==proof, 'KI-Bericht während der Prüfung geändert')
     counts = Counter(row['status'] for row in rows.values())
@@ -368,6 +376,9 @@ def publish(db, selection, proof, report, selection_stats, advice=None, advice_p
                 ('folders','tracks','candidates','samples','conflicts','sample_failed')}
     public = dict(**counters,at=now,verified=total,releases=releases,repairs=repaired,examples=examples,
                   editions=selection_stats['albums'].get('edition_review',0))
+    if any(k.startswith('identity_') for k in selection_stats['counts']):
+        public['recognition'] = {k:int(selection_stats['counts'].get('identity_' + k,0))
+                                 for k in ('ok','unknown','error')}
     if advice is not None or advice_proof is not None:
         need(advice is not None and advice_proof, 'KI-Bericht und Prüfsumme gemeinsam angeben')
         public['ai'] = review_summary(advice, advice_proof, selection_stats.get('scan'))
@@ -402,8 +413,11 @@ def main():
         parser.error('Für select fehlen --root, --guard, --out, --cache oder --catalog')
     need(not args.summary.resolve().is_relative_to(ba.path_root(args.root)), 'Privaten Berichtspfad wählen')
     with music22.database(ctx,False) as db:
-        cfg,options = db.config,policy(db)
-    result = plan(args,cfg,options)
+        from music_routes52 import consent
+        from music_pipeline46 import active
+        cfg, options = db.config, policy(db)
+        recognition = (ctx, consent(db)) if (active(db) or {}).get('ai') else None
+    result = plan(args, cfg, options, recognition=recognition)
     result['report_sha256'] = ba.manifest_hash(args.report)
     with args.summary.open('x') as out:
         json.dump(result,out)

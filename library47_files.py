@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS music47(
 CREATE INDEX IF NOT EXISTS by_recording47 ON music47(recording);
 CREATE INDEX IF NOT EXISTS by_name47 ON music47(name);
 CREATE INDEX IF NOT EXISTS by_sample47 ON music47(sample);
+CREATE INDEX IF NOT EXISTS by_duration47 ON music47(duration);
 CREATE TABLE IF NOT EXISTS services47(
  service TEXT, album INTEGER, stamp TEXT, at INTEGER, PRIMARY KEY(service,album)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS revisions47(
@@ -66,6 +67,10 @@ CREATE TABLE IF NOT EXISTS revisions47(
 def schema(sql):
     if not sql.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='revisions47'").fetchone():
         sql.executescript(SCHEMA)
+    else:
+        # Older library indexes already have all tables, so avoid a script
+        # (and its implicit commit) when adding the acoustic shortlist index.
+        sql.execute('CREATE INDEX IF NOT EXISTS by_duration47 ON music47(duration)')
 
 
 def issue(sql, scope, code, title, **info):
@@ -269,15 +274,15 @@ def analyze(path, kind, ext):
             metadata.update(proof['tags'], duration_ms=round(proof['samples'] * 1000 / proof['rate']))
             if ext in AUDIO:
                 extra(path, metadata)
-                if kind == 'music' and metadata['duration_ms'] >= 18000:
-                    try:
-                        import music_fingerprint43
+            if kind == 'music' and metadata['duration_ms'] >= 18000:
+                try:
+                    import music_fingerprint43
 
-                        with path.open('rb') as f:
-                            mono, words = music_fingerprint43._sample(f.fileno(), ext)
-                        checks.update(sample=mono, chromaprint=base64.b64encode(words).decode('ascii'))
-                    except (Review, OSError, RuntimeError, ImportError):
-                        checks['acoustic'] = 'unavailable'
+                    with path.open('rb') as f:
+                        mono, words = music_fingerprint43._sample(f.fileno(), ext)
+                    checks.update(sample=mono, chromaprint=base64.b64encode(words).decode('ascii'))
+                except (Review, OSError, RuntimeError, ImportError):
+                    checks['acoustic'] = 'unavailable'
         except Defect:
             checks.update(result='defect', reason='Zwei übereinstimmende FLAC-Defektbefunde')
         except Exception as exc:  # noqa: BLE001 - codec-specific errors always require a human review

@@ -52,6 +52,7 @@ def single_track(row, album, release, tracks):
 
 def resolve(db, api, ctx, row):
     """A same-name artist is a set. Narrow by exact release or unambiguous discography."""
+    from library47_services import artist_rows
     from imports24_matching import folder_album_hint, same_position, unique
 
     tags = row["proof"]["tags"]
@@ -68,7 +69,7 @@ def resolve(db, api, ctx, row):
     if not album_name and not tags.get("musicbrainz_albumid"):
         raise Review("Keine belegte Ausgabe, kein Albumtag oder Albumordner.")
     check_window(ctx)
-    pool = [a for a in api.get("artist") if norm(a.get("artistName")) == norm(artist_name)]
+    pool = [a for a in artist_rows(api) if norm(a.get("artistName")) == norm(artist_name)]
     if not 1 <= len(pool) <= 8:
         raise Review("Künstler nicht vorhanden oder zu viele gleichnamige Einträge.")
     pairs = []

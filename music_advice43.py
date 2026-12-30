@@ -20,7 +20,7 @@ import ai22
 from music_audio import Review, digest, norm
 from music_batch43 import read_rows
 from music_match43 import _album, _guid, _key, _position, _positive
-from music_orphans40 import need, snapshot, write_line
+from music_orphans40 import need, snapshot, write_line, path_root
 
 TASK = 'music.match'
 SERVICE = 'lidarr'
@@ -337,6 +337,32 @@ def _advice(group, doc, catalog, ctx, policy, args, done, summary):
     }
 
 
+def _reserve(policy, summary):
+    count = len(policy[2])
+    if summary['limit'] is not None and summary['reserved'] + count > summary['limit']:
+        summary['stopped'] = 'limit'
+        return False
+    summary['reserved'] += count
+    return True
+
+
+def _discover(ctx, doc, catalog, args, root, done, policy, summary):
+    import music22
+    from music_routes52 import consent, detached
+    from music_pipeline46 import active
+
+    with music22.database(ctx, False) as store:
+        if not (active(store) or {}).get('ai'):
+            return
+        prefs = consent(store)
+
+    yield from detached(
+        ctx, prefs, doc, catalog, args.guard, root=root, openai_only=getattr(args, 'openai_only', False),
+        skip=done, page=1, checkpoint=(lambda: music22.require_window(ctx)) if root else None,
+        reserve=lambda: _reserve(policy, summary),
+    )
+
+
 def run(args, ctx):
     limit = getattr(args, 'limit', DEFAULT_LIMIT)
     if getattr(args, 'all', False) is True:
@@ -354,6 +380,7 @@ def run(args, ctx):
     policy, summary['stopped'] = _policy(ctx, openai_only=getattr(args, 'openai_only', False))
     if policy is None:
         return summary
+    root = path_root(args.root) if getattr(args, 'root', None) else None
     with (
         contextlib.closing(
             sqlite3.connect(args.catalog.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)
@@ -365,6 +392,27 @@ def run(args, ctx):
         for doc in read_rows(args.manifest, args.proof):
             if doc.get('status') != 'scanned' or doc.get('expanded43') is not True:
                 continue
+            # Previously detached files without an album ID never reached
+            # the model. Ask independently; keep the release chooser separate.
+            if any(f.get('action') for f in doc.get('files', ())):
+                for hint in _discover(ctx, doc, catalog, args, root, done, policy, summary):
+                    result = hint['identity52']
+                    failed = result.get('status') == 'error'
+                    status = 'held' if failed else 'uncertain'
+                    hint.pop('path', None)
+                    write_line(out, dict(
+                        hint, schema=SCHEMA, scan=args.proof, status=status, retry=failed,
+                        release=None, albumId=None, artist=result.get('artist', ''), album=result.get('album', ''),
+                        confidence=(result.get('confidence') or 0) / 100, cached=bool(result.get('cached')),
+                    ))
+                    os.fsync(out.fileno())
+                    counts['identity_' + result['status']] += 1
+                    if failed:
+                        summary['stopped'] = 'identity'
+                        return summary
+                    done.add(hint['key'])
+                if summary['stopped']:
+                    return summary
             for group in doc.get('album_groups43', []):
                 if group['status'] not in STATES:
                     continue
@@ -405,6 +453,7 @@ def main():
     for flag in ('manifest', 'guard', 'catalog', 'out'):
         parser.add_argument('--' + flag, type=Path, required=True)
     parser.add_argument('--proof', required=True)
+    parser.add_argument('--root', type=Path, help='Geprüfter Eingang für lokale Klangtreffer im Medienfenster')
     parser.add_argument(
         '--openai-only', action='store_true',
         help='Nur direktes OpenAI-Profil für Metadaten ohne Zweitanbieter und Ausweichmodell zulassen',

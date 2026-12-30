@@ -1,8 +1,8 @@
 """Read-only archive matching and optional isolated NVMe copies.
 
-The inventory and report are private, non-importable JSONL. Only a separate,
-fresh scan of the staged packages may feed the ordinary import gates. No calls
-to a media service, no clean mode and no writes to the original archive.
+Scan and stage never submit to Lidarr. The separate operator apply action
+requires fresh catalogue resolution and a live gate before each import.
+No clean mode and no writes to the original archive.
 """
 
 import argparse
@@ -614,6 +614,26 @@ def main():
         description='Archiv-Metadaten prüfen, geprüfte Kopien separat vorbereiten'
     )
     actions = parser.add_subparsers(dest='action', required=True)
+    recognize = actions.add_parser('recognize', help='Archivdateien über Tonprobe und freigegebene KI neu zuordnen')
+    for key in ('root','inventory','guard','out'):
+        recognize.add_argument('--' + key, type=Path, required=True)
+    recognize.add_argument('--proof', required=True)
+    for flag in ('names','refresh','openai-only','manual-window'):
+        recognize.add_argument('--' + flag, action='store_true')
+    resolve = actions.add_parser('resolve', help='KI-Vorschläge im aktuellen Lidarr-Katalog nachprüfen')
+    for key in ('inventory','hints','catalog','guard','out'):
+        resolve.add_argument('--' + key, type=Path, required=True)
+    resolve.add_argument('--proof', required=True)
+    resolve.add_argument('--hint-proof', required=True)
+    apply_cmd = actions.add_parser('apply', help='Archivimporte prüfen, mit --confirm als Kopie übernehmen')
+    for key in ('inventory', 'hints', 'catalog', 'guard', 'out'):
+        apply_cmd.add_argument('--' + key, type=Path, required=True)
+    for key in ('proof', 'hint-proof'):
+        apply_cmd.add_argument('--' + key, required=True)
+    for flag in ('confirm', 'manual-window', 'accept-lower'):
+        apply_cmd.add_argument('--' + flag, action='store_true')
+    apply_cmd.add_argument('--limit', type=int)
+    apply_cmd.add_argument('--track', type=int, action='append', help='Nur diese Lidarr-Titel-ID, mehrfach möglich')
     for action in ('scan', 'stage'):
         cmd = actions.add_parser(action)
         for key in ('root', 'guard', 'out', 'catalog', 'inventory' if action == 'scan' else 'manifest'):
@@ -631,6 +651,20 @@ def main():
             cmd.add_argument('--limit', type=int, help='Anzahl der Pakete')
     args = parser.parse_args()
     os.umask(0o077)
+    if args.action == 'apply':
+        import music_import52
+        from operations22 import Operations
+        from runtime22 import context
+        print(json.dumps(music_import52.apply(args, context(Operations()))))
+        return
+    if args.action in ('recognize','resolve'):
+        import music_archive52
+        from operations22 import Operations
+        from runtime22 import context
+        ctx = context(Operations())
+        action = music_archive52.scan if args.action == 'recognize' else music_archive52.compare
+        print(json.dumps(action(args, ctx)))
+        return
     if args.action == 'scan':
         print(json.dumps(scan(args)))
         return

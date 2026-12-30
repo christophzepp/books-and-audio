@@ -78,6 +78,7 @@ def unique(records, why):
 
 def strict_target(db, api, ctx, row):
     """Find a vacant track using exact tags. No title-only matches or cross-edition upgrades."""
+    from library47_services import artist_rows
     if db.config.get("imports24",{}).get("expanded"):
         from imports25_resolution import resolve
         return resolve(db,api,ctx,row)
@@ -89,7 +90,7 @@ def strict_target(db, api, ctx, row):
         raise Review("Eingangsordner ist geschützt.")
     check_window(ctx)
     artist = unique(
-        [a for a in api.get("artist") if norm(a.get("artistName")) == norm(tags["artist"])],
+        [a for a in artist_rows(api) if norm(a.get("artistName")) == norm(tags["artist"])],
         "Künstler fehlt oder ist nicht eindeutig.",
     )
     if set(db.config["protected_tags"]) & set(artist.get("tags") or []):

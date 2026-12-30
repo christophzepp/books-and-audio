@@ -198,7 +198,7 @@ def audio_proof(path):
     import mutagen
 
     item = mutagen.File(path, easy=True)
-    if not item or not item.info:
+    if item is None or not item.info:
         raise Review('Audiometadaten fehlen')
     info = item.info
     rate, channels = info.sample_rate, info.channels

@@ -15,6 +15,7 @@ from pathlib import Path
 import ai22
 import music22
 import music_blocks32
+import music_routes52
 from music_advice43 import _policy, _public
 from music_audio import AUDIO, Retry, Review, digest, inventory, mounted, norm, relative
 from music_batch43 import policy
@@ -295,6 +296,7 @@ def _new(db, key, kind, source, now):
     row.update(at=now, state='check', next=0)
     row.pop('force', None)
     row.pop('probe', None)
+    row.pop('recognition', None)
     return row
 
 
@@ -405,6 +407,7 @@ def _index(db, ctx, row, files, evidence, tracks):
             _progress(ctx)
             rel = proof['source40']
             signature = files[rel]
+            t['input52'] = dict(rel=rel, stamp=signature, artist=_text(proof['old'].get('artist')))
             ident = digest([row['id'], rel])
             key = digest(proof['stream40'])
             if key in known:
@@ -438,7 +441,7 @@ def _index(db, ctx, row, files, evidence, tracks):
                     stamp=signature,
                     checksum=proof['original'],
                     fingerprint=proof['pcm'],
-                    metadata={k: v for k, v in t.items() if k != 'ids'},
+                    metadata={k: v for k, v in t.items() if k not in ('ids', 'input52')},
                     checks={'stream40': proof['stream40'], 'sample': proof.get('sample46', '')},
                     repair=proof['changes'],
                 )
@@ -452,10 +455,11 @@ def _index(db, ctx, row, files, evidence, tracks):
 
 
 def _artists(api, cfg, artist):
+    from library47_services import artist_rows
     if not artist:
         return []
     matches = []
-    for a in api.get('artist'):
+    for a in artist_rows(api):
         if (
             norm(a.get('artistName')) == norm(artist)
             and a.get('monitored') is True
@@ -740,7 +744,7 @@ def _record_media(ctx, row, evidence, *, verified=False):
             import media48
 
             ident = digest([row['id'], proof['source40']])
-            data = {'ai': row.get('ai', {})}
+            data = {'ai': dict(row.get('ai', {}), **({'recognition': row['recognition']} if row.get('recognition') else {}))}
             if verified:
                 previous = media48.get(ctx, 'music', 'Lidarr-Inbox', ident)
                 if (
@@ -764,7 +768,13 @@ def _record_media(ctx, row, evidence, *, verified=False):
 
 def _advise(ctx, row, tracks, options, evidence):
     try:
-        answer = _answer(ctx, row, tracks, options)
+        # Discovery already ran the configured model. Do not follow with
+        # an empty candidate request when the catalogue still has no match.
+        if row.get('recognition') and not row.get('candidates'):
+            row['ai'] = {} if row['recognition']['processed'] else {'error': 'KI-Erkennung nicht bestätigt'}
+            answer = None
+        else:
+            answer = _answer(ctx, row, tracks, options)
     except PROBE_ERRORS:
         row['ai'] = {'error': 'Analyse oder Freigabe prüfen'}
         answer = None
@@ -871,6 +881,7 @@ class Watch:
             if self.added:
                 raise Review('Album angelegt, Titelliste bei Wiedervorlage erneut prüfen') from None
             self.analyzed = True
+            music_routes52.pipeline(db, api, self.ctx, row, self.tracks, self.options, self.checkpoint)
             advice = _advise(self.ctx, row, self.tracks, self.options, job['evidence'])
             choice = _rule(db, row)
             if choice:
@@ -907,7 +918,14 @@ class Watch:
             _describe(row, self.tracks)
         if not self.analyzed and not self.added and not self.paused and self.ctx['media_allowed']():
             row['issue'] = issue
-            _advise(self.ctx, row, self.tracks, self.options, self.job['evidence'])
+            # A failed copy can leave valid files before the failure.
+            row['candidates'] = []
+            try:
+                music_routes52.pipeline(self.db, self.api, self.ctx, row, self.tracks, self.options, self.checkpoint)
+            except PROBE_ERRORS:
+                row['ai'] = {'error': 'Erneute Prüfung der Quelle erforderlich'}
+            else:
+                _advise(self.ctx, row, self.tracks, self.options, self.job['evidence'])
         state = (
             'catalogue'
             if self.added
@@ -953,7 +971,7 @@ def _probe_job(db, api, ctx, job, row):
         )
         files[str(rel)] = sig
     need(files, 'Kein Audio vorhanden')
-    snapshot = digest([entries, db.get(KEY)['generation']])
+    snapshot = digest([entries, db.get(KEY)['generation'], '52'])
     cached = db.get(KEY + '.audio.' + job['id'], {})
     if cached.get('stamp') == snapshot and cached.get('scope') == row['scope']:
         return cached['tracks']
@@ -1041,6 +1059,19 @@ def _review_queue(db, api, ctx, job, row, options, now):
             row['candidates'] = [candidate]
     except PROBE_ERRORS:
         row['catalogue'] = 'Ausgabe nicht bestätigt'
+    from imports24 import guard
+    if may_retry or (
+        not (data.get('artistId') and data.get('albumId'))
+        and not plan.get('policy_block') and plan.get('triage') != 'env'
+        and not guard(db.config, data.get('outputPath'))
+    ):
+        # Release label only on detached completed jobs. Do not open their paths.
+        if not tracks and job['status'] != 'quarantine':
+            row['queueName52'] = str(data.get('title') or '')
+        try:
+            music_routes52.pipeline(db, api, ctx, row, tracks, options, lambda: _progress(ctx))
+        finally:
+            row.pop('queueName52', None)
     _advise(
         ctx,
         row,

@@ -36,6 +36,7 @@ window.BAmusic22 = async function(root, call) {
     link.download=name;link.href=url;link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   }
   function ai(parent,reply) {
+    for(const song of reply.songs52||[])note(parent,[song.artist,song.title,song.album,'Lidarr #'+song.track].join(' · '));
     note(parent,[reply.reason || reply.error || 'Kein Vorschlag',reply.candidate_id,
       Number.isFinite(reply.confidence)?Math.round(reply.confidence*100)+' %':''].filter(Boolean).join(' · '));
   }
@@ -533,9 +534,13 @@ window.BAmusic22 = async function(root, call) {
         for(const [k,v] of [['folders','Ordner geprüft'],['tracks','Audiodateien erfasst'],['candidates','Titel für die Vorschau'],['verified','Titel am Ziel bestätigt'],['repairs','Arbeitskopien repariert'],['editions','andere Ausgaben zur Prüfung'],['samples','lokale Tonproben verglichen'],['conflicts','Treffer mit abweichenden Angaben']]){
           if(Number.isSafeInteger(report[k]))note(section,report[k]+' '+v);
         }
+        if(report.recognition){
+          const r=report.recognition;
+          note(section,r.ok+' Titelvorschläge der KI · '+r.unknown+' unklar · '+r.error+' ungeprüft');
+        }
         if(report.ai){
           const ai=report.ai;
-          note(section,ai.assessed+' Albumgruppen mit KI geprüft · '+ai.suggestions+' Vorschläge · '+ai.held+' zurückgestellt');
+          note(section,ai.assessed+' Titel oder Albumgruppen mit KI geprüft · '+ai.suggestions+' Vorschläge · '+ai.held+' zurückgestellt');
           if(ai.examples?.length){
             const list=fold(section,'KI-Vorschläge zu Ausgaben');
             for(const row of ai.examples)note(list,row.artist+' – '+row.album+' · Lidarr-Ausgabe '+row.release);

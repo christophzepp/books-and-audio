@@ -406,7 +406,7 @@ def _busy(ctx):
 
 
 def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=False, refresh=False,
-             preview_routes=None):
+             preview_routes=None, identity=False):
     """Charge the conservative upper bound while the request is in flight, also across workers."""
     system, prompt, ids = prepared
     started, now = time.monotonic(), int(time.time())
@@ -424,6 +424,8 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
             ref = _ref(p, model)
             if not testing:
                 current = _task(conn, task)
+                if identity and scoped_task(conn, 'music.match', 'lidarr') != task:
+                    raise AIError('stale')
                 if current != options:
                     raise AIError('stale')
                 if preview_routes is not None and _destinations(current, _profiles(conn)) != preview_routes:
@@ -471,10 +473,16 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
             text, input_tokens, output_tokens = response
             charge, units, basis = costs46.settle(reserve, rates, input_tokens, output_tokens,
                                                   getattr(response, 'cost', None))
-            if not testing and ARR_TASKS.get(task, task) in ('music.match','music.second'):
-                import replay25
-                replay25.capture(system, prompt, text, key, model, route)
-            answer = _parse(text, ids)
+            if identity:
+                # Identity hints have no writable candidate ID and never enter a
+                # normal match approval or its optional raw response export.
+                from music_identity52 import parse_identities
+                answer = parse_identities(text, ids)
+            else:
+                if not testing and ARR_TASKS.get(task, task) in ('music.match','music.second'):
+                    import replay25
+                    replay25.capture(system, prompt, text, key, model, route)
+                answer = _parse(text, ids)
         else:
             providers.capability(p, key, model, feature, deadline)
             input_tokens, output_tokens = None, None
@@ -496,7 +504,8 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
                     if options['stream']:
                         cap['stream'] = True
                 save(conn, 'profile:' + profile_id, current)
-            elif _task(conn, task) != options:
+            elif (_task(conn, task) != options or
+                  identity and scoped_task(conn, 'music.match', 'lidarr') != task):
                 raise AIError('stale')
             elif cache_key:
                 conn.execute('INSERT OR REPLACE INTO answers VALUES(?,?,?)',

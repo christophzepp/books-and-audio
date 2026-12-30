@@ -1,0 +1,293 @@
+"""Guarded copy of one independently confirmed archive track into an empty slot."""
+from collections import Counter
+import os
+import subprocess
+import secrets
+import time
+from pathlib import Path, PurePosixPath
+
+import mutagen
+import library47_services
+import media48
+import music22
+import music_copy52
+import music_orphan_apply40 as imports
+import music_pipeline46 as pipeline
+import safety50
+from music_archive44 import _source_name
+from music_recognition52 import normalize
+from music_lidarr import command, positive, upgrade
+from music_audio import Review, copy_checked, digest, mounted, relative, sha256_file, stamp
+from music_orphans40 import need
+from music_recovery import album_open, begin_work, remember, cleanup_failed
+
+
+def _quality(path, definitions):
+    audio = mutagen.File(path, easy=True)
+    kb = round(getattr(audio.info, 'bitrate', 0) / 1000)
+    if path.suffix == '.mp3':
+        from mutagen.mp3 import BitrateMode
+        need(95 <= kb <= 325, 'MP3-Qualität prüfen')
+        if audio.info.bitrate_mode in (BitrateMode.ABR, BitrateMode.VBR) and 175 <= kb < 310:
+            name = 'MP3-VBR-V0' if kb >= 225 else 'MP3-VBR-V2'
+        else:
+            name = 'MP3-' + str(min((96,112,128,160,192,224,256,320), key=lambda x: abs(x-kb)))
+    elif path.suffix == '.wav':
+        name = 'WAV'
+    elif path.suffix == '.flac':
+        name = 'FLAC 24bit' if audio.info.bits_per_sample == 24 else 'FLAC'
+    elif path.suffix == '.wma' and kb >= 128:
+        name = 'WMA'
+    elif path.suffix == '.m4a' and audio.info.codec == 'alac':
+        name = 'ALAC'
+    elif path.suffix == '.m4a' and audio.info.codec.startswith('mp4a') and kb >= 124:
+        if kb < 180:
+            from music_audio import tool
+            sizes = subprocess.check_output(
+                [tool('ffprobe'), '-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov',
+                 '-select_streams', 'a:0', '-read_intervals', '%+#256', '-show_entries',
+                 'packet=size', '-of', 'csv=p=0', str(path)],
+                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            need(len(set(sizes.splitlines())) >= 20, 'Variable AAC-Datenrate nicht belegt')
+        name = 'AAC-VBR' if kb < 180 else 'AAC-' + str(min((192,256,320), key=lambda x: abs(x-kb)))
+    else:
+        raise Review('Format oder Qualität prüfen')
+    available = [d['quality'] for d in definitions if d['quality']['name'] == name]
+    need(len(available) == 1 and positive(available[0]['id']), 'Qualitätsdefinition fehlt')
+    return dict(quality=available[0], revision=dict(version=1,real=0,isRepack=False))
+
+
+def _slot(ctx, db, api, ref, z):
+    music22.require_window(ctx)
+    cfg = db.config
+    need(cfg['enabled'] and cfg['sole_owner'] and cfg['gate_confirmed'] and cfg['tags']
+         and not db.pending() and not db.get('imports25.run') and pipeline.allowed(db,'import')
+         and pipeline.allowed(db,'rename'), 'Import oder Zuordnung gesperrt')
+    safety50.library(db, ctx)
+    album_open(db, z['aid'])
+    api.check_idle()
+    need(all(type(v.get('albumId')) is int and v['albumId'] > 0 and v['albumId'] != z['aid']
+             for v in api.queue()), 'Album ist reserviert')
+    artist = api.get('artist/' + str(positive(z['arid'])))
+    relative(artist['path'],cfg['library'])
+    need(artist['id'] == z['arid'] and artist['foreignArtistId'] == z['artid']
+         and not set(artist.get('tags', [])).intersection(cfg['protected_tags']), 'Künstler geändert oder geschützt')
+    info = api.album(ref)
+    album, rel, tracks, files = info
+    taken = imports.assignments(info)
+    need(len(files) == len({v[0] for v in taken.values()}) and album['foreignAlbumId'] == z['gid']
+         and rel['id'] == z['rid'] and rel['foreignReleaseId'] == z['rel']
+         and rel['status'].casefold() == 'official', 'Ausgabe oder Belegung prüfen')
+    selection = [t for t in tracks if t['id'] == z['tid']]
+    need(len(selection) == 1 and not any(t.get('trackFileId') and t.get('foreignRecordingId') == z['rec']
+                                         for t in tracks), 'Aufnahme bereits vorhanden')
+    track = selection[0]
+    need(not track.get('trackFileId') and not track.get('hasFile') and track['foreignRecordingId'] == z['rec']
+         and track['foreignTrackId'] == z['ft'] and track['title'] == z['title']
+         and str(track['trackNumber']) == str(z['pos']) and track['mediumNumber'] == z['disc']
+         and track['duration'] == z['ms'] and album['title'] == z['album']
+         and artist['artistName'] == z['artist'], 'Belegung oder Titel geändert')
+    return taken, artist['qualityProfileId'], album.get('anyReleaseOk')
+
+
+def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False, previous=None):
+    """Call only from an operator holding the media lock. Nothing is deleted from the source."""
+    need(type(confirm) is bool and type(accept_lower) is bool, 'Freigaben prüfen')
+    need(match.get('state') == 'candidate' and entry['status']=='audio', 'Unbestätigte Zuordnung')
+    cfg, z = db.config, match['target']
+    path = _source_name(entry['path'])
+    root = mounted(Path('/music-archive'))
+    from music_archive44 import _eligible, HASH, _source
+    need(_eligible(entry, root.stat().st_dev, cfg['quiet']) and HASH.fullmatch(str(entry.get('sha256'))),
+         'Vollständige Archivprüfung mit SHA-256 erforderlich')
+    with _source(root, path, entry['stamp']):
+        pass
+    need(os.statvfs(root).f_flag & os.ST_RDONLY and entry['stamp'][-1] == 1 and
+         entry['size'] <= cfg['max_mb']*1048576 and not entry.get('ambiguous'), 'Archivschutz prüfen')
+    terms = [z['title'], z['album'], (entry.get('tags') or {}).get('title') or '', path.stem]
+    need(not any(normalize(v) and any(normalize(v) in normalize(t) for t in terms)
+                 for v in cfg['exclude']), 'Ausschlussfilter')
+    key = digest(['archive52',entry['sha256'],z['rec']])
+    saved = db.job(key)
+    if saved and saved.get('status') == 'verified':
+        return dict(state='previously_verified', command=saved['command'])
+    need(not saved, 'Vorige Übertragung noch offen')
+    ref = dict(artistId=z['arid'], albumId=z['aid'], title=z['title'], downloadClient='Archiv', downloadId=key)
+    prior, profile_id, switching = _slot(ctx, db, api, ref, z)
+    token = secrets.token_hex(16)
+    work = mounted(music22.STAGE) / token
+    job = dict(id=key, config=digest(cfg), row=ref, work=token, evidence=[], prior40=prior, trial=False,
+               archive52=True, archive_stamp=entry['stamp'], manifest40=key, backups=[])
+    work.mkdir(mode=0o750)
+    begin_work(job, work)
+    try:
+        name = str(z['tid']) + path.suffix.lower()
+        piece = work/name
+        original = copy_checked(root, path, piece, entry['stamp'])
+        remember(job, piece, original)
+        need(original==entry['sha256'], 'Archivdatei geändert')
+        from music_pool44 import _metadata
+        with piece.open('rb') as handle:
+            readback = _metadata(handle, piece.suffix)
+        need(not readback['ambiguous'] and readback['tags'] == entry['tags'],
+             'Archiv-Metadaten seit der Inventur verändert')
+        tags = dict(title=z['title'],artist=z['tart'] or z['artist'],album=z['album'],albumartist=z['artist'],
+                    tracknumber=str(int(z['pos'])),discnumber=str(z['disc']),musicbrainz_trackid=z['rec'],
+                    musicbrainz_albumid=z['rel'],musicbrainz_releasetrackid=z['ft'],
+                    musicbrainz_albumartistid=z['artid'],musicbrainz_releasegroupid=z['gid'])
+        before, after = music_copy52.prepare(piece, original, tags, verified_previous=previous)
+        checksum = sha256_file(piece)
+        remember(job,piece,checksum)
+        ms = round(1000*before['samples']/before['rate'])
+        need(before['rate']>=32000 and before['channels'] in (1,2) and
+             abs(ms-z['ms'])<=min(6500,max(2400,.02*z['ms'])), 'Laufzeit oder Kanäle unklar')
+        job['evidence'].append(dict(track=z['tid'],path=name,copy=checksum,original=original,
+                                    stream40=imports.stream_info(after),source40=str(path),recording40=z['rec'],
+                                    pcm=after['pcm'],old=before.get('tags',{})))
+        quality = _quality(piece,api.get('qualitydefinition'))
+        profile = api.get('qualityprofile/'+str(positive(profile_id)))
+        try:
+            upgrade(profile,None,quality)
+        except Review:
+            need(accept_lower is True and quality['quality']['name'].startswith(('MP3-', 'WAV','WMA','AAC-')),
+                 'Qualität ist im Profil gesperrt')
+        actions = [dict(track=z['tid'],file=name,duration=z['ms'],old_id=None,quality=quality,
+                        releaseGroup='',indexerFlags=0)]
+        plan = dict(release=z['rid'],mbid=z['rel'],group=z['gid'],actions=actions)
+        body = command(ref, plan, [str(PurePosixPath(cfg['stage'])/token/name)])
+        # Preserve the album's existing release policy. Only its active edition is targeted.
+        need(isinstance(switching,bool), 'Ausgabenwahl unbekannt')
+        body['files'][0]['disableReleaseSwitching'] = not switching
+        need(body['importMode']=='copy' and body['replaceExistingFiles'] is False
+             and 'downloadId' not in body['files'][0], 'Nur Kopie ohne Ersetzung')
+        if not confirm:
+            return dict(state='ready', track=z['tid'])
+        need((prior,profile_id,switching)==_slot(ctx,db,api,ref,z)
+             and stamp((root/path).stat()) == entry['stamp'] and piece.resolve()==piece
+             and piece.stat().st_nlink==1 and sha256_file(piece)==checksum, 'Ziel oder Kopie geändert')
+        music22.require_window(ctx)
+        with _source(root, path, entry['stamp']):
+            pass
+        job.update(plan=plan,body=body,sent_at=int(time.time()))
+        db.save(job,'sending','Geprüfte Archivkopie')
+        job['command'] = positive(api.call('command',data=body)['id'])
+        db.save(job,'sent','Warte auf Zielbeleg und Tonvergleich')
+        until = time.monotonic()+120
+        while not api.verify(job):
+            need(time.monotonic()<until,'Zielbestätigung ausstehend')
+            time.sleep(1)
+        imports.physical(api,job,lambda: music22.require_window(ctx))
+        a,r,ts,fs = api.album(ref)
+        link = job['receipt'][str(z['tid'])]
+        t, = [v for v in ts if v['id']==z['tid'] and v.get('trackFileId')==link['id']]
+        f, = [v for v in fs if v['id']==link['id'] and v['path']==link['path']]
+        target = music22.LIBRARY/relative(link['path'],cfg['library'])
+        proof = job['evidence'][0]
+        need(a.get('anyReleaseOk')==switching and target.resolve()==target and
+             sha256_file(target)==proof['target40'], 'Ausgabenwahl oder Ziel geändert')
+        item = '-'.join(map(str,(job['command'],t['id'],f['id'])))
+        mid = media48.record(ctx,'music','Lidarr-Archiv',item,path=str(target),stamp=stamp(target.stat()),
+                             checksum=proof['target40'], fingerprint=after['pcm'],
+                             metadata=dict(artist=tags['artist'],album=a['title'],title=t['title']),
+                             checks=dict(source=str(path),sha256=original,pcm_equal=True,method='archive52'),
+                             mapping=library47_services.binding(a,r,t,f),present=True,
+                             confirmed=dict(command=job['command'],at=job['verified40'],mode='copy',path=f['path']))
+        job.update(expires=int(time.time())+cfg['retention_days']*86400,media52=mid)
+        db.save(job,'verified','Archivimport mit Tonvergleich bestätigt')
+        return dict(state='verified',command=job['command'],mid=mid,tid=t['id'],fid=f['id'],rec=z['rec'],
+                    pcm=after['pcm'],sha=proof['target40'],aid=a['id'],target=f['path'],timestamp=job['verified40'])
+    except Exception:
+        if job.get('sent_at'):
+            db.save(job,'uncertain','Archivübernahme erst nach Zielprüfung fortsetzen')
+        raise
+    finally:
+        if not job.get('sent_at'):
+            cleanup_failed(job)
+
+
+
+def _pairs(args):
+    """Validate all inputs and exhaust both protected iterators before any submission."""
+    from music_archive44 import _lines
+    seen = set()
+    rows = (r for r in _lines(args.inventory, args.proof) if r.get('status') == 'audio')
+    pairs = []
+    for row, hint in zip(rows, _lines(args.hints, args.hint_proof), strict=True):
+        rel = _source_name(row['path'])
+        need(rel not in seen and row['path'] == hint['path'] and row['stamp'] == hint['stamp'],
+             'Doppelte Quelle oder abweichende KI-Zuordnung')
+        seen.add(rel)
+        pairs.append((row, hint['result']))
+    return pairs
+
+
+def apply(args, ctx):
+    """Operator-only, dry run by default. Never trust a supplied write plan."""
+    from music_archive44 import _inactive
+    from music_archive52 import resolve
+    from music_orphans40 import snapshot, write_line
+
+    selected = set(args.track or ())
+    need((args.limit is None or args.limit > 0) and all(t > 0 for t in selected),
+         'Positive Titelnummern und Grenzen erforderlich')
+    for path in (args.inventory, args.hints, args.catalog, args.guard):
+        need(path.is_absolute() and path.resolve(strict=True) == path and path.is_file(),
+             'Eindeutige, absolute Prüfpfade erforderlich')
+    need(args.out.is_absolute() and args.out.resolve() == args.out
+         and not args.out.is_relative_to(Path('/music-archive')), 'Ungültiges Prüfziel')
+    ctx['production50'] = True
+    ctx = imports.operator_context(args, ctx)
+    guard = snapshot(args.guard, manual_proof=args.proof if args.manual_window else None)
+    pairs = _pairs(args)
+    with music22.database(ctx, False) as db:
+        exclusions = db.config['exclude']
+    results = resolve(args.catalog, pairs, guard['albums'], exclusions)
+    counts, recordings, attempts = Counter(), set(), 0
+    with args.out.open('x') as out:
+        os.fchmod(out.fileno(), 0o600)
+        for (row, hint), match in zip(pairs, results, strict=True):
+            if match['state'] != 'candidate':
+                counts[match['state']] += 1
+                continue
+            z = match['target']
+            if selected and z['tid'] not in selected:
+                continue
+            if args.limit and attempts >= args.limit:
+                break
+            if z['rec'] in recordings:
+                counts['duplicate'] += 1
+                continue
+            if hint.get('status') not in ('ok', 'unknown') or not hint.get('model'):
+                counts['incomplete'] += 1
+                continue
+            attempts += 1
+            rel = _source_name(row['path'])
+
+            def allowed():
+                current = snapshot(args.guard, manual_proof=args.proof if args.manual_window else None)
+                return (_inactive(rel, current) and z['aid'] not in current['albums']
+                        and ctx['media_allowed']())
+
+            scoped = dict(ctx, media_allowed=allowed)
+            with ctx['import_lock']() as acquired, music22.database(scoped) as db:
+                need(acquired and not db.pending(), 'Importprozess belegt oder Nachweis ausstehend')
+                ctx['checked50'] = db.get(safety50.KEY, {})
+                need(safety50.ensure(db, ctx, int(time.time())), 'Startprüfung fehlt')
+                scoped['checked50'] = ctx['checked50']
+                music22.require_window(scoped)
+                api = music22.Lidarr(db.config, scoped)
+                try:
+                    result = import_one(scoped, db, api, row, match,
+                                        confirm=args.confirm, accept_lower=args.accept_lower)
+                except Review as exc:
+                    if db.pending() or not allowed():
+                        write_line(out, dict(path=row['path'], state='interrupted', track=z['tid']))
+                        os.fsync(out.fileno())
+                        raise
+                    result = dict(state='held', reason=str(exc)[:180])
+                if result['state'] in ('verified', 'previously_verified', 'ready'):
+                    recordings.add(z['rec'])
+                counts[result['state']] += 1
+                write_line(out, dict({'path': row['path'], 'track': z['tid']}, **result))
+                os.fsync(out.fileno())
+    return dict(counts)

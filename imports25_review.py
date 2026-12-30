@@ -162,7 +162,8 @@ def exact(db, api, ctx, p):
 
 
 def suggestions(db, api, ctx, p):
-    row, _, _ = exact(db, api, ctx, p)
+    from library47_services import artist_rows
+    row, job, _ = exact(db, api, ctx, p)
     title = row["title"] or ""
     query = p.get("query") or ""
     if not isinstance(query, str) or len(query) > 120:
@@ -170,7 +171,7 @@ def suggestions(db, api, ctx, p):
     names = {artist_key(n) for n, _ in split_candidates(title)} - {""}
     token = artist_key(query)
     possible = []
-    for a in api.get("artist"):
+    for a in artist_rows(api):
         name = str(a.get("artistName") or "")
         key = artist_key(name)
         if key and (token in key if token else key in names or a.get("id") == row["artistId"]):
@@ -182,8 +183,25 @@ def suggestions(db, api, ctx, p):
                     protected=bool(set(a.get("tags", [])) & set(db.config["protected_tags"])),
                 )
             )
+    result = {}
+    if not possible and not query and title and (
+        row.get("status") == "completed" and row.get("trackedDownloadState") == "importFailed"
+        and row.get("sizeleft") == 0 and not guard(db.config, row.get("outputPath"))
+        and not (job or {}).get("defect")
+        and not ((job or {}).get("plan") or {}).get("policy_block")
+    ):
+        import music_routes52 as routes
+        from music_pipeline46 import active
+
+        if (active(db) or {}).get("ai") and routes.consent(db)["names"]:
+            # Metadata-only fallback. Only local, unprotected catalogue IDs are offered.
+            hint = routes.single(db, ctx, {}, 0, title, "")
+            result["recognition"] = routes.description(hint)
+            for artist in routes.artists(api, db.config, [hint], monitored=False):
+                possible.append(dict(id=artist["id"], name=str(artist["artistName"])[:180],
+                                     exact=False, protected=False))
     possible.sort(key=lambda i: (i["protected"], not i["exact"], i["name"], i["id"]))
-    return dict(count=len(possible), artists=possible[:50])
+    return dict(count=len(possible), artists=possible[:50], **result)
 
 
 def files(db, api, ctx, p):

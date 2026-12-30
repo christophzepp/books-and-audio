@@ -26,11 +26,12 @@ def unassigned(cfg, api):
 
 
 def artists(api, payload):
+    from library47_services import artist_rows
     query = norm(payload.get('term'))
     genre = norm(payload.get('genre'))
     if len(query) > 160 or len(genre) > 80:
         raise Review('Suchbegriff zu lang')
-    for a in api.get('artist'):
+    for a in artist_rows(api):
         if query in norm(a['artistName']) and (not genre or genre in [norm(g) for g in a.get('genres', [])]):
             yield {'artist': a['artistName'], 'id': positive(a['id']), 'genres': a.get('genres', [])}
 

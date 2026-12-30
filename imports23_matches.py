@@ -12,6 +12,7 @@ import time
 
 from imports23 import OPTIONS
 import imports24
+import music_routes52 as routes
 from imports24_upstream import Decision
 from music_audio import Review, digest, norm
 from music_batch import check_window, verify_row
@@ -300,8 +301,11 @@ def lone_track(folder, albums, tracks, tags, length, tolerance_ms):
     return result
 
 
-def resolve(db, api, ctx, p):
-    artist = positive(p.get('artist'))
+def resolve(db, api, ctx, p, *, automatic_review=False):
+    allow_ai = p.get('ai') is True or automatic_review
+    infer_artist = not p.get('job') and not p.get('artist') and allow_ai
+    artist = None if infer_artist else positive(p.get('artist'))
+    local = None
     check_window(ctx)
     warnings = []
     catalog_title = False
@@ -344,7 +348,7 @@ def resolve(db, api, ctx, p):
         row = db.get('audio-entry:' + str(p.get('id')))
         if not row or row.get('derived'):
             raise Review('Geprüfte Arbeitskopie auswählen')
-        verify_row(db, api, ctx, row)
+        local = verify_row(db, api, ctx, row)
         proof = row['proof']
         filename = row['name']
         folder = (row.get('batch') or {}).get('file', {}).get('folder')
@@ -356,6 +360,29 @@ def resolve(db, api, ctx, p):
     hint = folder_album_hint(PurePosixPath(folder).name,tags.get('artist') or '') if folder else ''
     name = loose_tracks.song_title(dict(path=filename, audioTags=tags), tags.get('artist') or '')
     check_window(ctx)
+    recognized = None
+
+    def discover():
+        source = None
+        if p.get('job'):
+            from music22 import folder_of
+            current = recovery_file(db, api, ctx, p['job'], p['index'])
+            source = dict(rel=folder_of(job['row'], db.config) / filename, stamp=current['stamp'])
+        result = routes.single(
+            db, ctx, tags, (length or 0) * 1000, filename, folder, path=local, source=source,
+        )
+        warnings.append(routes.description(result))
+        return result
+
+    if infer_artist:
+        recognized = discover()
+        artists = routes.artists(api, db.config, [recognized], monitored=False)
+        if len(artists) != 1:
+            return dict(title=recognized.get('title') or 'Zuordnung offen', choices=[],
+                        warnings=warnings + ['Künstler in Lidarr nicht eindeutig.'], recognition=routes.display(recognized))
+        artist = artists[0]['id']
+        catalog_title = True
+
     albums, tracks = catalog(api, artist)
     if p.get('ai') is True:
         from imports25_resolution import existing
@@ -373,9 +400,10 @@ def resolve(db, api, ctx, p):
                 reason='Genau diese Datei ist bereits in Lidarr zugeordnet. Keine KI-Anfrage.'))
     if not name or not any(ch.isalpha() for ch in name) and not tags.get('title'):
         selected = lone_track(hint or folder, albums, tracks, tags, length, db.config['tolerance_ms'])
-        if not selected:
-            raise Review('Kein lesbarer Titel oder keine eindeutige Einzeltitel-Ausgabe')
-        return dict(title='Titel fehlt', choices=selected, filename=True, folder_match=True)
+        if not allow_ai:
+            if not selected:
+                raise Review('Kein lesbarer Titel oder keine eindeutige Einzeltitel-Ausgabe')
+            return dict(title='Titel fehlt', choices=selected, filename=True, folder_match=True)
     options = db.get('imports23_options', OPTIONS)
     tuning = imports24.options(db)
     from imports25 import settings as care_settings
@@ -399,6 +427,24 @@ def resolve(db, api, ctx, p):
         choices=choices(target, tracks, albums, options['similarity'], limit=None if care['full_list'] else tuning['match_size'],
                         tolerance=tuning['duration'], per_type=tuning['albums_per_type']),
     )
+    if allow_ai and (recognized or not tags.get('title') or not any(
+        not x['existing'] and not x['conflict'] for x in item['choices']
+    )):
+        recognized = recognized or discover()
+        item.update(recognition=routes.display(recognized), artist_id=artist)
+        # Re-rank on the already fetched catalogue, retaining conflicts with
+        # any source ID. This is a review path, not a synthetic source tag.
+        if routes.usable(recognized) and recognized.get('title'):
+            revised = dict(target, title=recognized['title'], album=recognized.get('album') or target['album'])
+            alternatives = choices(revised, tracks, albums, options['similarity'],
+                                   limit=None if care['full_list'] else tuning['match_size'],
+                                   tolerance=tuning['duration'], per_type=tuning['albums_per_type'])
+            if alternatives:
+                item.update(title=revised['title'], choices=alternatives, catalog_title=True)
+        if not item['choices'] or item['filename'] and not care['names_ai']:
+            item['ai'] = dict(decision='needs_review', mode='review', recommended=None,
+                              confidence=None, reason=routes.description(recognized))
+            return item
     if care['names_ai']:
         item['source_context']=imports25_ai.source_name(folder,filename)
     if care['full_list']:
@@ -730,6 +776,7 @@ def report(db, p):
 
 
 def handle(db, api, ctx, action, p):
+    from library47_services import artist_rows
     now = int(time.time())
     if action == 'artists':
         term = p.get('term')
@@ -738,7 +785,7 @@ def handle(db, api, ctx, action, p):
         guesses = [term, *[a for a, _ in lidarr_api.split_candidates(term)]]
         keys = {lidarr_api.artist_key(s) for s in guesses} - {''}
         result = []
-        for row in api.get('artist'):
+        for row in artist_rows(api):
             name = str(row.get('artistName') or '')[:180]
             token = lidarr_api.artist_key(name)
             exact = token in keys or norm(name) == norm(term)

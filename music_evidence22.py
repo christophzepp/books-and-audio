@@ -14,7 +14,8 @@ def metadata(stream, *, include_ids=False):
 
     try:
         audio = mutagen.File(stream, easy=True)
-        if not audio or not audio.info:
+        # Untagged Mutagen objects are falsey even when the stream is valid.
+        if audio is None or audio.info is None:
             raise Review('Keine lesbaren Quelltags')
         tags = {}
         for src, target in [
@@ -42,7 +43,7 @@ def metadata(stream, *, include_ids=False):
         raise Review('Quelltags nicht lesbar') from None
 
 
-def evidence(db, api, ctx, job, index, *, include_ids=False):
+def evidence(db, api, ctx, job, index, *, include_ids=False, sources=None):
     from music22 import DOWNLOADS, folder_of, require_window
 
     cfg = db.config
@@ -74,6 +75,8 @@ def evidence(db, api, ctx, job, index, *, include_ids=False):
                 tags.append(metadata(stream, include_ids=include_ids))
             if stamp(os.fstat(fd)) != entries[name]:
                 raise Review('Datei während der Prüfung verändert')
+            if sources is not None:
+                sources.append((folder / name, entries[name]))
     # One bounded paginated operation. Never forward a download ID, URL, path, client, or raw data.
     history = []
     for event in api.pages('history', downloadId=row['downloadId']):

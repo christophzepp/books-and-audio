@@ -38,6 +38,52 @@ window.BApipeline46 = function(parent,call) {
     input.onchange=()=>{dirty=true;};
     return input;
   }
+  const identity=fold(parent,'Musikerkennung · Dateinamen, Künstleraliase und Klangvergleich','panel podcast-settings');
+  identity.id='ba-recognition52';
+  note(identity,'Die KI sucht auch ohne Lidarr-Treffer nach Künstler und Titel. Ein Import benötigt zusätzlich einen eindeutigen Katalogtreffer, eine freie Position und eine geprüfte Tonspur.');
+  const detail=node(identity,'div');
+  function recognition(data) {
+    detail.replaceChildren();
+    const r=data.report||{};
+    if(r.updated) {
+      note(detail,'Letzte Archivprüfung · '+date(r.updated));
+      note(detail,[r.total+' Dateien', r.answered+' KI-Antworten', r.cached+' aus dem Cache',
+        r.unknown+' unklar',r.errors+' Fehler',r.samples+' Klangproben',r.hits+' mit Klangtreffer'].join(' · '));
+      if(r.models?.length)note(detail,r.models.join(' · '));
+    }
+    note(detail,'Je Zeile einen Alias und den Hauptnamen mit = trennen. Beide Namen werden bei der Suche berücksichtigt. Automatische Vorschläge ändern diese Regeln nie.');
+    const aliases=node(node(detail,'label','Künstleraliase'),'textarea');
+    aliases.rows=5;
+    aliases.placeholder='Künstleralias = Hauptname';
+    aliases.value=Object.entries(data.aliases).map(([a,b])=>a+' = '+b).join('\n');
+    const login=node(detail,'div','','schedule-fields');
+    function secret(caption,set) {
+      const field=node(node(login,'label',caption),'input');
+      field.type='password'; field.autocomplete='new-password';
+      field.placeholder=set?'Gespeichert · leer lassen zum Behalten':'Noch nicht hinterlegt';
+      return field;
+    }
+    const app=secret('AcoustID · Anwendungsschlüssel',data.key_set);
+    const user=secret('AcoustID · Nutzerschlüssel',data.user_set);
+    const localCheck=(caption,value)=>{
+      const input=node(node(detail,'label',caption),'input');
+      input.type='checkbox';input.checked=value;
+      return input;
+    };
+    const external=localCheck('AcoustID zusätzlich zum lokalen Vergleich abfragen',data.external);
+    const forget=localCheck('Beide AcoustID-Schlüssel entfernen',false);
+    note(detail,'Bei aktiver Abfrage erhält AcoustID einen akustischen Fingerabdruck und die Dauer. Die Aufnahme bleibt lokal. Die KI erhält nur freigegebene Metadaten. Die Namensfreigabe und das KI-Profil für Lidarr bleiben maßgeblich.');
+    button(controls(detail),'Erkennung speichern',async()=>{
+      const pairs=aliases.value.split(/\r?\n/).filter(s=>s.trim()).map(s=>s.split('=').map(x=>x.trim()));
+      if(!confirm('Erkennungseinstellungen übernehmen?'))return;
+      recognition(await call('recognition52_save',{aliases:pairs,revision:data.revision,external:external.checked,
+        key:app.value,user_key:user.value,forget:forget.checked,confirmed:true}));
+      note(detail,'Einstellungen gespeichert.');
+    });
+  }
+  button(controls(identity),'Einstellungen und Archivbericht laden',async()=>{
+    recognition(await call('recognition52_status',{}));
+  });
   async function load(offset=0){
     if(!dirty||confirm('Ungespeicherte Eingaben verwerfen?'))show(await call('pipeline46_status',{offset}));
   }
@@ -63,6 +109,7 @@ window.BApipeline46 = function(parent,call) {
     interval.oninput=()=>{dirty=true;};
     const fingerprints=check(form,'Akustische Fingerabdrücke lokal vergleichen',o.fingerprints);
     const ai=check(form,'Ungeklärte Importe mit KI beurteilen',o.ai);
+    note(body,'Fehlt ein eindeutiger Katalogtreffer, sucht die KI auch nach Künstleraliasen und Titeln. Dateinamen erfordern die Freigabe in der Importpflege. Die Vorschläge werden in Lidarr nachgeprüft.');
     const second=check(form,'Nur mit zweiter Meinung automatisch eingrenzen',o.second);
     const catalogue=check(form,'Fehlende Alben in Lidarr nachschlagen',o.catalogue);
     note(body,'Bei erneutem Fehler verdoppelt sich die Wartezeit bis höchstens sieben Tage. Das Intervall der Ordnerwächter und die Medienzeiten gelten weiterhin.');
@@ -129,6 +176,15 @@ window.BApipeline46 = function(parent,call) {
         (fp.sample||0)+' ähnliche Ausschnitte',(item.duplicates||0)+' Dublettenhinweise',
         (fp.unavailable||fp.skipped)?'Fingerabdrücke teils nicht verfügbar':'',
         fp.index_error?'Medienindex nicht vollständig':''].filter(Boolean).join(' · '));
+      const recognition=item.recognition;
+      if(recognition){
+        note(info,[recognition.processed+' von '+recognition.requested+' Titeln durch KI geprüft',
+          recognition.identified+' Namensvorschläge',(recognition.albums||0)+' passende Ausgaben in Lidarr'].join(' · '));
+        for(const song of recognition.tracks||[])note(info,[song.artist,song.title,song.album,'Lidarr #'+song.track].join(' · '));
+        for(const hint of recognition.examples||[]){
+          note(info,[hint.artist,hint.title,hint.album,hint.model,hint.cached?'Cache':'',hint.matches?hint.matches+' Klangtreffer':'',hint.reason].filter(Boolean).join(' · '));
+        }
+      }
       const a=item.ai;
       if(a?.model){
         note(info,[a.provider,a.model,Math.round(a.confidence*100)+' %',a.reason,a.warning].filter(Boolean).join(' · '));

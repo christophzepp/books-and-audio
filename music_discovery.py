@@ -464,13 +464,14 @@ def lookup(api, term, kind):
 
 
 def lidarr_preview(api, cfg, p):
+    from library47_services import artist_rows
     kind=p.get('kind')
     matches=[r for r in lookup(api,text(p.get('term'),240),kind) if r['id']==p.get('id')]
     if len(matches)!=1 or matches[0]['exists']:
         raise Review('Kein eindeutiger neuer Eintrag')
     record=matches[0]
     artist_id=record['artistId']
-    known=[a for a in api.get('artist') if a.get('foreignArtistId')==artist_id]
+    known=[a for a in artist_rows(api) if a.get('foreignArtistId')==artist_id]
     if len(known)>1 or (known and kind=='artist'):
         raise Review('Künstler bereits vorhanden oder Zuordnung unklar')
     # Lidarr removes a matching list exclusion during manual additions. Never override it.

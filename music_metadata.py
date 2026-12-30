@@ -628,7 +628,7 @@ def handle(db, api, ctx, action, p):
     if action == 'suggest':
         import music_batch
 
-        music_batch.verify_row(db, api, ctx, row)
+        local = music_batch.verify_row(db, api, ctx, row)
         comparison = candidates(api, row, p)
         tags = row['proof']['tags']
         events = [
@@ -647,6 +647,13 @@ def handle(db, api, ctx, action, p):
             )
             for c in comparison['entries'][:25]
         ]
+        if not choices or not tags.get('title') or comparison['entries'][0]['score'] < 20:
+            from music_routes52 import staged
+            result = staged(db, api, ctx, row, local, explicit=True)
+            if result:
+                hint = result['identity']
+                return dict(ok=hint['status'] != 'error', reason=result['description'],
+                            confidence=hint.get('confidence', 0) / 100, mode='review', recognition52=result)
         if not choices:
             raise Review('Keine Kandidaten für diesen Titel vorhanden')
         return ctx['ai'](

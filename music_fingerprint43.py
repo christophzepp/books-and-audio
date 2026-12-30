@@ -99,6 +99,22 @@ def _fingerprint(pcm):
 def _sample(fd, extension):
     # The only input is the descriptor verified by opened(). Pin the demuxer,
     # disable protocol nesting and never provision a binary during this pass.
+    # Containers with metadata at the end (e.g. M4A) need seekable stdin.
+    if extension in AUDIO:
+        protocol, source, demux = 'pipe', 'pipe:0', extension[1:]
+    else:
+        from imports25_audio import DEMUX
+
+        protocol, source = 'fd', 'fd:'
+        demux = DEMUX.get(extension) or {
+            '.aifc': 'aiff', '.m4b': 'mov', '.m4p': 'mov', '.m4r': 'mov', '.alac': 'mov',
+            '.mp4a': 'mov', '.mp1': 'mp3', '.mp2': 'mp3', '.mpa': 'mp3', '.mp+': 'mpc',
+            '.mpp': 'mpc', '.oga': 'ogg', '.spx': 'ogg', '.weba': 'matroska',
+            '.wave': 'wav', '.ra': 'rm', '.dtshd': 'dts', '.ofr': 'ofr', '.ofs': 'ofr',
+            '.ac3': 'ac3', '.amr': 'amr', '.au': 'au', '.caf': 'caf', '.dff': 'iff',
+            '.dsf': 'dsf', '.dts': 'dts', '.mpc': 'mpc', '.tak': 'tak', '.tta': 'tta',
+        }.get(extension)
+        need(demux, 'Kein freigegebenes Audioformat')
     cmd = [
         program('ffmpeg', provision=False),
         '-nostdin',
@@ -113,11 +129,11 @@ def _sample(fd, extension):
         '-filter_threads',
         '1',
         '-protocol_whitelist',
-        'pipe',
+        protocol,
         '-f',
-        extension[1:],
+        demux,
         '-i',
-        'pipe:0',
+        source,
         '-map',
         '0:a:0',
         '-t',

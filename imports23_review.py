@@ -156,7 +156,10 @@ def review_file(db, api, ctx, now, job, index, key, signature):
             db.config['protected_tags']
         ):
             raise Review('Künstler geschützt oder geändert')
-        item = matches.resolve(db, api, ctx, dict(job=job['id'], artist=source['artistId'], index=index))
+        item = matches.resolve(db, api, ctx, dict(job=job['id'], artist=source['artistId'], index=index), automatic_review=True)
+        if item.get('ai') and item.get('recognition'):
+            record(db, now, 'Import', item, 'Prüfung', item['ai']['reason'], item['ai'], ctx=ctx)
+            return
         if not item['choices']:
             raise Review('Keine ähnlichen Titel gefunden')
         music_batch.check_window(ctx)

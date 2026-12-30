@@ -139,6 +139,7 @@ window.BAimports25 = function(host, ui) {
       button(card,'Künstler aus Veröffentlichung ermitteln',async()=>{
         const found=await care('review.suggest',{...ref,query:query.value.trim()});
         suggestions.replaceChildren();
+        if(found.recognition)help(suggestions,found.recognition);
         help(suggestions,found.count+' mögliche Künstler');
         for(const candidate of found.artists)help(suggestions,candidate.name+' · ID '+candidate.id+(candidate.protected?' · geschützt':''));
       });

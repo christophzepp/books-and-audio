@@ -555,7 +555,7 @@ window.BAimports23 = async function(host, call, workflow) {
   button(mapActions,'Nachprüfungen nach dem Import',()=>rescans());
 
   const compare=pane(host,'Diskografie vergleichen und Beets-Tags vorschlagen');
-  help(compare,'Für eine geprüfte Kopie eine Lidarr-Künstlernummer eingeben. Bei Importfehlern ist sie bereits hinterlegt. Eine neue Zuordnung benötigt die Prüfung durch Lidarr.');
+  help(compare,'Für eine geprüfte Kopie eine Lidarr-Künstlernummer eingeben oder das Feld für die KI-Erkennung leer lassen. Bei Importfehlern ist sie bereits hinterlegt. Eine neue Zuordnung benötigt die Prüfung durch Lidarr.');
   const sources=div(compare);
   button(compare,'Arbeitskopien und Importfehler laden',()=>showSources(1));
   async function showSources(page,job){
@@ -587,6 +587,7 @@ window.BAimports23 = async function(host, call, workflow) {
       results.replaceChildren();
       const report=await ask('resolve',{artist:target,job:ref.job,id:ref.id,index:ref.index,ai:ai.checked});
       help(results,report.title+' · '+report.choices.length+' Vergleichstitel');
+      if(!target&&report.artist_id)help(results,'Vorgeschlagene Künstlernummer in Lidarr · '+report.artist_id);
       for(const warning of report.warnings||[])help(results,warning);
       if(report.quality)help(results,report.quality);
       if(report.folder_match)help(results,'Nur anhand von Ordner und Laufzeit vorgeschlagen. Vor der Freigabe den Titel prüfen. Keine KI-Anfrage.');
@@ -595,7 +596,7 @@ window.BAimports23 = async function(host, call, workflow) {
       for(const c of report.choices) {
         const panel=choice(results,c);
         if(c.existing||c.conflict||ref.job)continue;
-        const body={id:ref.id,artist:target,album:c.album_id,track:Number(c.id)};
+        const body={id:ref.id,artist:target||report.artist_id,album:c.album_id,track:Number(c.id)};
         if(!ref.parent)button(panel,'Metadaten vergleichen',async()=>{
           const params={...body,ids:[body.id]};
           changes(panel,await call('batch_preview',params),params);

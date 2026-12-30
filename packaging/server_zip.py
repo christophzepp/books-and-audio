@@ -22,7 +22,7 @@ INTEGRATION33.html INTEGRATION33.csv PARITY33-INVENTAR.md PARITY33-BEETS.md
 PARITY33-BIBLIOTHEK.md TESTBETRIEB33.md ENTWICKLUNG34.md NTFY35.md RELEASES35.md HOST-NTFY35.md
 PARITY31-ARR.md PARITY31-BEETS.md PARITY31-MCP.md PARITY31-KATALOG.md PARITY31-DATENBANK.md
 INTEGRATION31.csv INTEGRATION31.html ORIGINALMODULE.md INTEGRATION24.md
-BETA36.md NACHTLAUF37.md BETA38.md BETA39.md BETA40.md BETA41.md BETA42.md BETA43.md BETA44.md BETA45.md BETA46.md BETA47.md BETA48.md BETA49.md BETA50.md BETA51.md Sicherheit50.md compose.recovery50.yaml
+BETA36.md NACHTLAUF37.md BETA38.md BETA39.md BETA40.md BETA41.md BETA42.md BETA43.md BETA44.md BETA45.md BETA46.md BETA47.md BETA48.md BETA49.md BETA50.md BETA51.md BETA52.md Sicherheit50.md compose.recovery50.yaml
 DOCKGE.md BETRIEB.md DIENSTE26.md HOST22.md MIGRATION22.md RESTORE.md
 host_plan40/README.md host_plan40/plan40.py host_plan40/books-audio-plan40.service
 AI22.md BETA30.md BETA27.md BETA28.md LIDARR29.md CARDCAL26.md LIVETV26.md DAV26.md
@@ -34,7 +34,7 @@ CHECKS = """
 test_costs46.py test_ai22.py test_music_pipeline46.py test_library47.py test_media48.py test_attention49.py test_safety50.py test_recovery50.py test_operations_busy51.py test_music_catchup.py
 test_music_auto45.py test_music_repair45.py test_music_repair45_tags.py
 test_music_watch45.py test_music_watch_sources45.py
-test_music_archive44.py
+test_music_archive44.py test_music_acoustic52.py test_music_identity52.py test_music_recognition52.py test_music_routes52.py test_music_copy52.py test_music_import52.py
 test_music_catalog43.py test_music_advice43.py test_progress43.py test_music_batch43.py test_music_fingerprint43.py test_music_match43.py test_music_repair43.py
 test_managed40.py test_music_orphans40.py test_transitions40.py test_host_activity40.py test_host_profile40.py test_ntfy40.py
 test_tdarr_batch39.py test_tdarr_report39.py test_host38.py test_images38.py test_hibiscus38.py test_ntfy_receipts38.py

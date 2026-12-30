@@ -886,7 +886,17 @@ def ask(db, api, ctx, job, task, payload):
     if task in ('music.match', 'music.second', 'music.metadata') and job.get('input_snapshot'):
         from music_evidence22 import evidence
 
-        additional = evidence(db, api, ctx, job, payload.get('source_index'))
+        sources = []
+        additional = evidence(db, api, ctx, job, payload.get('source_index'), sources=sources)
+        if task == 'music.match' and sources and (
+            not plan.get('tracks') or any(not t.get('title') or not t.get('artist') for t in additional['tracks'])
+        ):
+            from imports24 import guard
+            from music_routes52 import direct
+            if plan.get('policy_block') or guard(db.config, job['row']['outputPath']):
+                raise Review('Geschützter Eingang')
+            blocks.check(db, job['row'], api=api)
+            return direct(db, api, ctx, sources, additional['tracks'])
     return ctx['ai'](
         task,
         dict(
@@ -962,10 +972,15 @@ def _handle(action, payload, ctx):
         import music_discovery
 
         return music_discovery.handle(action[len('discovery_') :], payload, ctx)
-    readonly = action in ('status', 'overview', 'list', 'history', 'csv', 'pipeline46_status',
+    readonly = action in ('recognition52_status', 'status', 'overview', 'list', 'history', 'csv', 'pipeline46_status',
                           'library47_status', 'library47_catalog', 'library47_detail', 'library47_findings',
                           'attention49_list', 'attention49_history')
     with database(ctx, not readonly) as db:
+        if action in ('recognition52_status', 'recognition52_save'):
+            import music_recognition52
+            if action == 'recognition52_save':
+                return music_recognition52.configure(db, ctx, payload)
+            return music_recognition52.settings(db)
         if action.startswith('pipeline46_'):
             import music_pipeline46
             return music_pipeline46.handle(db, ctx, action, payload)

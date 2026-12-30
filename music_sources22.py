@@ -154,11 +154,12 @@ def prepare(db,ctx,job,plan):
 
 
 def metamix(db,ctx,api,p):
+    from library47_services import artist_rows
     artist=p.get('artist','').lower()
     sources=db.get('discovery',{})
     if not MBID.fullmatch(artist) or not any(k in sources for k in ('deezer','discogs')):
         raise Review('Künstler-MBID und mindestens eine konfigurierte Quelle erforderlich')
-    known=[a for a in api.get('artist') if a.get('foreignArtistId')==artist]
+    known=[a for a in artist_rows(api) if a.get('foreignArtistId')==artist]
     if len(known)!=1:
         raise Review('Künstler ist in Lidarr nicht eindeutig vorhanden')
     albums=api.get('album',artistId=known[0]['id'])

@@ -495,6 +495,8 @@ def run_auto(db, api, ctx, row):
         latest['auto_reason'] = (
             str(exc)[:240] if isinstance(exc, Review) else 'Übertragung nicht bestätigt. Verlauf prüfen.'
         )
+        if latest.get('recognition52'):
+            latest['auto_reason'] = (latest['auto_reason'] + ' · ' + latest['recognition52']['description'])[:480]
         meta.store(db, latest)
         raise
 
@@ -532,6 +534,19 @@ def staged_before_trial(db, api, ctx):
     return False
 
 
+def _review52(db, api, ctx, row):
+    from music_routes52 import staged
+    from music_pipeline46 import active
+
+    if not (active(db) or {}).get('ai'):
+        return
+    path = verify_row(db, api, ctx, row)
+    result = staged(db, api, ctx, row, path)
+    if result:
+        row.update(recognition52=result, auto_reason=result['description'][:240])
+        meta.store(db, row)
+
+
 def resolve_automatic(db, api, ctx, row):
     """Only import exact album-release and track IDs through Lidarr, never a score alone."""
     from imports23 import partial_allowed
@@ -549,7 +564,11 @@ def resolve_automatic(db, api, ctx, row):
         if db.config.get('imports24',{}).get('tag_match'):
             from imports24_matching import strict_target
 
-            p, ids = strict_target(db,api,ctx,row)
+            try:
+                p, ids = strict_target(db,api,ctx,row)
+            except Review:
+                _review52(db, api, ctx, row)
+                raise
             check_window(ctx)
             plan = meta.propose(db,api,row,p)
             if any(plan['actions'][0]['tags'][k]!=uid for k,uid in ids.items()):
@@ -558,6 +577,8 @@ def resolve_automatic(db, api, ctx, row):
             meta.store(db,row)
             check_window(ctx)
             meta.submit(db,api,ctx,row,p)
+        else:
+            _review52(db, api, ctx, row)
         return
     path = str(PurePosixPath(db.config['stage']) / meta.relative_entry(row))
     check_window(ctx)
@@ -570,7 +591,7 @@ def resolve_automatic(db, api, ctx, row):
         and (not r.get('rejections') or partial_allowed(db, row, r) or db.config.get('imports24',{}).get('loose_score'))
     ]
     if len(matches) != 1 or len(matches[0].get('tracks') or []) != 1:
-        return
+        return _review52(db, api, ctx, row)
     item = matches[0]
     p = dict(
         artist=positive(item['artist']['id']),
@@ -582,7 +603,7 @@ def resolve_automatic(db, api, ctx, row):
         plan['mbid'] != tags['musicbrainz_albumid']
         or plan['actions'][0]['tags']['musicbrainz_releasetrackid'] != tags['musicbrainz_releasetrackid']
     ):
-        return
+        return _review52(db, api, ctx, row)
     row['preview'] = p['revision'] = plan['revision']
     meta.store(db, row)
     meta.submit(db, api, ctx, row, p)
