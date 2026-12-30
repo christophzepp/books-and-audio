@@ -162,7 +162,7 @@ window.BAmusic22 = async function(root, call) {
   }
   function inputs(parent){
     const box=fold(parent,'Weitere Eingänge, Takeout und Ersatzquellen','panel podcast-settings');
-    note(box,'Jeder Eingang braucht einen exklusiven Unterordner im Downloadpfad. Gemischte Sammlungen und entpackte Takeouts werden als einzelne MP3- und FLAC-Dateien geprüft. Eine Ersatzquelle liefert nur echte Lücken.');
+    note(box,'Jeder Eingang braucht einen exklusiven Unterordner im Downloadpfad. Gemischte Sammlungen und entpackte Takeouts werden als einzelne MP3- und FLAC-Dateien sowie optional als WAV geprüft. Eine Ersatzquelle liefert nur echte Lücken.');
     note(box,'Clientprofile beachten die dort gespeicherte Kategorie und beide Seedziele. Die Automatik setzt zusätzlich die Freigabe nach einem Testimport sowie eindeutige MusicBrainz- und Lidarr-Zuordnungen voraus.');
     const contents=block(box);
     note(box,'Tidarr meldet abgeschlossene Musikaufträge an /api/music/webhook. Nur bestätigte Musikordner werden verwendet. Hörspiele bleiben getrennt.');
@@ -234,14 +234,14 @@ window.BAmusic22 = async function(root, call) {
   function metadata(parent){
     const box=fold(parent,'Metadaten und Einzelimporte mit Beets','panel podcast-settings');
     const rpc=(action,p={})=>call('metadata_'+action,p);
-    note(box,'MP3 und FLAC einzeln prüfen. Für größere Eingänge den eingebundenen Downloadpfad verwenden. Alle Bearbeitungen erfolgen auf unabhängigen NVMe-Kopien.');
+    note(box,'MP3 und FLAC einzeln prüfen. WAV bei Bedarf in den Formaten aktivieren. Für größere Eingänge den eingebundenen Downloadpfad verwenden. Alle Bearbeitungen erfolgen auf unabhängigen NVMe-Kopien.');
     const form=block(box,'schedule-fields'), source=field(form,'Datei für den Upload','','file'),
       existing=field(form,'Einzeldatei im Download- oder Bibliothekspfad','');
-    source.accept='.mp3,.flac';
+    source.accept='.mp3,.flac,.wav';
     const isLibrary=field(form,'Datei aus der Bibliothek nur prüfen',false,'checkbox');
     const buttons=block(box,'card-actions'), state=note(box,''), results=block(box);
     async function upload(f,id,offset){
-      if(!f)throw new Error('Zuerst eine MP3- oder FLAC-Datei wählen.');
+      if(!f)throw new Error('Zuerst eine MP3-, FLAC- oder WAV-Datei wählen.');
       if(!id)id=(await rpc('start',{name:f.name,size:f.size})).id;
       while(offset<f.size){
         const bytes=new Uint8Array(await f.slice(offset,offset+45000).arrayBuffer());
@@ -408,7 +408,7 @@ window.BAmusic22 = async function(root, call) {
         stage:'Arbeitskopien in Lidarr',library:'Musikbibliothek in Lidarr'}],
       ['Grenzen und Filter',{interval:'Abfrageintervall in Sekunden',quiet:'Ruhezeit in Sekunden',stalled:'Stillstand in Sekunden',
         retries:'Wartezeiten in Sekunden, mit Komma trennen',max_tracks:'Tracks pro Paket',max_mb:'Paketgröße in MiB',
-        retention_days:'Rücknahmefrist in Tagen',tolerance_ms:'Laufzeittoleranz in Millisekunden',formats:'Formate',protected_tags:'Geschützte Tag-IDs',exclude:'Ausgeschlossene Begriffe'}],
+        retention_days:'Rücknahmefrist in Tagen',tolerance_ms:'Laufzeittoleranz in Millisekunden',formats:'Formate (mp3, flac, wav)',protected_tags:'Geschützte Tag-IDs',exclude:'Ausgeschlossene Begriffe'}],
       ['Arbeitskopien und Katalog',{tags:'Fehlende Tags ergänzen',cover:'Lokales Cover ergänzen',gain:'ReplayGain berechnen',
         lyrics:'Liedtext aus gleichnamiger LRC übernehmen',convert:'FLAC verlustfrei neu komprimieren',upgrades:'Eindeutige Qualitätsverbesserungen erlauben',
         recommendations:'Albumvorschläge aktivieren',playlist:'M3U8-Listen aktivieren'}],

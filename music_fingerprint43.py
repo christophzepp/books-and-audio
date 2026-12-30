@@ -20,7 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from codec25 import program
-from music_audio import AUDIO, Review, digest, norm, opened, relative, stamp
+from music_audio import AUDIO, IMPORT_AUDIO, Review, digest, norm, opened, relative, stamp
 from music_orphans40 import check_folder, need, path_root, snapshot, write_line
 
 RATE = 11025
@@ -287,7 +287,7 @@ class Fingerprints:
         )
         extension = rel.suffix.lower()
         need(
-            extension in AUDIO and type(ms) is int and MIN_SECONDS * 1000 <= ms < 86400000,
+            extension in IMPORT_AUDIO and type(ms) is int and MIN_SECONDS * 1000 <= ms < 86400000,
             'Laufzeit oder Audioformat nicht geeignet',
         )
         scope = digest([str(root), SAMPLE_VERSION])

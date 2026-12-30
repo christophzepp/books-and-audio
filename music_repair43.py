@@ -90,7 +90,7 @@ def _stage(path, job, source, *, created=True):
     need(not real_stage.is_relative_to(source) and not source.is_relative_to(real_stage)
          and directory.parent == stage and directory.name == job.get('work')
          and re.fullmatch(r'[0-9a-f]{32}', directory.name)
-         and re.fullmatch(r'[0-9]{3,4}\.(?:mp3|flac)', path.name)
+         and re.fullmatch(r'[0-9]{3,4}\.(?:mp3|flac|wav)', path.name)
          and not job.get('sent_at') and not job.get('command') and not job.get('body'),
          'Nur neue, getrennte Arbeitskopien zulässig')
     info = directory.lstat()
@@ -338,7 +338,27 @@ def _mp3(path, job, source, undo):
     return {kind: frames}
 
 
-def repair_copy(path, original, job, *, source=None):
+def repair_legacy_wave(path, original, expected_recording, *, intake=False, enabled=True):
+    """Normalize on a private copy only. Intake still requires a later catalog match."""
+    from music_copy52 import repair_wave
+    from music_wave53 import probe
+
+    with opened(path.parent, path.name) as fd, os.fdopen(fd, 'rb', closefd=False) as src:
+        legacy = probe(src)
+    if not legacy:
+        return None
+    need(enabled, 'WAV-Reparatur ist nicht freigegeben')
+    if intake:
+        # Folder intake has no Lidarr proposal yet. Do not invent a target.
+        # The watcher's _choose checks this exact ID against the live release.
+        expected_recording = legacy.recording
+    need(legacy.recording == expected_recording, 'WAV-Aufnahme passt nicht zur Zielposition')
+    result = repair_wave(path, original, expected_recording)
+    need(result is not None, 'WAV-Arbeitskopie vor Reparatur verändert')
+    return result
+
+
+def repair_copy(path, original, job, *, source=None, expected_recording=None, intake=False):
     """Only for a just-created job copy. The caller must fully verify it again.
 
     Unknown formats stay unchanged. Failed stream checks undo only our own
@@ -351,6 +371,19 @@ def repair_copy(path, original, job, *, source=None):
     record = job['prep']['files'][path.name]
     need(record['hash'] == original and record['stamp'] == snapshot and sha256_file(path) == original,
          'Arbeitskopie weicht vom Download ab')
+    if path.suffix == '.wav':
+        # Unlike the in-place FLAC/MP3 patches, this verified replacement
+        # changes inode. Record the new copy for post-checks and safe cleanup.
+        repaired = repair_legacy_wave(path, original, expected_recording, intake=intake)
+        if not repaired:
+            return {}
+        _, after = repaired
+        need(sha256_file(path) == after['unchanged'] and not after.get('legacy_wave53'),
+             'WAV-Kopie nach Reparatur verändert')
+        remember(job, path, after['unchanged'])
+        need(_stage(path, job, source) == job['prep']['files'][path.name]['stamp'],
+             'WAV-Arbeitskopie während der Prüfung geändert')
+        return {'wav_legacy53': 1}
     undo = []
     try:
         if path.suffix == '.flac':
@@ -474,6 +507,8 @@ def prepare(args, doc, item, path, job, cfg, current, verify):
         # first. MP3 tail repairs, in contrast, are only for rejected streams.
         if path.suffix == '.flac':
             changes = repair_copy(path, original, job, source=source)
+        elif path.suffix == '.wav':
+            changes = repair_copy(path, original, job, source=source, expected_recording=target['recording'])
     try:
         proof = verify(path)
     except Review:
@@ -483,11 +518,12 @@ def prepare(args, doc, item, path, job, cfg, current, verify):
         if not changes:
             raise
         proof = verify(path)
+    need(not proof.get('legacy_wave53'), 'WAV-Reparatur nicht bestätigt')
     ms = round(1000 * proof['samples'] / proof['rate'])
     old = proof['tags']
     need(all(old.get(k, '').strip() == item['tags'].get(k, '') for k in TAGS)
          and compatible(old, ms, target, tolerance), 'Tag oder dekodierte Laufzeit passt nicht')
-    if modify and cfg['tags']:
+    if modify and cfg['tags'] and path.suffix != '.wav':
         additions = {key:target[field] for key, field in IDS.items() if not old.get(key)}
         if additions:
             changes.update(_enrich(path, job, source, cfg, proof, additions, prefix))

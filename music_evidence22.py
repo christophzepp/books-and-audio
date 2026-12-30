@@ -6,13 +6,23 @@ import os
 from pathlib import Path
 import subprocess
 
-from music_audio import AUDIO, Review, digest, inventory, opened, relative, stamp, tool
+from music_audio import IMPORT_AUDIO as AUDIO, Review, digest, inventory, opened, relative, stamp, tool
 
 
-def metadata(stream, *, include_ids=False):
+def metadata(stream, *, include_ids=False, wave=False):
     import mutagen
 
     try:
+        if wave:
+            from imports25_audio import wave_metadata
+
+            data = wave_metadata(stream)
+            names = {'artist': 'artist', 'albumartist': 'album_artist', 'title': 'title',
+                     'album': 'album', 'discnumber': 'disc', 'tracknumber': 'number'}
+            if include_ids:
+                names.update({k: k for k in data['tags'] if k.startswith('musicbrainz_')})
+            return dict({dest: data['tags'][k][:160] for k, dest in names.items() if data['tags'][k]},
+                        duration=round(data['ms'] / 1000, 2))
         audio = mutagen.File(stream, easy=True)
         # Untagged Mutagen objects are falsey even when the stream is valid.
         if audio is None or audio.info is None:
@@ -72,7 +82,7 @@ def evidence(db, api, ctx, job, index, *, include_ids=False, sources=None):
         require_window(ctx)
         with opened(DOWNLOADS, folder / name) as fd:
             with os.fdopen(fd, 'rb', closefd=False) as stream:
-                tags.append(metadata(stream, include_ids=include_ids))
+                tags.append(metadata(stream, include_ids=include_ids, wave=Path(name).suffix.lower() == '.wav'))
             if stamp(os.fstat(fd)) != entries[name]:
                 raise Review('Datei während der Prüfung verändert')
             if sources is not None:

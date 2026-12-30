@@ -12,7 +12,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
-from music_audio import AUDIO, Review, digest, norm
+from music_audio import IMPORT_AUDIO as AUDIO, Review, digest, norm
 
 _IDS = (
     ('musicbrainz_albumid', 'mbrelease'),

@@ -44,7 +44,23 @@ TAGS = {
 def allowed(db):
     from imports25 import settings
 
-    return set(DEMUX) if settings(db)["convert_extra"] else set()
+    if settings(db)["convert_extra"]:
+        return set(DEMUX)
+    return {".wav"} if "wav" in db.config.get("formats", ()) else set()
+
+
+def wave_metadata(stream):
+    """One bounded interpretation of the active ID3 for preview and intake."""
+    import mutagen
+    from music_pool44 import _metadata
+
+    try:
+        result = _metadata(stream, ".wav")
+    except (OSError, ValueError, TypeError, mutagen.MutagenError) as exc:
+        raise Review("WAV-Metadaten nicht lesbar.") from exc
+    if result["ambiguous"]:
+        raise Review("Widersprüchliche WAV-Metadaten.")
+    return result
 
 
 def proof(path):
@@ -99,6 +115,19 @@ def proof(path):
             if len(value) > 512 or tags[k] and tags[k] != value:
                 raise Review("Widersprüchliche Tags in den Audiostreams.")
             tags[k] = value
+    legacy = False
+    if fmt == "wav":
+        # ffprobe may miss a UFID, read an older LIST, or see only the first
+        # damaged chunk. Never combine IDs from different legacy tag sets.
+        with path.open("rb") as source:
+            native = wave_metadata(source)
+        legacy = native.get("legacy_wave53", False)
+        for key, value in native["tags"].items():
+            if (key.startswith("musicbrainz_") and tags[key] and value
+                    and tags[key].lower() != value.lower()):
+                raise Review("Widersprüchliche WAV-Kennungen.")
+            if value or legacy:
+                tags[key] = value
     command = [
         tool("ffmpeg"),
         "-nostdin",
@@ -141,4 +170,5 @@ def proof(path):
         channels=channels,
         codec=stream["codec_name"],
         unchanged=sha256_file(path),
+        **({"legacy_wave53": True} if legacy else {}),
     )

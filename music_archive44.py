@@ -138,7 +138,7 @@ def _collect(args, index, counts):
         except Review:
             counts['unsafe_path'] += 1
             continue
-        if rel.suffix.lower() not in ba.AUDIO:
+        if rel.suffix.lower() not in ba.IMPORT_AUDIO:
             counts['other'] += 1
             continue
         if len(rel.parts) == 1 and not args.top_level:
@@ -471,7 +471,7 @@ def _canonical_copy(root, rel, item, sig, dest, tolerance):
 def _copy(root, item, sig, dest, quiet, tolerance=2000):
     rel = _source_name(item['path'])
     need(
-        rel.suffix.lower() in ba.AUDIO
+        rel.suffix.lower() in ba.IMPORT_AUDIO
         and 0 < sig[2] <= 2**31
         and sig[3] / 1e9 <= time.time() - quiet
         and shutil.disk_usage(dest.parent).free >= sig[2] + 128 * 1024**2,

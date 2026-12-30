@@ -17,7 +17,7 @@ import time
 
 import music22
 from music_audio import (
-    AUDIO, Review, copy_checked, digest, mounted, norm, opened, relative, sha256_file, stamp,
+    IMPORT_AUDIO as AUDIO, Review, copy_checked, digest, mounted, norm, opened, relative, sha256_file, stamp,
     verify_copy, inventory,
 )
 from music_lidarr import Lidarr, command, positive, upgrade
@@ -271,6 +271,11 @@ def submit(args, doc, group, db, api, ctx):
         need(doc.get('policy43') == options and doc.get('config43') == digest(cfg), 'Einstellungen geändert. Auswahl erneuern')
     else:
         doc['policy43'] = options
+    if any(Path(item['path']).suffix.lower() == '.wav' for item in group):
+        from music_pipeline46 import allowed
+
+        if not allowed(db, 'repair'):
+            doc = dict(doc, policy43=dict(options, repairs=False))
     eligible(db, api, ctx, doc, target, args)
     need(len(group) <= cfg['max_tracks']
          and sum(doc['entries'][i['path']][2] for i in group) <= cfg['max_mb'] * 1024**2,
@@ -379,6 +384,9 @@ def retained_copy(db, args, doc, item):
 
 
 def duplicate(args, doc, item, db, api, ctx, log):
+    if Path(item['path']).suffix.lower() == '.wav':
+        # A broader intake profile is not consent to remove WAV originals.
+        return 'hold'
     chosen = retained_copy(db, args, doc, item)
     if not chosen or not chosen.get('recording'):
         return 'hold'

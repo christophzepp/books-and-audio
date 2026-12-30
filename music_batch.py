@@ -407,7 +407,7 @@ def manual(db, api, ctx, p, root, rel):
     if st.st_mtime > time.time() - db.config['quiet']:
         raise Review('Ruhezeit noch nicht erreicht')
     if rel.suffix.lower() not in ('.mp3', '.flac') and rel.suffix.lower() not in allowed(db):
-        raise Review('Nur MP3 und FLAC zulässig')
+        raise Review('Format nicht für den Musikimport freigegeben')
     item = dict(path=path, stamp=stamp(st))
     source = 'read' if p.get('source') == 'library' else 'manual'
     validate(db, api, ctx, dict(file=item, config=digest(db.config), source=source))

@@ -98,7 +98,7 @@ def create(db, name, limit, *, destination=''):
     from imports25_audio import allowed
     ext = Path(name).suffix.lower()
     if (ext not in AUDIO and ext not in allowed(db)) or not 1 <= limit <= min(db.config['max_mb'] * 1048576, 2**30):
-        raise Review('MP3 oder FLAC bis zum konfigurierten Limit wählen')
+        raise Review('Ein freigegebenes Audioformat bis zum konfigurierten Limit wählen')
     if shutil.disk_usage(stage()).free < 2 * limit + 128 * 1048576:
         raise Review('Nicht genügend freier Speicher für unabhängige Kopien')
     pending = list(db.db.execute("SELECT k FROM meta WHERE k LIKE 'audio-entry:%' OR k LIKE 'trash23:%'"))
@@ -450,6 +450,21 @@ def submit(db, api, ctx, row, p):
     try:
         if copy_checked(stage(), relative_entry(row) / source.name, work) != row['hash']:
             raise Review('Originaldatei verändert')
+        checked = row['proof']
+        if row['ext'] == '.wav':
+            from music_batch43 import policy
+            from music_pipeline46 import allowed
+            from music_repair43 import repair_legacy_wave
+
+            repaired = repair_legacy_wave(
+                work, row['hash'], plan['actions'][0]['tags']['musicbrainz_trackid'],
+                enabled=policy(db)['repairs'] and allowed(db, 'repair'),
+            )
+            if repaired:
+                before, checked = repaired
+                if any(before.get(k) != row['proof'].get(k)
+                       for k in ('pcm', 'rate', 'channels', 'samples', 'tags', 'unchanged')):
+                    raise Review('WAV-Vorschau veraltet, bitte erneut prüfen')
         import music_sources22
 
         report = {}
@@ -464,13 +479,15 @@ def submit(db, api, ctx, row, p):
             work,
             plan['actions'][0],
             cfg,
-            row['proof'],
+            checked,
             dest,
             Path(),
             {},
             external=external.get(str(p['track'])),
             writer=discovery25_beets.select(db, plan['mbid'], row['hash']),
         )
+        if checked is not row['proof']:
+            changes['wav_legacy53'] = 1
         api.check_idle()
         require_window(ctx)
         if propose(db, api, row, p)['revision'] != plan['revision']:

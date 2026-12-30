@@ -23,6 +23,7 @@ from mutagen.wave import WAVE
 
 import music22
 import music_audio as au
+import music_wave53
 from music_orphans40 import need, path_root
 from music_pool44 import _metadata
 
@@ -114,8 +115,14 @@ def _check(path, handle):
     return au.stamp(st)
 
 
-def _prepare(path, source_sha, target, verified_previous):
-    _validate(target)
+def _prepare(path, source_sha, target, verified_previous, *, repair_recording=None):
+    repair_only = repair_recording is not None
+    if repair_only:
+        need(path.suffix.lower() == '.wav' and isinstance(repair_recording, str)
+             and _UUID.fullmatch(repair_recording) and repair_recording.strip('0-'),
+             'Eindeutige WAV-Aufnahmekennung erforderlich')
+    else:
+        _validate(target)
     root = path_root(music22.STAGE)
     rel = au.relative(str(path), str(root))
     ext = path.suffix.lower()
@@ -126,12 +133,19 @@ def _prepare(path, source_sha, target, verified_previous):
         source_fd = stack.enter_context(au.opened(root, rel))
         source = stack.enter_context(os.fdopen(source_fd, 'rb', closefd=False))
         stamp = _check(path, source)
+        legacy = music_wave53.probe(source) if ext == '.wav' else None
+        if repair_only and legacy is None:
+            return None
         need(stamp[0] == root.stat().st_dev and hashlib.file_digest(source, 'sha256').hexdigest() == source_sha,
              'Arbeitskopie stimmt nicht mit der freigegebenen Quelle überein')
         original = _metadata(source, ext)
         need(not original['ambiguous'], 'Widersprüchliche Angaben in der Arbeitskopie')
         previous = original['tags'].get('musicbrainz_trackid')
-        if verified_previous is not None:
+        if legacy:
+            expected = repair_recording if repair_only else target['musicbrainz_trackid']
+            need(legacy.recording == previous == expected and verified_previous in (None, previous),
+                 'WAV-Aufnahmekennung widerspricht dem Ziel')
+        elif verified_previous is not None:
             need(previous and previous == verified_previous and _UUID.fullmatch(previous) and previous.strip('0-'),
                  'Bisherige Aufnahmekennung nicht bestätigt')
         elif previous and previous != target['musicbrainz_trackid']:
@@ -154,7 +168,17 @@ def _prepare(path, source_sha, target, verified_previous):
                 need(handle.tell() <= stamp[2], 'Arbeitskopie wächst')
             need(sha.hexdigest() == source_sha and _check(path, source) == stamp,
                  'Arbeitskopie während der Prüfung geändert')
-            _write(handle, ext, target)
+            if legacy:
+                music_wave53._normalize_temp(handle, legacy)
+            if repair_only:
+                os.fsync(handle.fileno())
+                current = _metadata(handle, ext)
+                need(not current.get('legacy_wave53') and not current['ambiguous']
+                     and current['tags'] == original['tags'], 'WAV-Metadaten nicht bestätigt')
+            else:
+                _write(handle, ext, target)
+            if legacy:
+                music_wave53._verify_temp(source, handle, legacy)
             changed = _check(temp, handle)
             after = au.verify_copy(temp)
             need(all(before[k] == after[k] for k in ('pcm', 'rate', 'bits', 'channels', 'samples'))
@@ -180,3 +204,20 @@ def prepare(path, source_sha, target, *, verified_previous=None):
     except (OSError, ValueError, TypeError, mutagen.MutagenError, KeyError, AttributeError,
             RuntimeError, subprocess.SubprocessError) as exc:
         raise au.Review('Arbeitskopie konnte nicht eindeutig geprüft werden') from exc
+
+
+def repair_wave(path, source_sha, expected_recording):
+    """Normalize a verified legacy staging copy without changing its active ID3.
+
+    Return None for ordinary WAVs. Only a recording confirmed by the caller
+    and by the legacy tags may be repaired. The original source is never used
+    as a write target.
+    """
+    need(expected_recording is not None, 'WAV-Aufnahmekennung fehlt')
+    try:
+        return _prepare(Path(path), source_sha, None, None, repair_recording=expected_recording)
+    except au.Review:
+        raise
+    except (OSError, ValueError, TypeError, mutagen.MutagenError, KeyError, AttributeError,
+            RuntimeError, subprocess.SubprocessError) as exc:
+        raise au.Review('WAV-Arbeitskopie nicht eindeutig geprüft') from exc

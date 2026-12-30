@@ -15,7 +15,7 @@ import sqlite3
 import time
 
 from music_audio import (
-    AUDIO,
+    IMPORT_AUDIO as AUDIO,
     RULE,
     Defect,
     Review,
@@ -188,8 +188,8 @@ def configure(db, payload, ctx):
                     raise Review('Ungültige Wartezeiten oder Tag-IDs')
             elif not all(isinstance(n, str) and 0 < len(n) < 80 and n.strip() for n in v):
                 raise Review('Ungültige Filterliste')
-            elif k == 'formats' and (not v or not set(v) <= {'flac', 'mp3'}):
-                raise Review('Als Format MP3 oder FLAC wählen')
+            elif k == 'formats' and (not v or not set(v) <= {'flac', 'mp3', 'wav'}):
+                raise Review('Als Format MP3, FLAC oder WAV wählen')
         cfg[k] = v
     for prefix in ('', 'sab_'):
         key = payload.get(prefix + 'key')
@@ -420,13 +420,16 @@ def prepare(db, job, folder, entries, ctx):
         raw = copy_checked(DOWNLOADS, folder / name, path, stamp)
         remember(job, path, raw)
         db.save(job, 'preparing', job['reason'])
-        key = digest([RULE, job['id'], raw])
+        key = digest([RULE, job['id'], raw, 'wav53'] if ext == '.wav' else [RULE, job['id'], raw])
         cached = db.db.execute('SELECT result FROM proofs WHERE key=?', (key,)).fetchone()
         fixes = {}
         selected = name in actions and repairs and not cached
         try:
             if selected and ext == '.flac':
                 fixes = repair_copy(path, raw, job)
+            if selected and ext == '.wav':
+                fixes = repair_copy(path, raw, job,
+                                    expected_recording=actions[name]['tags']['musicbrainz_trackid'])
             try:
                 proof = json.loads(cached[0]) if cached else verify_copy(path)
             except Review:
@@ -442,13 +445,15 @@ def prepare(db, job, folder, entries, ctx):
             job['defect'] = {'name': name, 'copy': path.name, 'hash': raw}
             raise
         # A repaired copy is never a proof for an unmodified source.
-        if not cached and not fixes:
+        if not cached and not fixes and not proof.get('legacy_wave53'):
             db.db.execute('INSERT OR REPLACE INTO proofs VALUES (?,?)', (key, json.dumps(proof)))
         if name not in actions:
             if not path.is_symlink() and path.stat().st_nlink == 1 and sha256_file(path) == raw:
                 path.unlink()
             continue
         item = actions[name]
+        if proof.get('legacy_wave53'):
+            raise Review('WAV-Reparatur nicht bestätigt')
         original_tags = proof['tags']
         try:
             compare_audio(item, proof, cfg)

@@ -3,7 +3,7 @@ from pathlib import PurePosixPath
 import secrets
 import time
 
-from music_audio import inventory, relative, AUDIO, digest, norm, Review
+from music_audio import inventory, relative, IMPORT_AUDIO, digest, norm, Review
 from music_batch import check_overlap, queue
 
 
@@ -32,7 +32,9 @@ def stage(db, ctx, p, confirm):
         if (any(norm(term) in norm(str(rel / name)) for term in config['exclude'])
                 or cleanup22._matches(base,options['patterns']) or care23.caution(base,rules)):
             raise Review('Ein Ausschluss- oder Dateimuster trifft im gewählten Ordner zu')
-    audio = sorted(n for n in entries if PurePosixPath(n).suffix.lower() in AUDIO)
+    audio = sorted(n for n in entries if PurePosixPath(n).suffix.lower() in IMPORT_AUDIO)
+    if not audio or any(PurePosixPath(n).suffix.lower()[1:] not in config['formats'] for n in audio):
+        raise Review('Format nicht für den Musikimport freigegeben')
     files = [dict(path=str(folder / name), stamp=entries[name]) for name in audio]
     fingerprint = digest([config, entries, str(folder), options, rules])
     if not confirm:

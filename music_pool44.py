@@ -20,6 +20,7 @@ from collections import Counter
 from pathlib import Path
 
 import mutagen
+import music_wave53
 
 from music_audio import Review, digest, mounted, stamp
 from music_orphans40 import TAGS, need, path_root
@@ -76,9 +77,13 @@ class _Reader:
 
 def _metadata(src, ext):
     src.seek(0)
-    audio = mutagen.File(_Reader(src, ext), easy=True)
-    need(audio is not None and audio.info and math.isfinite(audio.info.length), 'Audio nicht lesbar')
-    ms = round(audio.info.length * 1000)
+    legacy = music_wave53.probe(src) if ext.lower() in ('.wav', '.wave') else None
+    if legacy is not None:
+        audio, ms = legacy.tags, legacy.duration_ms
+    else:
+        audio = mutagen.File(_Reader(src, ext), easy=True)
+        need(audio is not None and audio.info and math.isfinite(audio.info.length), 'Audio nicht lesbar')
+        ms = round(audio.info.length * 1000)
     need(0 < ms < 86400000, 'Laufzeit unklar')
     tags = {}
     ambiguous = []
@@ -102,7 +107,8 @@ def _metadata(src, ext):
         'tags': tags,
         'ms': ms,
         'ambiguous': ambiguous,
-        'codec': type(audio).__name__,
+        'codec': 'WAVE' if legacy else type(audio).__name__,
+        **({'legacy_wave53': True} if legacy else {}),
     }
 
 
@@ -301,7 +307,10 @@ def scan(root, out, *, sha256=False, all_files=False, limit=None, hardlinks=Fals
                 elif ext not in AUDIO and not (sniff and ext in ('', '.wvp', '.iso')):
                     row = _row(path, sig, 'other')
                 else:
-                    signature = digest([VERSION, sig])
+                    # Previously cached WAVs may lack a recording ID hidden by
+                    # a non-standard trailer. Keep other formats warm.
+                    version = 2 if ext in ('.wav', '.wave', '') else VERSION
+                    signature = digest([version, sig])
                     result = db.execute(
                         'SELECT data FROM files WHERE path=? AND signature=?', (path, signature)
                     ).fetchone()

@@ -16,7 +16,7 @@ import stat
 import tempfile
 import time
 
-from music_audio import AUDIO, Review, digest, inventory, norm, opened, relative, stamp
+from music_audio import IMPORT_AUDIO, Review, digest, inventory, norm, opened, relative, stamp
 
 LIMITS = dict(quiet=120, max_tracks=500, max_mb=32768)
 TAGS = ('artist', 'albumartist', 'album', 'title', 'discnumber', 'tracknumber',
@@ -83,6 +83,12 @@ def metadata(root, rel, expected):
     with opened(root, rel) as fd:
         need(stamp(os.fstat(fd)) == expected and expected[-1] == 1, 'Geänderte oder verknüpfte Quelle')
         with os.fdopen(os.dup(fd), 'rb') as src:
+            if Path(rel).suffix.lower() == '.wav':
+                from imports25_audio import wave_metadata
+
+                wave = wave_metadata(src)
+                need(stamp(os.fstat(fd)) == expected, 'WAV während der Prüfung geändert')
+                return wave['tags'], wave['ms']
             audio = mutagen.File(src, easy=True)
             need(audio is not None and audio.info and 0 < audio.info.length < 86400, 'Audio nicht lesbar')
             tags = {}
@@ -168,7 +174,7 @@ def scan_folder(root, folder, index, guard, *, expanded=False):
         result['collection43'] = True
     records = []
     for name, signature in sorted(entries.items()):
-        if Path(name).suffix.lower() not in AUDIO:
+        if Path(name).suffix.lower() not in IMPORT_AUDIO:
             continue
         try:
             tags, ms = metadata(root, Path(folder) / name, signature)
@@ -340,7 +346,7 @@ def bounded_tree(root, folder):
                         need(st.st_mtime <= time.time()-LIMITS['quiet'], 'active')
                         need(not ent.name.lower().endswith(('.part','.partial','.crdownload','.!qb',
                                                           '.tmp','.rar','.zip')), 'unfinished')
-                        if name.suffix.lower() in AUDIO:
+                        if name.suffix.lower() in IMPORT_AUDIO:
                             need(st.st_size <= 2**31, 'size_limit')
                             entries[str(name.relative_to(folder))] = stamp(st)
             need(start == stamp(os.fstat(fd)), 'changed')

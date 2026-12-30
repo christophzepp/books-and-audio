@@ -10,7 +10,7 @@ import music22
 import music_blocks32
 import music_pipeline46 as pipeline
 from music_audio import (
-    AUDIO, Review, Retry, digest, mounted, relative, opened, stamp, inventory,
+    IMPORT_AUDIO as AUDIO, Review, Retry, digest, mounted, relative, opened, stamp, inventory,
     copy_checked, verify_copy, sha256_file, norm,
 )
 from music_batch43 import policy
@@ -294,6 +294,8 @@ def _copy(job, directory, rel, signature, repairs):
     original = copy_checked(music22.DOWNLOADS, rel, path, signature)
     remember(job, path, original)
     fixes = repair_copy(path, original, job) if repairs and path.suffix == '.flac' else {}
+    if repairs and path.suffix == '.wav':
+        fixes = repair_copy(path, original, job, intake=True)
     try:
         proof = verify_copy(path)
     except Review:
@@ -303,7 +305,10 @@ def _copy(job, directory, rel, signature, repairs):
         if not fixes:
             raise
         proof = verify_copy(path)
+    need(not proof.get('legacy_wave53'), 'WAV-Reparatur nicht bestätigt')
     record = job['prep']['files'][path.name]
+    if path.suffix == '.wav':
+        need(record['hash'] == proof['unchanged'], 'WAV-Arbeitskopie verändert')
     tags, _ = _tags(path, job, record['stamp'])
     need(all(norm(proof['tags'].get(k, '')) == norm(v) for k, v in tags.items()),
          'Uneindeutige Audio-Metadaten')
@@ -365,6 +370,8 @@ def _choose(api, cfg, job, directory, repairs, hint=None):
                       mbrelease=release['foreignReleaseId'], release=release['id'],
                       artist=artist['artistName'], album=album['title'], title=t['title'], ms=t['duration'])
         old = tags = proof['old']
+        if proof['changes'].get('wav_legacy53'):
+            need(old.get('musicbrainz_trackid') == target['recording'], 'WAV-Aufnahme passt nicht zum Ziel')
         full_ids = all(old.get(tag) and old[tag] == target[key] for tag, key in IDS.items())
         need(full_ids or (len(proposed) == len(tracks) and len(album.get('releases', [])) == 1),
              'Teilalbum oder mehrere Ausgaben ohne drei eindeutige MusicBrainz-Kennungen')

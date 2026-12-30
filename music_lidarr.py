@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from music_audio import AUDIO, RULE, Retry, Review, digest, norm, relative
+from music_audio import IMPORT_AUDIO as AUDIO, RULE, Retry, Review, digest, norm, relative
 
 
 def origin(value):

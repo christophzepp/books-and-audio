@@ -17,7 +17,7 @@ def unassigned(cfg, api):
             raise Review('Lidarr liefert trotz Filter bereits zugeordnete Dateien')
         path = PurePosixPath(f['path'])
         relative(f['path'], cfg['library'])
-        if path.suffix.lower() not in AUDIO:
+        if path.suffix.lower() not in AUDIO and not (path.suffix.lower() == '.wav' and 'wav' in cfg.get('formats', [])):
             continue
         if str(path.parent) == cfg['library']:
             continue

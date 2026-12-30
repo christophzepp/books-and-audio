@@ -30,7 +30,7 @@ def collection_inventory(root, folder):
                            allow_empty=True, collections=True)
     # A large companion disc image is not an audio input. Still pin its
     # identity and reject links, unfinished downloads and path changes.
-    need(all(v[-1] == 1 and (Path(name).suffix.lower() not in ba.AUDIO or v[2] <= 2**31)
+    need(all(v[-1] == 1 and (Path(name).suffix.lower() not in ba.IMPORT_AUDIO or v[2] <= 2**31)
              for name, v in entries.items()), 'Große Audiodatei oder verknüpfte Datei')
     return entries
 

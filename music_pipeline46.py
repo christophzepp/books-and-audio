@@ -17,7 +17,7 @@ import music22
 import music_blocks32
 import music_routes52
 from music_advice43 import _policy, _public
-from music_audio import AUDIO, Retry, Review, digest, inventory, mounted, norm, relative
+from music_audio import IMPORT_AUDIO as AUDIO, Retry, Review, digest, inventory, mounted, norm, relative
 from music_batch43 import policy
 from music_lidarr import positive
 from music_orphans40 import need, position
@@ -320,7 +320,7 @@ def _issue(exc):
         ('Ausgabe oder Position unklar', ('ausgabe', 'position', 'kennung', 'vorschau', 'edition')),
         ('Qualitätsprofil', ('qualität', 'quality')),
         ('Tags oder Laufzeit', ('metadaten', 'tags', 'laufzeit')),
-        ('Audioprüfung', ('audio', 'flac', 'mp3', 'tonspur', 'riff')),
+        ('Audioprüfung', ('audio', 'flac', 'mp3', 'wav', 'tonspur', 'riff')),
         ('Freigabe oder Schutzregel', ('berechtigung', 'freigabe', 'gesperrt', 'geschützt')),
         ('Eingang oder Dienst nicht bereit', ('arbeit', 'wart', 'eingang', 'zugriff', 'geändert')),
     ):
@@ -971,7 +971,8 @@ def _probe_job(db, api, ctx, job, row):
         )
         files[str(rel)] = sig
     need(files, 'Kein Audio vorhanden')
-    snapshot = digest([entries, db.get(KEY)['generation'], '52'])
+    revision = '53' if any(Path(rel).suffix.lower() == '.wav' for rel in files) else '52'
+    snapshot = digest([entries, db.get(KEY)['generation'], revision])
     cached = db.get(KEY + '.audio.' + job['id'], {})
     if cached.get('stamp') == snapshot and cached.get('scope') == row['scope']:
         return cached['tracks']

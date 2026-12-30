@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 import arr23
 import decision25
 import music22
-from music_audio import AUDIO, Review, digest, relative
+from music_audio import IMPORT_AUDIO as AUDIO, Review, digest, relative
 from music_lidarr import Lidarr
 from music_recovery import album_open
 

@@ -15,6 +15,9 @@ import time
 import unicodedata
 
 AUDIO = {'.mp3', '.flac'}
+# WAV participates in intake and proof checks only. Generic tag editors
+# and existing cleanup rules must not assume WAV supports MP3/FLAC edits.
+IMPORT_AUDIO = AUDIO | {'.wav'}
 RULE = 1
 
 
@@ -153,7 +156,7 @@ def inventory(root, folder, cfg, *, allow_empty=False, collections=False):
     with opened(root, folder, directory=True) as fd:
         device = os.fstat(fd).st_dev
         visit(fd, Path(), 0)
-    audio = [v for k, v in entries.items() if Path(k).suffix.lower() in AUDIO]
+    audio = [v for k, v in entries.items() if Path(k).suffix.lower() in IMPORT_AUDIO]
     if (
         (not audio and not allow_empty)
         or len(audio) > cfg['max_tracks']
