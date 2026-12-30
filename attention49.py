@@ -72,7 +72,7 @@ def approval(job):
     return dict(id=job['id'], revision=job['plan']['revision'], proof=digest(job))
 
 
-def music(db, window):
+def music(db, window, catchup=False):
     import music_watch45
 
     pending = db.pending()
@@ -81,7 +81,7 @@ def music(db, window):
                json_extract(data,'$.next') FROM jobs ORDER BY updated DESC,id"""):
         item = row(
             'music22',
-            music_group(state, window),
+            music_group(state, window or catchup),
             title or 'Musikimport',
             reason,
             stamp,
@@ -270,11 +270,11 @@ def control(ops):
             )
 
 
-def sources(db, ctx, window):
+def sources(db, ctx, window, catchup=False):
     import music_pipeline46, library47, recovery50
 
     for source, page in (
-        (music(db, window), 'music22'),
+        (music(db, window, catchup), 'music22'),
         (control(ctx.get('ops')), 'maintenance22'),
         (sync(), 'books'),
     ):
@@ -331,6 +331,37 @@ def number(d, k, limit):
     return value
 
 
+def _music_window(db, ctx, window):
+    """Report the worker's own admission decision. No file or client probes."""
+    if window or not ctx.get('music_queue_allowed'):
+        return False, ''
+    try:
+        import managed40
+        if db.get('halt50'):
+            return False, 'Die Musikautomatik wurde nach Fehlern angehalten.'
+        if db.get('error'):
+            return False, 'Lidarr-Warteschlange konnte nicht vollständig abgerufen werden.'
+        if ctx['music_queue_allowed']():
+            return True, 'Nachholfenster für Musikaufträge und Papierkorb geöffnet.'
+        ops = ctx['ops']
+        cfg = ops.get('schedule', {})
+        if cfg.get('paused'):
+            return False, 'Die Wartung ist pausiert.'
+        plan = managed40.read(ops.clock(), cfg)
+        if plan['ready']:
+            names = (('stacks-backup','Stack-Sicherung'), ('snapraid-guard','SnapRAID'),
+                     ('storage-maintenance-retry','Speicherwartung'), (managed40.MEDIA,'Nachtlauf'))
+            for states, description in ((('failed', 'skipped'), 'Letzten Lauf prüfen'),
+                                        (('running', 'started', 'pending'), 'Aktive Wartung')):
+                affected = [label for key,label in names if plan['jobs'][key]['status'] in states]
+                if affected:
+                    return False, description+' · '+', '.join(affected)
+            return False, 'Musikaufträge warten auf ein freies Zeitfenster und bestätigte Schutzprüfungen.'
+    except (OSError, ValueError, RuntimeError, TimeoutError, KeyError, TypeError):
+        pass
+    return False, 'Der aktuelle Wartungsstatus ist nicht verfügbar.'
+
+
 def listing(db, ctx, p):
     group, page, q = p.get('group', ''), p.get('page', ''), p.get('q', '')
     if group not in ('', *GROUPS) or page not in ('', *PAGES) or not isinstance(q, str) or len(q) > 150:
@@ -342,8 +373,10 @@ def listing(db, ctx, p):
     except (OSError, ValueError, RuntimeError, TimeoutError):
         window = False
 
+    catchup, note = _music_window(db, ctx, window)
+
     def selected():
-        for i, item in enumerate(sources(db, ctx, window)):
+        for i, item in enumerate(sources(db, ctx, window, catchup)):
             if (page and item['page'] != page) or q.strip().casefold() not in (
                 item['title'] + ' ' + item['reason']
             ).casefold():
@@ -359,6 +392,8 @@ def listing(db, ctx, p):
         offset=offset,
         total=counts[group] if group else sum(counts.values()),
         window=window,
+        music_catchup=catchup,
+        music_window_note=note,
         check=db.get(safety50.KEY, {}),
         hours=db.get(safety50.LIMIT, 24),
         pause=digest(db.get('halt50')) if db.get('halt50') else '',

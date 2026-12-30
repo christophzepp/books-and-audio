@@ -719,11 +719,20 @@ def tick(ctx):
         import music_watch45
         music_watch45.observe(db, ctx, now)
         paused = safety50.breaker(db,ctx,now)
-        if not ctx['media_allowed']() or paused and not db.pending():
+        if paused and not db.pending():
             return
+        catchup = not ctx['media_allowed']()
+        if catchup:
+            allowed = ctx.get('music_queue_allowed')
+            if not allowed or db.get('error') or not allowed(continuing=bool(db.pending())):
+                return
+            # Only this queue step may use the extra slot. Recheck the live
+            # guards at every checkpoint, including Lidarr's transport retries.
+            ctx = dict(ctx, media_allowed=lambda: allowed(continuing=True))
+            api = Lidarr(cfg, ctx)
         from helpers23 import recheck_due
 
-        if not paused and recheck_due(db, now):
+        if not catchup and not paused and recheck_due(db, now):
             return
         # Select a due job before applying the page limit. Deferred retries must
         # not hide runnable jobs later in the queue or yield to background work.
@@ -776,12 +785,17 @@ def tick(ctx):
                          notify=job['status']!='verified',at=now,error=job['status'] in ('quarantine','uncertain'))
             break
         else:
+            import recovery50
+            if catchup:
+                # Deferred activation and existing recovery rules have their
+                # own idle, consent, mount and receipt checks. No wider scans.
+                recovery50.tick(db, api, ctx, now)
+                return
             import music_batch
             from music_catalog import scheduled_gaps
 
             import music_discovery
 
-            import recovery50
             import music_pipeline46
             import library47
 

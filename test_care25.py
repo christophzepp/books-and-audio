@@ -226,6 +226,51 @@ class Care25(unittest.TestCase):
         with self.assertRaises(ValueError):
             cleanup.apply_file(self.db, self.ctx, "p", actions[0], now)
 
+    def test_orphan_restore_with_identical_ctime(self):
+        source = self.root / "Audio" / "track.mp3"
+        source.parent.mkdir()
+        source.write_bytes(b"old media")
+        self.enterContext(patch.object(cleanup, "WRITE", self.root))
+        self.enterContext(patch.object(music22, "DOWNLOADS", self.root))
+        self.enterContext(patch.object(cleanup.music_clients, "Session"))
+        # Model a single filesystem clock tick. Keep inode, size, mtime and link checks real.
+        ctime = source.stat().st_ctime_ns
+
+        def fixed_ctime(st):
+            proof = music_audio.stamp(st)
+            proof[4] = ctime
+            return proof
+
+        self.enterContext(patch.object(cleanup, "stamp", fixed_ctime))
+        now = int(time.time()) + 14 * 86400
+        opts = dict(cleanup.DEFAULT, roots=["Audio"], enabled=True, dry=False, orphans=True, move=True)
+
+        def run(op, **payload):
+            return cleanup.run(
+                self.db, self.ctx, "test", {"kind": "qbittorrent"}, "p", opts, op, payload, now
+            )
+
+        old = next(cleanup.orphans(self.db, self.ctx, opts, "p", now))
+        first = run("preview")["rows"][0]["token"]
+        run("apply", token=first, confirm=True)
+        bin_key = cleanup.STORE + ".bin.p"
+        self.assertEqual(len(self.db.get(bin_key)), 1)
+        restore = run("preview")["rows"][0]
+        self.assertEqual(restore["op"], "restore")
+        run("apply", token=restore["token"], confirm=True)
+        self.assertEqual(self.db.get(bin_key), {})
+        self.assertEqual(old["expected"], fixed_ctime(source.stat()))
+        with self.assertRaises(music_audio.Review):
+            cleanup.apply_file(self.db, self.ctx, "p", old, now)
+        self.assertNotIn("executed", run("auto"))
+        fresh = run("preview")["rows"][0]["token"]
+        self.assertNotEqual(first, fresh)
+        with self.assertRaises(music_audio.Review):
+            run("apply", token=first, confirm=True)
+        self.assertEqual(source.read_bytes(), b"old media")
+        run("apply", token=fresh, confirm=True)
+        self.assertFalse(source.exists())
+
     def test_sab(self):
         s = Mock(key="abc")
         s.fetch.return_value = {"status": True}

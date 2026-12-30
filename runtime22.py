@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 
-from operations22 import MODULES, Operations, READS, service_processes
+from operations22 import MODULES, Operations, READS, service_processes, sqlite_busy
 from maintenance22 import DEFAULTS, media_allowed, host
 
 STOP = threading.Event()
@@ -69,6 +70,14 @@ def context(ops):
         if ctx.get('production50') and not ctx.get('checked50',{}).get('ok'):
             return False
         return True
+    import managed40
+    if managed40.selected():
+        def queue_allowed(continuing=False):
+            from maintenance22 import music_queue_allowed
+            if pressure()["busy"] or (ctx.get('production50') and not ctx.get('checked50',{}).get('ok')):
+                return False
+            return music_queue_allowed(ctx, continuing=continuing)
+        ctx['music_queue_allowed'] = queue_allowed
     def replacement(album_id,release_id,event_id):
         from operations22 import digest
         job=digest(["replacement",album_id,release_id,event_id])
@@ -94,16 +103,29 @@ def heavy(ctx, name):
         yield True
 
 
+def _renew_lease(ops, peer, job, finished):
+    delay = 30
+    while not finished.wait(delay):
+        try:
+            ops.extend(job)
+        except sqlite3.OperationalError as exc:
+            if not sqlite_busy(exc):
+                raise
+            # Only retry this lease update. The worker still owns the command.
+            if delay != 1:
+                print(peer, "lease SQLITE_BUSY", file=sys.stderr)
+            delay = 1
+        else:
+            delay = 30
+
+
 def execute(ops,peer,mod,ctx):
     item=ops.claim(peer)
     if not item:
         return False
     job,action,payload=item
     finished=threading.Event()
-    def keep():
-        while not finished.wait(30):
-            ops.extend(job)
-    thread=threading.Thread(target=keep,daemon=True)
+    thread=threading.Thread(target=_renew_lease,args=(ops,peer,job,finished),daemon=True)
     thread.start()
     try:
         with heavy(ctx,peer if action not in READS else None) as acquired:
@@ -151,11 +173,22 @@ def progress_reporter(ops, peer):
     return progress
 
 
+def _report(ops, key, message, level):
+    try:
+        ops.notify(key, message, level)
+    except sqlite3.OperationalError as exc:
+        if not sqlite_busy(exc):
+            raise
+        print(key, level, message, "SQLITE_BUSY", file=sys.stderr)
+        return False
+    return True
+
+
 def worker(peer):
     if peer=="music22":
         import beets_runtime25
         beets_runtime25.initialize()
-    ops=Operations()
+    ops=Operations(busy_timeout=25, stop=STOP)
     ctx=context(ops)
     mod=importlib.import_module(peer)
     if peer=="maintenance22":
@@ -171,11 +204,20 @@ def worker(peer):
             with mod.database(ctx) as db:
                 safety50.ensure(db, ctx, int(time.time()))
         except Exception:
-            ops.notify('music-selfcheck50', 'Startprüfung konnte nicht abgeschlossen werden.', 'critical')
+            _report(ops, 'music-selfcheck50', 'Startprüfung konnte nicht abgeschlossen werden.', 'critical')
     proven=False
     while not STOP.is_set():
-        progress()
-        busy=execute(ops,peer,mod,ctx)
+        try:
+            progress()
+            busy=execute(ops,peer,mod,ctx)
+        except sqlite3.OperationalError as exc:
+            if not sqlite_busy(exc):
+                raise
+            # Only poll again. An unfinished write keeps its lease and must
+            # become unknown on expiry, even if storing its result failed.
+            print(peer, "queue SQLITE_BUSY", file=sys.stderr)
+            STOP.wait(1)
+            continue
         if time.monotonic()>=deadline:
             interval=30
             try:
@@ -204,12 +246,11 @@ def worker(peer):
                             continue
                         mod.tick(ctx)
                 if not proven:
-                    ops.notify(peer+".exit",peer+" · Modulprüfung erfolgreich","recovered")
-                    proven=True
-                ops.notify(peer+".cycle",peer+" · Prüfung erfolgreich","recovered")
+                    proven=_report(ops,peer+".exit",peer+" · Modulprüfung erfolgreich","recovered")
+                _report(ops,peer+".cycle",peer+" · Prüfung erfolgreich","recovered")
             except Exception as exc:
                 print(peer,"tick",type(exc).__name__,file=sys.stderr)
-                ops.notify(peer+".cycle",peer+" · Durchlauf fehlgeschlagen","critical")
+                _report(ops,peer+".cycle",peer+" · Durchlauf fehlgeschlagen","critical")
             deadline=time.monotonic()+interval
         if not busy:
             STOP.wait(.4)
@@ -259,10 +300,12 @@ def supervise():
     if os.getenv("BA_TRACKING")=="1":
         # Reuse the same ledger for the existing delivery and alias views.
         os.environ.setdefault("TRACKING_DELIVERY_DB","/tracking/state/relay.sqlite")
-    ops=Operations()
+    # Keep polling children and handling shutdown during a busy database.
+    ops=Operations(busy_timeout=0.25, stop=STOP)
     live={}
     retry={}
     failures={}
+    pending_exits={}
     next_record=0
     try:
         while not STOP.is_set():
@@ -271,7 +314,7 @@ def supervise():
                     code=live.pop(name).returncode
                     failures[name]=failures.get(name,0)+1
                     retry[name]=time.monotonic()+min(120,2**min(7,failures[name]))
-                    ops.notify(name+".exit",name+" beendet (Status "+str(code)+")","critical")
+                    pending_exits[name]=name+" beendet (Status "+str(code)+")"
                     next_record=0
                 if name not in live and time.monotonic()>=retry.get(name,0):
                     extra={}
@@ -280,9 +323,22 @@ def supervise():
                         extra=beets_runtime25.identity()
                     live[name]=subprocess.Popen([sys.executable,*args],start_new_session=True,**extra)
                     next_record=0
+            for name,message in list(pending_exits.items()):
+                # A replacement may already have confirmed its health before
+                # the database became writable. Avoid reopening a stale alarm.
+                level="info" if name in live else "critical"
+                if not _report(ops, name+".exit", message, level):
+                    break
+                del pending_exits[name]
             if time.monotonic()>=next_record:
-                ops.put("processes",{"at":time.time(),"live":sorted(live),"pids":{k:p.pid for k,p in live.items()},"restarts":failures,"memory":pressure()})
-                next_record=time.monotonic()+20
+                try:
+                    ops.put("processes",{"at":time.time(),"live":sorted(live),"pids":{k:p.pid for k,p in live.items()},"restarts":failures,"memory":pressure()})
+                except sqlite3.OperationalError as exc:
+                    if not sqlite_busy(exc):
+                        raise
+                    print("supervisor processes SQLITE_BUSY", file=sys.stderr)
+                else:
+                    next_record=time.monotonic()+20
             STOP.wait(1)
     finally:
         for proc in live.values():

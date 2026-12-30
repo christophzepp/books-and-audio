@@ -15,7 +15,7 @@ import sys
 import yaml
 from cryptography.fernet import Fernet
 
-IMAGE = 'ghcr.io/christophzepp/books-and-audio:0.1.0-beta.50'
+IMAGE = 'ghcr.io/christophzepp/books-and-audio:0.1.0-beta.51'
 CANDIDATE, RECORD = 'compose.beta22.yaml', 'rollback.json'
 MEDIA = {'/audio-dramas','/audiobooks','/ebooks','/podcasts','/music-library','/music-downloads','/series-intake'}
 SENSITIVE = re.compile(r'(?i)passwd|password|token|secret|api_?key|authorization|access_?key|credential|private_?key|(?:^|_)key(?:_|$)')

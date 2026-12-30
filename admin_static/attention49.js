@@ -100,6 +100,7 @@ window.BAattention49=async function(root,call){
       elem(b,'span',title);
     }
     message.textContent=(notice?notice+' · ':'')+data.total+' Einträge · Stand '+time(data.at)+' · Medienfenster '+(data.window?'offen':'geschlossen');
+    if(data.music_window_note)elem(items,'p',data.music_window_note,'help');
     const selected=new Map(),batch=elem(items,'div','','card-actions');
     const approve=action(batch,'Lücken freigeben',async()=>{
       const choices=Array.from(selected.values());

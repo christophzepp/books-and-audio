@@ -42,6 +42,16 @@ test('Handlungsbedarf zeigt geschützte Vorschauen. Bestätigungen sind an die A
   assert.ok(root.querySelector('a[href="#music22"]'));
 });
 
+test('Handlungsbedarf zeigt den Sperrgrund für die Musik separat als Text',async t=>{
+  const {root,w}=await fixture('attention49');
+  t.after(()=>w.close());
+  const music_window_note='Letzten Lauf prüfen · Stack-Sicherung, SnapRAID <img src=x>';
+  await w.BAattention49(root,async()=>({items:[],counts:{},total:0,offset:0,at:1,window:false,
+    music_window_note,check:{ok:true,at:1,version:'50'},hours:24,stalled:0}));
+  assert.ok(root.textContent.includes(music_window_note));
+  assert.equal(root.querySelectorAll('img').length,0);
+});
+
 test('Verbrauch trennt Modellpreis, Anfragegrenze und Anbieterbeleg',async t=>{
   const {root,w,get}=await fixture('ai22');
   t.after(()=>w.close());

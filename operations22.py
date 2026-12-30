@@ -31,7 +31,7 @@ def service_processes():
 READS = {"pipeline46_status","library47_status","library47_catalog","library47_detail","library47_findings",
          "attention49_list","attention49_history","recovery50_status","ntfy35_state", "status", "overview", "list", "state", "history", "logs", "health",
          "discovery_provider31_state", "discovery_arr31_state", "cleanup_care_plus_beets25_work31_status"}
-SCHEMA = """
+SCHEMA_DDL = """
 CREATE TABLE IF NOT EXISTS jobs(
  id TEXT PRIMARY KEY, peer TEXT NOT NULL, action TEXT NOT NULL,
  fingerprint TEXT NOT NULL, payload BLOB, state TEXT NOT NULL,
@@ -53,8 +53,18 @@ CREATE TABLE IF NOT EXISTS runs(
 CREATE TABLE IF NOT EXISTS comparisons(
  night TEXT, task TEXT, plan TEXT, verdict TEXT, observed TEXT, stamp REAL,
  PRIMARY KEY(night,task,plan));
-PRAGMA user_version=1;
 """
+SCHEMA = SCHEMA_DDL + "PRAGMA user_version=1;\n"
+
+
+def sqlite_busy(exc):
+    """Only contention with another SQLite connection, including extended BUSY codes."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is None:
+        return exc.args == ("database is locked",)
+    return (code & 0xff) == sqlite3.SQLITE_BUSY
 
 
 def dump(obj):
@@ -66,9 +76,11 @@ def digest(obj):
 
 
 class Operations:
-    def __init__(self, root=None, key=None, clock=time.time):
+    def __init__(self, root=None, key=None, clock=time.time, *, busy_timeout=12, stop=None):
         self.root = Path(root or os.environ.get("BA22_ROOT", "/admin-state/automation22"))
         self.clock = clock
+        self.busy_timeout = busy_timeout
+        self.stop = stop
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = self.root / "operations.sqlite"
         if self.root.is_symlink() or self.db.is_symlink():
@@ -89,10 +101,37 @@ class Operations:
                 pgmodules31.verify_modules(self.root, session)
             return
         with self.transaction(False) as con:
-            if con.execute("PRAGMA user_version").fetchone()[0] > 1:
+            version = con.execute("PRAGMA user_version").fetchone()[0]
+            if version > 1:
                 raise RuntimeError("Neuere Version der Aufträge erkannt")
             con.execute("PRAGMA journal_mode=WAL")
-            con.executescript(SCHEMA)
+            # Keep additive migrations, but a normal health check must not
+            # acquire a write lock just to store the same schema version.
+            con.executescript(SCHEMA_DDL if version else SCHEMA)
+
+    def _begin(self, con):
+        # Bound only lock acquisition. Never replay a caller's work or COMMIT.
+        deadline = time.monotonic() + self.busy_timeout
+        while True:
+            remaining = max(0, deadline - time.monotonic())
+            con.execute(f"PRAGMA busy_timeout={int(1000 * min(remaining, 0.25))}")
+            try:
+                con.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                remaining = deadline - time.monotonic()
+                if not sqlite_busy(exc) or remaining <= 0:
+                    raise
+                # Some BUSY variants return without invoking SQLite's busy handler.
+                pause = min(remaining, 0.025)
+                if self.stop is None:
+                    time.sleep(pause)
+                elif self.stop.wait(pause):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise
+            else:
+                con.execute("PRAGMA busy_timeout=8000")
+                return
 
     @contextmanager
     def transaction(self, write=True):
@@ -105,7 +144,7 @@ class Operations:
         con.row_factory = sqlite3.Row
         try:
             if write:
-                con.execute("BEGIN IMMEDIATE")
+                self._begin(con)
             yield con
             con.commit()
         except BaseException:
@@ -166,8 +205,14 @@ class Operations:
         return job
 
     def claim(self, peer):
-        now = self.clock()
+        if not self.pg_id:
+            # Empty polls are frequent. Recheck all candidates under the write lock below.
+            with self.transaction(False) as c:
+                if not c.execute("""SELECT 1 FROM jobs WHERE peer=? AND state IN ('queued','running')
+                        AND (state='queued' OR lease<?) LIMIT 1""", (peer, self.clock())).fetchone():
+                    return
         with self.transaction() as c:
+            now = self.clock()
             for row in c.execute("SELECT * FROM jobs WHERE peer=? AND state='running' AND lease<?", (peer,now)).fetchall():
                 # No retry of an interrupted command until evidence is checked.
                 state = "queued" if row["action"] in READS else "unknown"
@@ -235,6 +280,10 @@ class Operations:
     def notify(self, key, message, level="info", *, event_image=None):
         now = self.clock()
         key, message = str(key)[:180], str(message)[:1400]
+        if level == "recovered" and not self.pg_id:
+            with self.transaction(False) as c:
+                if not c.execute("SELECT 1 FROM incidents WHERE k=? AND active=1", (key,)).fetchone():
+                    return
         with self.transaction() as c:
             previous = c.execute("SELECT active,message,stamp FROM incidents WHERE k=?", (key,)).fetchone()
             active = bool(previous and previous[0])

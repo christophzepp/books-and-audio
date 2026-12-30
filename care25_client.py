@@ -4,9 +4,9 @@ One explicit mutation per action, only complete claim sets, opt-in and tested by
 """
 
 from pathlib import Path, PurePosixPath
-import os, stat, time, re, secrets
+import os, stat, time, re, secrets, json
 from fnmatch import fnmatchcase
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import care24
 import care24_lazy
 import care23
@@ -18,6 +18,7 @@ from music_lidarr import origin
 WRITE = Path("/music-cleanup")
 STORE = "care25.clients"
 BIN = ".books-audio-review"
+LAST_MOVE = STORE + ".last_move."
 DEFAULT = dict(
     enabled=False,
     paused=False,
@@ -354,12 +355,19 @@ def relocate(fd, name, target, new, expected):
     return stamp(os.stat(new, dir_fd=target, follow_symlinks=False))
 
 
+def _bin_state(db, scope):
+    # Keep the older bin format intact and read both values in one snapshot.
+    slot, marker = STORE + ".bin." + scope, LAST_MOVE + scope
+    rows = dict(db.db.execute("SELECT k,v FROM meta WHERE k IN (?,?)", (slot, marker)))
+    return json.loads(rows.get(slot, "{}")), json.loads(rows.get(marker, '""'))
+
+
 def orphans(db, ctx, opts, scope, now):
     import music22
 
     claims = paths(db, ctx)
     root = mounted(music22.DOWNLOADS)
-    pending = db.get(STORE + ".bin." + scope, {})
+    pending, last_move = _bin_state(db, scope)
     result = {}
     for token, entry in pending.items():
         path = PurePosixPath(entry["path"])
@@ -388,7 +396,7 @@ def orphans(db, ctx, opts, scope, now):
                 rel, claims
             ):
                 continue
-            result[rel] = dict(op="move", path=str(rel), expected=proof)
+            result[rel] = dict(op="move", path=str(rel), expected=proof, after=last_move)
             if len(result) >= 100:
                 break
         if len(result) >= 100:
@@ -411,7 +419,9 @@ def apply_file(db, ctx, scope, action, now):
     if intersects(rel, paths(db, ctx)):
         raise Review("Datei jetzt in Nutzung")
     slot = STORE + ".bin." + scope
-    pending = db.get(slot, {})
+    pending, last_move = _bin_state(db, scope)
+    if op == "move" and action.get("after") != last_move:
+        raise Review("Datei erneut prüfen und bestätigen")
     try:
         os.mkdir(root / BIN, 0o700)
     except FileExistsError:
@@ -421,6 +431,13 @@ def apply_file(db, ctx, scope, action, now):
             token = secrets.token_hex(16)
             proof = relocate(fd, rel.name, dst, token, expected)
             pending[token] = dict(expected=proof, path=str(rel), at=now)
+            # A fast restore can reproduce the exact same inode and ctime.
+            # Retain this identifier even after the last file leaves the bin.
+            with (nullcontext() if db.db.in_transaction else db.db):
+                if not db.db.in_transaction:
+                    db.db.execute("BEGIN IMMEDIATE")
+                db.put(LAST_MOVE + scope, token)
+                db.put(slot, pending)
         else:
             token = action["token"]
             if token not in pending or not re.fullmatch("[0-9a-f]{32}", token):
@@ -433,7 +450,7 @@ def apply_file(db, ctx, scope, action, now):
             else:
                 raise Review("Unbekannter Auftrag")
             del pending[token]
-        db.put(slot, pending)
+            db.put(slot, pending)
 
 
 def sab_rows(db, ctx, cfg, opts, session):
@@ -544,7 +561,11 @@ def run(db, ctx, name, cfg, scope, opts, op, p, now):
         auto = ""
         for action in collect():
             token = digest([rev, action])
-            actions[token] = action
+            # A fresh offer must not reset the existing 24-hour automatic cooldown.
+            cooldown = token
+            if action["op"] == "move":
+                cooldown = digest([rev, {k: v for k, v in action.items() if k != "after"}])
+            actions[token] = action, cooldown
             label = _clean(action.get("path") or action["item"]["name"])[:240]
             kind = action["op"]
             report.append(dict(label=label, token=token, op=kind, action=LABELS[kind]))
@@ -556,7 +577,7 @@ def run(db, ctx, name, cfg, scope, opts, op, p, now):
                 or kind == "remove"
                 and opts["auto_failed"]
             ):
-                if now - state.get("done", {}).get(token, 0) > 86400:
+                if now - state.get("done", {}).get(cooldown, 0) > 86400:
                     auto = token
             if len(report) >= 200:
                 break
@@ -575,7 +596,7 @@ def run(db, ctx, name, cfg, scope, opts, op, p, now):
             report=dict(rows=report, at=now),
         )
         if token:
-            action = actions[token]
+            action, cooldown = actions[token]
             kind = action["op"]
             if not opts["dry"]:
                 if kind in ("purge", "blocked"):
@@ -593,7 +614,7 @@ def run(db, ctx, name, cfg, scope, opts, op, p, now):
                 state.pop("pending", None)
             state["done"] = {
                 **{k: v for k, v in state.get("done", {}).items() if now - v < 86400},
-                token: now,
+                cooldown: now,
             }
             state["report"]["executed"] = LABELS[kind]
             db.put(slot, state)

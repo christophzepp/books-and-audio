@@ -263,18 +263,72 @@ def safe(snapshot, stamp):
             and 0<=stamp-snapshot["timestamp"]<=60 and all(snapshot.get(k) is False for k in PROTECTED))
 
 
+def _media_idle(snapshot, stamp):
+    return (safe(snapshot,stamp) and snapshot.get("heavy_busy") is False
+            and snapshot.get("inflight") is False and isinstance(snapshot.get("busy"),list)
+            and all(isinstance(item,str) and item not in ("disks","media") for item in snapshot["busy"]))
+
+
 def media_allowed(ctx, maintenance=False):
     ops=ctx["ops"]
     cfg=ops.get("schedule",DEFAULTS)
     now=dt.datetime.fromtimestamp(ops.clock(),ZoneInfo(cfg["zone"]))
     snapshot=ctx.get("host",host)({"op":"status"})
-    if not safe(snapshot,ops.clock()) or cfg["paused"] or snapshot.get("heavy_busy") is not False or snapshot.get("inflight") is not False:
-        return False
-    if not isinstance(snapshot.get("busy"),list) or set(snapshot["busy"]) & {"disks","media"}:
+    if cfg["paused"] or not _media_idle(snapshot,ops.clock()):
         return False
     local=(now.hour*60+now.minute-720)%1440
     return (offset(cfg["start"])<=local<offset(cfg["media_end"]) or
             (not maintenance and snapshot.get("all_drives_running") is True))
+
+
+def music_queue_allowed(ctx, continuing=False):
+    """Extra queue/idle recovery slot only after ordinary access was denied."""
+    if not managed40.selected():
+        return False
+    ops=ctx["ops"]
+    cfg=ops.get("schedule",DEFAULTS)
+    if cfg["paused"] or cfg["mode"]!="active" or cfg["zone"]!="Europe/Berlin":
+        return False
+    tz=ZoneInfo(cfg["zone"])
+    stamp=ops.clock()
+    day=night(dt.datetime.fromtimestamp(stamp,tz))
+    # Bind both sides of midnight to the same maintenance night. Compare
+    # absolute times, so a repeated local hour cannot reopen a closed slot.
+    start=when(day,"00:00",tz).timestamp()
+    backup=when(day,PROTECTED["backup"],tz)
+    boundary=backup.timestamp()
+    end=min(when(day,cfg["end"],tz).timestamp(),when(day,"03:30",tz).timestamp())
+    if not continuing:
+        end=min(end,when(day,cfg["latest"],tz).timestamp())
+    if not start<=stamp<end or boundary-1800<=stamp<boundary:
+        return False
+
+    snapshot=ctx.get("host",host)({"op":"status"})
+    now=ops.clock()
+    if (not stamp<=now<end or boundary-1800<=now<boundary
+            or not _media_idle(snapshot,now) or snapshot.get("resources40") is not True
+            or snapshot.get("last_ok") is not True or snapshot.get("playback_busy",False) is not False
+            or set(snapshot["busy"])-{"downloads"}):
+        return False
+    proof=managed40.read(now,cfg)
+    if not proof["ready"]:
+        return False
+    jobs=proof["jobs"]
+    media=jobs[managed40.MEDIA]
+    saved=jobs["stacks-backup"]
+    if (media["status"]!="done" or media["last_slot"]!=f"{day}T22:00"
+            or media["times"]!=["19:45","22:00"] or saved["times"]!=[PROTECTED["backup"]]
+            or any(job["status"] in ("pending","started","running") for job in jobs.values())):
+        return False
+    if now<boundary:
+        # A stale pre-backup report or an early backup cannot grant a retry.
+        return saved["next"]==boundary and (not saved["last_slot"] or saved["last_slot"]<backup.strftime("%Y-%m-%dT%H:%M"))
+    # A successful service exit alone is insufficient. The resource bridge
+    # verifies the independent composite backup receipt against systemd.
+    finished=snapshot.get("backup_finished")
+    return (saved["status"]=="done" and saved["last_slot"]==backup.strftime("%Y-%m-%dT%H:%M")
+            and snapshot.get("backup_ok")==str(day) and type(finished) in (int,float)
+            and boundary<=finished<=now)
 
 
 def span(t, cfg, day, tz):
