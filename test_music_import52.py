@@ -86,6 +86,16 @@ class ArchiveApply(unittest.TestCase):
 
 
 class LiveAlbum(unittest.TestCase):
+    def test_side_labels_have_to_match_the_active_release_ordinal(self):
+        z = dict(pos='B1', num=4, tid=88)
+        tracks = [dict(id=88, absoluteTrackNumber=4)]
+        self.assertEqual(importer.position(z, tracks), '4')
+        self.assertEqual(importer.position(dict(pos='002')), '2')
+        self.assertRaises(Review, importer.position, z, tracks * 2)
+        self.assertRaises(Review, importer.position, z, [dict(id=89, absoluteTrackNumber=4)])
+        self.assertRaises(Review, importer.position, dict(z, pos='?'))
+        self.assertRaises(Review, importer.position, dict(z, num=0))
+
     def test_queue_and_live_album_change_stop_a_copy(self):
         ctx = dict(media_allowed=lambda: True)
         api = Mock()

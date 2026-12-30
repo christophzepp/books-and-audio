@@ -1,6 +1,7 @@
 """Guarded copy of one independently confirmed archive track into an empty slot."""
 from collections import Counter
 import os
+import re
 import subprocess
 import secrets
 import time
@@ -57,6 +58,19 @@ def _quality(path, definitions):
     return dict(quality=available[0], revision=dict(version=1,real=0,isRepack=False))
 
 
+def position(z, tracks=None):
+    """Use the verified absolute ordinal for side labels, never guess from letters."""
+    label = str(z['pos'])
+    if re.fullmatch('0*[1-9][0-9]{0,3}', label):
+        return str(int(label))
+    need(re.fullmatch('[A-Za-z]{1,2}[0-9]{0,3}', label)
+         and type(z.get('num')) is int and 0 < z['num'] <= 9999, 'Ungültige Seitenposition')
+    if tracks is not None:
+        ids = [t['id'] for t in tracks if t.get('absoluteTrackNumber') == z['num']]
+        need(ids == [z['tid']], 'Absolute Reihenfolge der Ausgabe nicht eindeutig')
+    return str(z['num'])
+
+
 def _slot(ctx, db, api, ref, z):
     music22.require_window(ctx)
     cfg = db.config
@@ -82,6 +96,7 @@ def _slot(ctx, db, api, ref, z):
     need(len(selection) == 1 and not any(t.get('trackFileId') and t.get('foreignRecordingId') == z['rec']
                                          for t in tracks), 'Aufnahme bereits vorhanden')
     track = selection[0]
+    position(z, tracks)
     need(not track.get('trackFileId') and not track.get('hasFile') and track['foreignRecordingId'] == z['rec']
          and track['foreignTrackId'] == z['ft'] and track['title'] == z['title']
          and str(track['trackNumber']) == str(z['pos']) and track['mediumNumber'] == z['disc']
@@ -132,7 +147,7 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
         need(not readback['ambiguous'] and readback['tags'] == entry['tags'],
              'Archiv-Metadaten seit der Inventur verändert')
         tags = dict(title=z['title'],artist=z['tart'] or z['artist'],album=z['album'],albumartist=z['artist'],
-                    tracknumber=str(int(z['pos'])),discnumber=str(z['disc']),musicbrainz_trackid=z['rec'],
+                    tracknumber=position(z),discnumber=str(z['disc']),musicbrainz_trackid=z['rec'],
                     musicbrainz_albumid=z['rel'],musicbrainz_releasetrackid=z['ft'],
                     musicbrainz_albumartistid=z['artid'],musicbrainz_releasegroupid=z['gid'])
         before, after = music_copy52.prepare(piece, original, tags, verified_previous=previous)
