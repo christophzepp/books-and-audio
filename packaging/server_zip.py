@@ -31,6 +31,7 @@ CARE23.md CARE24.md CARE25.md DISCOVERY23.md DISCOVERY24.md DISCOVERY25.md
 IMPORTS23.md IMPORTS24.md IMPORTS25.md DIREKT25.md CODECTOOLS25.md
 """.split()
 CHECKS = """
+test_catalog57.py test_catalog_arr57.py test_catalog_other57.py
 test_costs46.py test_ai22.py test_music_pipeline46.py test_library47.py test_media48.py test_attention49.py test_safety50.py test_recovery50.py test_operations_busy51.py test_music_catchup.py
 test_music_auto45.py test_music_repair45.py test_music_repair45_tags.py
 test_music_watch45.py test_music_watch_sources45.py

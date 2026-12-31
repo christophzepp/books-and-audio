@@ -39,6 +39,170 @@ window.BAseries22 = async function (root, call) {
     el(box,'summary',title);
     return box;
   }
+  function catalog(section,state,message=''){
+    const {services,config:cfg,revision}=state;
+    const titles=Object.fromEntries(services.map(s=>[s.id,s.label]));
+    const chosen=id=>id===cfg.leader||cfg.targets.includes(id)||cfg.guards[id]?.enabled;
+    const active=services.filter(s=>chosen(s.id));
+    const protectedNames=services.filter(s=>cfg.guards[s.id]?.enabled).map(s=>s.label);
+    section.replaceChildren();
+    el(section,'h2','Katalogabgleich und Wachstumsschutz');
+    el(section,'strong',cfg.leader?(titles[cfg.leader]+' → '+(cfg.targets.map(id=>titles[id]).join(', ')||'Kein Ziel gewählt')):'Kein führender Katalog');
+    hint(section,(protectedNames.length?'Schutz aktiv für '+protectedNames.join(', '):'Wachstumsschutz aus')+' · Letzte Prüfung '+date(state.last));
+    const feedback=el(section,'p',message,'notice');
+    feedback.setAttribute('role','status');
+    feedback.hidden=!message;
+    const body=block(section);
+    let busy=false;
+    async function send(action,payload,success){
+      if(busy)return;
+      busy=true;
+      body.inert=true;
+      feedback.hidden=false;
+      feedback.className='notice';
+      feedback.setAttribute('role','status');
+      feedback.textContent='Kataloganfrage läuft …';
+      try{
+        const result=action?await call(action,{revision,...payload}):null;
+        const updated=result?.catalog||(await call('status',{view,page,query})).catalog;
+        if(!updated)throw new Error('Katalogstatus fehlt. Bitte neu laden.');
+        catalog(section,updated,success);
+      }catch(e){
+        feedback.textContent=e.message||'Kataloganfrage fehlgeschlagen.';
+        feedback.className='notice error';
+        feedback.setAttribute('role','alert');
+      }finally{
+        body.inert=false;
+        busy=false;
+      }
+    }
+    const settings=details(body,'Führenden Katalog, Sync-Ziele und Schutz festlegen');
+    settings.open=Boolean(services.length&&!active.length);
+    const grid=block(settings,'schedule-fields');
+    const leader=field(grid,'Führender Katalog',cfg.leader,{'':'Keiner',...titles});
+    const numbers=[];
+    const invalidNumber=n=>!Number.isInteger(Number(n.value))||Number(n.value)<n.min||Number(n.value)>n.max;
+    function number(parent,title,value,min,max){
+      const input=field(parent,title,value);
+      input.type='number';
+      input.min=min;
+      input.max=max;
+      input.required=true;
+      numbers.push(input);
+      return input;
+    }
+    const interval=number(grid,'Intervall in Minuten',cfg.interval,5,1440);
+    const batch=number(grid,'Max. Vorgänge pro Lauf',cfg.batch,1,100);
+    hint(settings,'Der Abgleich ergänzt eindeutig fehlende Titel vom führenden Katalog in den gewählten Zielen. Den Schutz kannst du auch ohne Abgleich je Dienst einschalten.');
+    hint(settings,'Der Schutz greift, sobald die Zahl neuer Titel oder das prozentuale Wachstum innerhalb von 24 Stunden die jeweilige Grenze erreicht. Auffällige Zugänge bleiben bis zur Klärung gesperrt.');
+    hint(settings,'Nur an einem geschützten Arr-Ziel können nach zwei Prüfungen neue, nachweislich automatisch angelegte Titel entfernt werden. Sie müssen unüberwacht, ohne Dateien und in der Quelle unbekannt sein. Alle anderen Fälle werden nur zurückgehalten. Es werden keine Dateien gelöscht.');
+    const rows=services.map(s=>{
+      const row=block(settings,'record');
+      el(row,'strong',s.label+(s.custom?' · Eigene Verbindung':''));
+      const fields=block(row,'schedule-fields');
+      const target=s.writable?field(fields,'Sync-Ziel',cfg.targets.includes(s.id)?'on':'off',{off:'Nein',on:'Ja'}):null;
+      if(!target)hint(fields,'Nur lesbar · kein Sync-Ziel');
+      const policy=cfg.guards[s.id]||{enabled:false,absolute:100,percent:20};
+      const guard=field(fields,'Wachstumsschutz',policy.enabled?'on':'off',{off:'Aus',on:s.repair?'Ein · als Ziel mit Bereinigung':'Ein · nur sperren'});
+      const absolute=number(fields,'Neue Titel (Anzahl)',policy.absolute,1,10000);
+      const percent=number(fields,'Oder Wachstum in %',policy.percent,1,500);
+      function sync(){
+        if(target){
+          target.disabled=!leader.value||leader.value===s.id;
+          if(target.disabled)target.value='off';
+        }
+        absolute.disabled=percent.disabled=guard.value!=='on';
+        if(absolute.disabled&&invalidNumber(absolute))absolute.value=policy.absolute;
+        if(percent.disabled&&invalidNumber(percent))percent.value=policy.percent;
+      }
+      guard.onchange=sync;
+      sync();
+      return {id:s.id,target,sync,policy:()=>({enabled:guard.value==='on',absolute:Number(absolute.value),percent:Number(percent.value)})};
+    });
+    leader.onchange=()=>rows.forEach(row=>row.sync());
+    const read=()=>({leader:leader.value,interval:Number(interval.value),batch:Number(batch.value),
+      targets:rows.filter(r=>r.target?.value==='on'&&r.id!==leader.value&&leader.value).map(r=>r.id),
+      guards:{...cfg.guards,...Object.fromEntries(rows.map(r=>[r.id,r.policy()]))}});
+    const initial=JSON.stringify(read());
+    const dirty=()=>JSON.stringify(read())!==initial;
+    const saveBar=buttons(settings);
+    button(saveBar,'Katalogregeln speichern',()=>{
+      const invalid=numbers.find(invalidNumber);
+      if(invalid){invalid.reportValidity();return;}
+      const config=read();
+      const repair=services.filter(s=>s.repair&&config.targets.includes(s.id)&&config.guards[s.id].enabled);
+      if(repair.length&&!window.confirm('Automatische Bereinigung für '+repair.map(s=>s.label).join(', ')+' aktivieren? Nur geprüfte Katalogeinträge ohne Dateien können entfernt werden.'))return;
+      return send('catalog_save',{config},'Regeln gespeichert. Prüfe nach einem Rollenwechsel die Vorschau und bestätige die offenen Referenzen.');
+    },'primary');
+    button(saveBar,'Änderungen verwerfen',()=>catalog(section,state),'quiet');
+    const connection=details(body,'Eigene API-Verbindung einrichten');
+    connection.open=!services.length;
+    hint(connection,'Audiobookshelf und BookOrbit verwenden die aktiven Verbindungen. Für die folgenden Dienste kannst du eine eigene Adresse ohne Pfad und einen API-Schlüssel verschlüsselt speichern. Wähle den Dienst vorher als Quelle, Ziel und beim Schutz ab und speichere die Regeln.');
+    const linkGrid=block(connection,'schedule-fields');
+    const service=field(linkGrid,'Dienst','',{'':'Bitte wählen',listenarr:'Listenarr',chaptarr:'Chaptarr',readarr:'Readarr',bookshelf:'Bookshelf'});
+    const url=field(linkGrid,'Dienstadresse',''),key=field(linkGrid,'API-Schlüssel','');
+    url.type='url';url.placeholder='https://dienst:8789';
+    key.type='password';key.autocomplete='new-password';key.maxLength=8192;
+    connection.ontoggle=()=>{if(!connection.open)key.value='';};
+    const linkBar=buttons(connection);
+    const connect=button(linkBar,'Verbindung prüfen und speichern',()=>{
+      if(!url.value.trim()||!key.value.trim())throw new Error('Bitte Dienstadresse und API-Schlüssel angeben.');
+      if(titles[service.value]&&!window.confirm('Bisherigen Katalogzugang für '+titles[service.value]+' ersetzen?'))return;
+      const payload={service:service.value,url:url.value.trim(),key:key.value.trim()};
+      key.value='';
+      return send('catalog_connect',payload,'Verbindung geprüft und verschlüsselt gespeichert.');
+    });
+    const disconnect=button(linkBar,'Eigene Verbindung entfernen',()=>{
+      if(window.confirm('Eigene Verbindung für '+titles[service.value]+' entfernen? Eine vorhandene Standardverbindung wird wieder verwendet.'))
+        return send('catalog_disconnect',{service:service.value},'Eigene Verbindung entfernt.');
+    },'quiet danger');
+    function linkState(){
+      const locked=!service.value||chosen(service.value)||dirty();
+      connect.disabled=disconnect.disabled=url.disabled=key.disabled=locked;
+      disconnect.hidden=!services.some(s=>s.id===service.value&&s.custom);
+    }
+    service.onchange=()=>{url.value=key.value='';linkState();};
+    const unsaved=hint(body,'Speichere oder verwirf deine Änderungen, um die anderen Katalogaktionen zu verwenden.');
+    if(active.length)hint(body,'Lade eine Vorschau und bestätige den Referenzbestand für jeden Dienst einzeln innerhalb einer Stunde. Danach läuft die Prüfung alle '+cfg.interval+' Minuten. Änderungen sind nur im freigegebenen Medienfenster möglich.');
+    const controls=buttons(body),actions=[];
+    if(active.length){
+      actions.push(button(controls,'Katalogvorschau laden',()=>send('catalog_preview',{},'Vorschau geladen. Es wurden keine Kataloge geändert.')));
+      actions.push(button(controls,cfg.targets.length?'Jetzt abgleichen':'Jetzt prüfen',()=>{
+        if(window.confirm('Lauf mit den gespeicherten Regeln starten? Bestätigte Ziele können ergänzt und geschützte Arr-Ziele bereinigt werden. Dateien bleiben erhalten.'))
+          return send('catalog_run',{},'Lauf beendet. Ergebnis je Dienst prüfen.');
+      }));
+    }
+    actions.push(button(controls,'Katalogstatus aktualisieren',()=>send(null,{},''),'quiet'));
+    for(const s of active){
+      const row=block(body,'record');
+      const role=s.id===cfg.leader?'Quelle':cfg.targets.includes(s.id)?'Sync-Ziel':'Nur Schutz';
+      el(row,'h3',s.label+' · '+role);
+      hint(row,'Bestand '+(s.count??'–')+' · Referenz '+(s.ready?s.baseline:'offen')+' · Geprüft '+date(s.checked));
+      if(s.checked)hint(row,'Fehlend '+s.missing+' · Zurückgehalten '+s.blocked+' · Ergänzt '+s.added+' · Entfernt '+s.removed);
+      if(s.issue)el(row,'p',s.issue,'notice');
+      if(s.reason)hint(row,s.reason);
+      if(s.samples?.length){
+        const list=details(row,'Beispieltitel ('+s.samples.length+')');
+        for(const sample of s.samples)hint(list,sample);
+      }
+      if(s.pending&&s.count!=null&&(s.id!==cfg.leader||s.count>0)){
+        actions.push(button(row,s.label+' · Referenz bestätigen',()=>{
+          if(window.confirm(s.label+' mit '+s.count+' Titeln als Referenz bestätigen? Damit akzeptierst du auch neue oder fehlende Titel. Eine bestehende Sperre für diesen Bestand wird aufgehoben.'))
+            return send('catalog_confirm',{service:s.id},'Referenz für '+s.label+' bestätigt.');
+        }));
+      }
+    }
+    function update(){
+      const changed=dirty();
+      unsaved.hidden=!changed;
+      for(const action of actions)action.disabled=changed;
+      linkState();
+    }
+    settings.oninput=settings.onchange=update;
+    update();
+    const events=details(body,'Katalogereignisse ('+state.events.length+')');
+    for(const event of state.events)hint(events,[date(event.at),titles[event.service]||labels[event.service],event.message].filter(Boolean).join(' · '));
+  }
   function edit(parent) {
     const cfg=data.config;
     const section=details(parent,'Benennung, Reihenregeln und Quellen','panel podcast-settings');
@@ -200,7 +364,7 @@ window.BAseries22 = async function (root, call) {
     const summary=block(root,'panel'), head=block(summary,'panel-head');
     el(head,'h2',data.enabled?'Hörspielsortierung aktiv':'Hörspielsortierung pausiert');
     button(head,'Zeitplan ändern',()=>document.querySelector('.nav-item[data-page="schedule"]')?.click());
-    hint(summary,'Katalogintervall '+data.interval+' s · Letzter Lauf '+date(data.summary.checked_at)+' · '+(data.baseline?'Erstprüfung abgeschlossen':'Erstprüfung läuft im Wartungsfenster'));
+    hint(summary,'Sortierintervall '+data.interval+' s · Letzter Lauf '+date(data.summary.checked_at)+' · '+(data.baseline?'Erstprüfung abgeschlossen':'Erstprüfung läuft im Wartungsfenster'));
     hint(summary,'Bibliotheksprüfung · '+(data.libraries.join(' · ')||'Kein Katalog eingerichtet'));
     if(data.summary.status==='error')el(summary,'p','Letzter Lauf fehlgeschlagen · '+(data.summary.message||'Protokoll prüfen'),'notice error');
     const metrics=block(summary,'metrics');
@@ -211,6 +375,7 @@ window.BAseries22 = async function (root, call) {
     for(const [name,counts] of Object.entries(data.progress)){
       el(progress,'strong',name);hint(progress,Object.entries(counts).map(([k,v])=>v+' '+names[k]).join(' · '));
     }
+    if(data.catalog)catalog(block(root,'panel'),data.catalog);
     edit(root);
     const section=block(root,'panel'), nav=block(section,'list-tools');
     const tab=field(nav,'Ansicht',view,{issues:'Ausnahmen und Restdateien',preview:'Sammelvorschau',decisions:'Gespeicherte Ausnahmen',all:'Gesamter Bestand'});

@@ -1,5 +1,28 @@
 # Hörspiele, Musikempfehlungen und Bibliothekspflege
 
+## Katalogabgleich und Wachstumsschutz
+
+Öffne **Hörspiele & Kataloge**. Auch unter **Bücher** und **Hörbücher** gibt es einen direkten Link. Die Katalogprüfung hat ein eigenes Intervall und läuft unabhängig von der Hörspielsortierung. Beim ersten Start ist sie ausgeschaltet.
+
+1. Wähle einen führenden Katalog und die gewünschten Ziele. Für den Abgleich von Listenarr nach Chaptarr wählst du Listenarr als Quelle und Chaptarr als Ziel.
+2. Schalte den Wachstumsschutz für jeden Dienst einzeln ein. Als Ausgangswerte sind 100 neue Einträge oder 20 Prozent Wachstum innerhalb von 24 Stunden vorgesehen. Die erste erreichte Grenze löst die Sperre aus. Bei einer leeren Referenz gilt zunächst allein die absolute Grenze.
+3. Speichere die Regeln und lade die **Katalogvorschau**. Kontrolliere die Bestandszahlen und Beispiele je Dienst. Bestätige nur einen überprüften, gesunden Bestand als Referenz. Eine Bestätigung übernimmt alle vorhandenen Einträge einschließlich etwaiger Altfehler. Sie gilt nur für die gewählte Verbindung und Rolle. Wechselt die Quelle, müssen auch die Ziele erneut bestätigt werden.
+4. **Jetzt abgleichen** prüft die gespeicherten Regeln. Danach prüft der Hintergrunddienst standardmäßig stündlich mit maximal 25 Vorgängen pro Lauf. Einstellbar sind 5 bis 1.440 Minuten und 1 bis 100 Vorgänge. Schreibzugriffe warten auf das freigegebene Medienfenster. Die Prüfung selbst fragt Katalogdaten per API ab und durchsucht keine Medienverzeichnisse.
+
+| Dienst | Als Quelle | Als Ziel | Bei auffälligem Wachstum |
+|---|---|---|---|
+| Listenarr | Hörbücher mit Katalogkennungen | Eindeutige ASIN, ohne automatische Suche oder Überwachung | Sperren und melden |
+| Chaptarr, Readarr, Bookshelf | Titel mit eindeutiger Kennung | Einzelne Titel bereits bekannter Autoren nach eindeutiger Suche | Als geschütztes Ziel zusätzlich geprüfte Fehleinträge entfernen |
+| Audiobookshelf, BookOrbit | Buchbibliotheken des aktiven Profils | Nur lesbar | Sperren und melden |
+
+Die Auswahl verwendet die eingerichteten Verbindungen. Eigene API-Zugänge für die vier beschreibbaren Dienste kannst du im gleichen Abschnitt prüfen und verschlüsselt speichern. Verwende dafür HTTPS oder einen geschützten Zugang zur Oberfläche. Die Container müssen sich im Netzwerk erreichen können. Die bisherige Konfiguration mit `LISTENARR_ORIGIN`, `SERIES_CHAPTARR_ORIGIN`, `SERIES_READARR_ORIGIN`, `SERIES_BOOKSHELF_ORIGIN` und zugehörigen Schlüsseldateien bleibt verwendbar. Für Audiobookshelf hat eine explizite Verbindung des Organizers mit ihren Bibliotheks-IDs Vorrang. Ein eigener Zugang für den Katalog ersetzt keinen Zugang der Hörspielsortierung.
+
+Der Abgleich ergänzt fehlende Titel in einer Richtung. Er entfernt keine Titel allein deshalb, weil sie in der Quelle fehlen. Er kopiert keine Mediendateien und überträgt keine Lesestände. Bei unklarer Zuordnung oder einem fehlenden Autor bleibt der Titel offen.
+
+Bei einer auffälligen Quelle pausieren alle Zieländerungen. Ein auffälliges Ziel hält nur den eigenen Abgleich an. Für eine automatische Bereinigung müssen zwei vollständige Prüfungen dieselben neuen, automatisch angelegten, unüberwachten Titel ohne Dateien ergeben. In der bestätigten Quelle darf weder die Kennung noch der Titel vorkommen. Vor jedem Entfernen prüft Books & Audio den Titel und die Dateizuordnungen erneut. Der Auftrag betrifft nur diesen Katalogeintrag und verbietet das Löschen von Dateien. Die abschließende Kontrolle liest den Zielkatalog erneut. Bei einem unsicheren Schreibergebnis ist vor dem Fortsetzen eine neue Vorschau mit ausdrücklicher Bestätigung erforderlich.
+
+Es werden keine internen Timer, Autoreinstellungen oder Programmdateien der angeschlossenen Dienste umgeschrieben. Ein nativer Scan kann weiterhin neue Einträge erzeugen. Das Erkennen und Korrigieren erfolgt beim nachfolgenden Abgleich.
+
 ## Betriebsanleitung für Beta 22
 
 ### Den Organizer übernehmen

@@ -1,7 +1,7 @@
 /* Session-bound durable commands. Never retry a write with a different id on network loss. */
 (() => {
   'use strict';
-  const names={attention49:'Handlungsbedarf',series22:'Hörspiele',music22:'Musik',maintenance22:'Wartung',ai22:'KI'};
+  const names={attention49:'Handlungsbedarf',series22:'Hörspiele & Kataloge',music22:'Musik',maintenance22:'Wartung',ai22:'KI'};
   const extra=['books','audiobooks','podcasts','deliveries','events','reviews','activity','overview'];
   let generation=0;
   const make=(p,t,txt='',cls='')=>{const el=document.createElement(t);el.className=cls;el.textContent=txt;p.append(el);return el;};

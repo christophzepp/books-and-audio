@@ -165,8 +165,11 @@ def handle(action, payload, ctx):
     if not isinstance(payload, dict):
         raise ValueError('Ungültige Eingabe.')
     with database(ctx) as db:
+        import catalog57
         if action == 'status':
-            return status(db, payload)
+            return dict(status(db, payload), catalog=catalog57.status(ctx, db))
+        if action in catalog57.ACTIONS:
+            return catalog57.handle(action, payload, ctx, db)
         if action == 'preview':
             cfg = settings(payload.get('config'))
             book = {key: clean(payload.get(key, '')) for key in
@@ -340,6 +343,9 @@ def tick(ctx):
     archive = INSTANCE[1]
     enabled, interval = legacy.options()
     with database(ctx) as db:
+        # Catalog protection runs independently of the radio-drama organizer.
+        import catalog57
+        catalog57.tick(ctx, db)
         old = get(db, 'summary', {})
         now = int(time.time())
         if not enabled:

@@ -196,6 +196,8 @@ def worker(peer):
         threading.Thread(target=ntfy35.run, args=(ctx,STOP), daemon=True, name="ntfy-monitor").start()
     deadline=gc=backup=0
     progress=progress_reporter(ops,peer)
+    if peer=="series22":
+        ctx["catalog_progress"]=progress
     if peer=="music22":
         ctx['progress43']=progress
         ctx['production50']=True
