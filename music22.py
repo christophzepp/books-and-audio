@@ -810,6 +810,7 @@ def tick(ctx):
 
             import music_pipeline46
             import library47
+            import music_stage56
 
             # Never starve a library scan behind an endless intake, or the legacy
             # batch/cleanup jobs behind a large scan. No database writes on idle.
@@ -819,6 +820,7 @@ def tick(ctx):
                 lambda: recovery50.tick(db, api, ctx, now),
                 lambda: music_pipeline46.tick(db, api, ctx, now),
                 lambda: library47.tick(db, ctx, now),
+                lambda: music_stage56.tick(db, api, ctx, now),
             )):
                 return
             music_batch.tick(db, api, ctx, now)

@@ -46,6 +46,10 @@ services:
       # BEETSDIR: /beets/config
       # BEETSFLASKDIR: /beets
       # BA_BEETS_PLUGINS: "1"
+      # Optional ab Beta 56. Entfernt im aktiven Medienfenster höchstens drei
+      # bestätigte Archiv-Arbeitskopien je zwei Minuten aus /music-stage.
+      # Erst nach der Rücknahmefrist und erneutem Zielabgleich mit Lidarr.
+      # BA_MUSIC_STAGE_PURGE56: "1"
       # BEETSFLASKLOG: /state/automation22/beets.log
       # LOG_LEVEL_BEETSFLASK: INFO
       # LOG_LEVEL_OTHERS: WARNING

@@ -77,6 +77,12 @@ def status(cfg):
 
 
 def _receipt(ctx, cfg, job):
+    index = archive_receipt(ctx, cfg, job, '.wav')
+    if index:
+        return dict(job=job['id'], command=job['command'], evidence=digest([job, index['last_confirmed']]))
+
+
+def archive_receipt(ctx, cfg, job, extension):
     """Check both the physical receipt and the independent media index entry."""
     import media48
     import music22
@@ -102,10 +108,10 @@ def _receipt(ctx, cfg, job):
         and job['body']['importMode'] == 'copy' and job['body']['replaceExistingFiles'] is False
         and 'downloadId' not in sent and sent['trackIds'] == [track]
         and action['track'] == track and action['old_id'] is None
-        and action['file'] == proof['path'] == str(track) + '.wav'
+        and action['file'] == proof['path'] == str(track) + extension
         and relative(sent['path'], cfg['stage']) == PurePosixPath(job['work']) / proof['path']
-        and PurePosixPath(source).suffix.lower() == '.wav' and not PurePosixPath(source).is_absolute()
-        and '..' not in PurePosixPath(source).parts and relative(target, cfg['library']).suffix.lower() == '.wav'
+        and PurePosixPath(source).suffix.lower() == extension and not PurePosixPath(source).is_absolute()
+        and '..' not in PurePosixPath(source).parts and relative(target, cfg['library']).suffix.lower() == extension
     ):
         return
     index = media48.get(ctx, 'music', 'Lidarr-Archiv', item)
@@ -127,7 +133,7 @@ def _receipt(ctx, cfg, job):
         and mapping['recording'] == recording and mapping['release'] == job['plan']['release']
         and mapping['artistId'] == job['row']['artistId'] and mapping['albumId'] == job['row']['albumId']
     ):
-        return dict(job=key, command=command, evidence=digest([job, receipt]))
+        return index
 
 
 def _preview(db, ctx):
