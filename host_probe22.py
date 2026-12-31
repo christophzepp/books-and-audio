@@ -399,6 +399,97 @@ def _adapter_finish(journal, now, zone):
     return None
 
 
+
+# A late recovery is a separate, root-issued receipt. The failed run and its
+# timestamps stay immutable. Never use a daytime result to open tonight's tail.
+RECOVERY = "/var/lib/media-nightly/recovered-intros.json"
+RECOVERY_TASKS = ("jellyfin_intros", "jellyfin_chapters", "jellyfin_trickplay",
+                  "jellyfin_segments", "readarr_files", "bookshelf_files",
+                  "bookorbit_audiobooks", "bookorbit_books", "chaptarr_files")
+
+
+def recovered_intros(report, receipt, now, zone):
+    """Match exactly one pre-dispatch failure and nine independently verified results."""
+    if (report.get("schema") != 1 or report.get("status") != "blocked"
+            or receipt.get("schema") != 1 or receipt.get("verified") is not True
+            or not report.get("run_id") or receipt.get("run_id") != report["run_id"]
+            or receipt.get("journal") != hashlib.sha256(json.dumps(
+                report, sort_keys=True, allow_nan=False).encode()).hexdigest()):
+        return False
+    phases = report["phases"]
+    if (len(phases) != 17 or phases[-1]["name"] != "jellyfin_intros"
+            or phases[-1]["status"] != "blocked" or phases[-1].get("receipt") is not None
+            or phases[-1].get("reason") not in ("checkpoint_blocked", "playback_preferred",
+                                                "playback_unavailable")
+            or any(p.get("may_be_running") is not False for p in phases)
+            or any(p["name"] in RECOVERY_TASKS or _phase_state(p, True) not in ("completed", "deferred")
+                   for p in phases[:-1]) or (report.get("neutarr") or {}).get("tail") is not None):
+        return False
+    start, stop = timestamp(report["started"]), timestamp(report["finished"])
+    night = day(start, zone)
+    next_day = dt.date.fromisoformat(night) + dt.timedelta(days=1)
+    fence = dt.datetime.combine(next_day, dt.time(19, 45), zone).timestamp()
+    # The 19:45 preparation is independent. A receipt can be verified
+    # after preparation, but none of its work may belong to that slot.
+    main = dt.datetime.combine(next_day, dt.time(22), zone).timestamp()
+    checked = timestamp(receipt["checked"])
+    results = receipt["results"]
+    if (not start < stop < checked <= now or checked >= main
+            or day(stop, zone) != night or night >= day(now, zone)
+            or set(results) != set(RECOVERY_TASKS)):
+        return False
+    intervals = []
+    for name in RECOVERY_TASKS:
+        item = results[name]
+        a, b = timestamp(item["started"]), timestamp(item["finished"])
+        key = item.get("id")
+        valid_id = (isinstance(key, str) and re.fullmatch("[a-f0-9]{32}", key)
+                    if name.startswith("jellyfin_") else type(key) is int and key > 0)
+        if (item.get("state") != "completed" or item.get("may_be_running") is not False
+                or not stop < a <= b <= checked or b >= fence or not valid_id):
+            return False
+        intervals.append((a, b))
+    return (len({results[name]["id"] for name in RECOVERY_TASKS[:4]}) == 4
+            and all(intervals[i][1] <= intervals[i+1][0] for i in range(3)))
+
+
+def apply_recovery(state, report, read, current, now, zone):
+    # This never overrides a failed, active or unknown unit, a new journal,
+    # an in-flight sidecar or an uncertain launch. No current-night credit.
+    if (report.get("status") != "blocked" or current.get("LoadState") != "loaded"
+            or current.get("ActiveState") != "inactive" or current.get("Result") != "success"):
+        return False
+    try:
+        proof = read(RECOVERY)
+        if not _successful(current):
+            # Some systemd releases retain the original exit status after
+            # reset-failed. Only the exact acknowledged invocation can match.
+            if (current.get("ExecMainStatus") != "1" or not proof.get("invocation")
+                    or current.get("InvocationID") not in ("", proof["invocation"])
+                    or abs(_unit_time(current["ExecMainStartTimestamp"]) - timestamp(report["started"])) > 5
+                    or abs(_unit_time(current["ExecMainExitTimestamp"]) - timestamp(report["finished"])) > 5):
+                return False
+        if not recovered_intros(report, proof, now, zone):
+            return
+        night = day(timestamp(report["started"]), zone)
+        prefix = {p["name"] for p in report["phases"][:-1]}
+        settled = set(state["completed"].get(night, [])) | set(state["deferred"].get(night, []))
+        if (len(prefix) != 16 or not prefix <= settled
+                or any(v not in ("unknown", "completed", "deferred", "not_run")
+                       for v in state["phase_states"].values())
+                or any(k != "neutarr_handoff" and v == "unknown"
+                       for k, v in state["phase_states"].items())):
+            return
+        for key, row in (report.get("neutarr") or {}).items():
+            if key in EXTRAS and _extra_state(key, row, night, now) not in ("completed", "deferred", "not_run"):
+                return
+        state["completed"].setdefault(night, []).extend(RECOVERY_TASKS)
+        state.update(inflight=False, last_ok=0 <= now - timestamp(report["started"]) <= 48 * 3600)
+        return True
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+        return
+
+
 def snapshot(cfg, now, read=document, unit=service):
     zone = ZoneInfo(cfg.get("zone", "Europe/Berlin"))
     evidence = read(cfg["resources"])
@@ -427,7 +518,9 @@ def snapshot(cfg, now, read=document, unit=service):
             except (OSError, ValueError, TypeError, KeyError):
                 pass  # An optional observation never grants anything on its own.
     state.update(runner(report, now, zone, sidecar, watch))
-    if not _successful(current):
+    recovered = (path == Path("/var/lib/media-nightly/active.json")
+                 and apply_recovery(state, report, read, current, now, zone))
+    if not _successful(current) and not recovered:
         state["inflight"] = True
         state["last_ok"] = False
         if (current.get("ActiveState") not in ("active", "activating")

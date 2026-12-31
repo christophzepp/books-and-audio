@@ -361,7 +361,9 @@ def media(runner, limits, job, previous, save):
         time.sleep(min(30, max(0, min(cutoff, deadline) - time.time())))
     if time.time() >= min(cutoff, deadline):
         return "deferred"
-    checkpoint(heavy)
+    # Jellyfin's adapter knows whether a POST was attempted. Let it handle
+    # a playback change after the wait, while preserving all hard stops.
+    checkpoint(heavy if kind != "jf" else False)
     result = None
     try:
         if kind == "ta":
@@ -379,7 +381,7 @@ def media(runner, limits, job, previous, save):
         elif kind == "jf":
             result = runner.run_task(value, request=chain.jf, app_epoch=lambda: runner.epoch("jellyfin"),
                                      deadline=deadline, minimum_start_seconds=p["min_publish_seconds"],
-                                     checkpoint=lambda: checkpoint(heavy), on_receipt=receipt,
+                                     checkpoint=lambda: chain.jf_checkpoint(heavy), on_receipt=receipt,
                                      poll_interval=p["poll_seconds"], cancel_timeout=p["cancel_timeout_seconds"])
         elif kind in ("bazarr", "bazarr_health", "bazarr_missing", "bazarr_upgrade"):
             if kind == "bazarr_upgrade":
@@ -390,6 +392,9 @@ def media(runner, limits, job, previous, save):
         else:
             raise ValueError()
     except runner.JellyfinRunError as err:
+        if (kind == "jf" and heavy and err.may_be_running is False
+                and chain.safely_deferred(err, value) is True):
+            return "deferred"
         if err.cancellation_confirmed is True and err.may_be_running is False:
             return "deferred"
         raise

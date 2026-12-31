@@ -312,7 +312,42 @@ def protected_sample(read=read_fixed):
     stamp = int(time.time())
     settings = {key:get(spec[0]) for key,spec in SOURCES.items()}
     settings["full"] = settings["maintenance"].get("one_time_full_scrub")
-    last = summarize_run(get("/var/lib/media-nightly/active.json"))
+    report = get("/var/lib/media-nightly/active.json")
+    last = summarize_run(report)
+    # Display only. The privileged probe independently checks the task receipts.
+    if last and last["status"] == "blocked" and not last["inflight"] and last["phase"] == "jellyfin_intros":
+        proof = get("/var/lib/media-nightly/recovered-intros.json")
+        try:
+            rows = proof["results"]
+            if (proof.get("schema") == 1 and proof.get("verified") is True
+                    and report.get("run_id") and proof.get("run_id") == report["run_id"]
+                    and len(report["phases"]) == 17 and report["phases"][-1].get("receipt") is None
+                    and report["phases"][-1].get("status") == "blocked"
+                    and last["reason"] in ("checkpoint_blocked", "playback_preferred", "playback_unavailable")
+                    and proof.get("journal") == hashlib.sha256(json.dumps(
+                        report, sort_keys=True, allow_nan=False).encode()).hexdigest()
+                    and type(proof["checked"]) is int and 0 < proof["checked"] <= stamp
+                    and set(rows) == {"jellyfin_intros","jellyfin_chapters","jellyfin_trickplay",
+                                      "jellyfin_segments","readarr_files","bookshelf_files",
+                                      "bookorbit_audiobooks","bookorbit_books","chaptarr_files"}
+                    and all(v["state"] == "completed" and v["may_be_running"] is False
+                            and v["id"] and 0 < v["started"] <= v["finished"] <= proof["checked"]
+                            for v in rows.values())):
+                import datetime as dt
+                name = max(rows, key=lambda k: rows[k]["finished"])
+                end = dt.datetime.fromtimestamp(rows[name]["finished"], dt.timezone.utc)
+                from zoneinfo import ZoneInfo
+                zone = ZoneInfo("Europe/Berlin")
+                origin = dt.datetime.fromisoformat(last["started"]).astimezone(zone)
+                date = origin.date() + dt.timedelta(days=int(origin.hour >= 12))
+                fence = dt.datetime.combine(date, dt.time(19, 45), zone).timestamp()
+                main = dt.datetime.combine(date, dt.time(22), zone).timestamp()
+                if (end.timestamp() < fence and proof["checked"] < main
+                        and dt.datetime.fromisoformat(last["finished"]).timestamp() < min(v["started"] for v in rows.values())):
+                    last.update(status="completed_with_deferrals", reason="verified_catchup",
+                                finished=end.isoformat(), phase=name)
+        except (KeyError, ValueError, TypeError, AttributeError, OverflowError, OSError, ImportError):
+            pass
     return clean_sample(dict(timestamp=stamp,settings=settings,last=last))
 
 

@@ -423,6 +423,67 @@ class Adapter(unittest.TestCase):
         self.runner.run_task.side_effect = err
         self.call(req, "unknown")
 
+    def test_jellyfin_playback_race_uses_native_checkpoint_and_idle_proof(self):
+        # Playback starts after the wait. Only the native adapter can tell
+        # whether a POST was sent, including after a saved submission intent.
+        for name in ("jellyfin_intros", "jellyfin_chapters", "jellyfin_trickplay"):
+            with self.subTest(name=name):
+                self.prerequisites(name)
+                req = self.req(name)
+                key = req["template"]["params"]["task"]
+                err = JellyfinError()
+                err.reason = "playback_preferred"
+                err.cancellation_confirmed = False
+                proof = dict(state="deferred_playback", key=key, task_id="native-id",
+                             task_state="Idle", submitted=False, may_be_running=False,
+                             mode=None, stop_reason=err.reason)
+                preflight = Mock()
+                self.runner.Chain.side_effect = None
+                self.runner.Chain.return_value = self.native
+                self.native.checkpoint = preflight
+                self.native.jf_checkpoint = Mock(side_effect=err)
+                self.native.safely_deferred = Mock(
+                    side_effect=lambda exc, task: self.native.phase.get("receipt") == proof)
+
+                def race(task, *, checkpoint, on_receipt, **kwargs):
+                    on_receipt(dict(state="submission_intent", may_be_running=True))
+                    try:
+                        checkpoint()
+                    except JellyfinError:
+                        on_receipt(proof)
+                        raise
+
+                self.runner.run_task.side_effect = race
+                self.call(req, "deferred")
+                preflight.assert_called_once_with(False)
+                self.native.jf_checkpoint.assert_called_once_with(True)
+                self.native.safely_deferred.assert_called_once_with(err, key)
+                job = adapter.read(self.journal)["jobs"][req["id"]]
+                self.assertEqual((job["state"], job["proof"]), ("deferred", adapter.digest(proof)))
+
+    def test_jellyfin_uncertain_or_unverified_stop_blocks_replay(self):
+        for name, reason, running, verified in (
+                ("jellyfin_intros", "playback_preferred", True, True),
+                ("jellyfin_intros", "playback_preferred", None, True),
+                ("jellyfin_intros", "playback_preferred", False, False),
+                ("jellyfin_intros", "playback_unavailable", False, 1),
+                ("jellyfin_intros", "maintenance_running", False, False),
+                ("jellyfin_intros", "operator_stop", False, False),
+                ("jellyfin_segments", "playback_preferred", False, True)):
+            with self.subTest(name=name, reason=reason, running=running, verified=verified):
+                self.prerequisites(name)
+                req = self.req(name)
+                err = JellyfinError()
+                err.reason = reason
+                err.cancellation_confirmed = False
+                err.may_be_running = running
+                self.native.safely_deferred = Mock(return_value=verified)
+                self.runner.run_task = Mock(side_effect=err)
+                self.call(req, "unknown")
+                self.call(req, "unknown")
+                self.runner.run_task.assert_called_once()
+                self.assertEqual(adapter.read(self.journal)["jobs"][req["id"]]["state"], "unknown")
+
     def test_explicit_bookorbit_library_and_no_duplicate_scan(self):
         self.prerequisites("bookorbit_audiobooks")
         req = self.req("bookorbit_audiobooks")

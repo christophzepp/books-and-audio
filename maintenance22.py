@@ -721,7 +721,10 @@ def handle(action,payload,ctx):
         status40=managed40.read(ops.clock(),cfg) if managed40.selected() else None
         if status40:
             observed=managed40.inventory(observed,status40)
-        data=night36.report(cfg,now,observed)
+        # A sample taken during the second host call can be newer than the
+        # decisions above. Check its age at receipt without allowing clock skew.
+        received=dt.datetime.fromtimestamp(ops.clock(), now.tzinfo)
+        data=night36.report(cfg,received,observed)
         native=set(snap.get("media36_tasks",[]))
         if native and not all(snap.get("approved_tasks",{}).get(t["id"])==digest(template(t))
                               for t in cfg["tasks"] if t["id"] in native and t["enabled"]):

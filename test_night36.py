@@ -102,6 +102,23 @@ class Night(unittest.TestCase):
                 self.call("configure",settings=settings)
         self.assertEqual({r["op"] for r in self.calls},{"status","night36"})
 
+    def test_observer_crossing_second_boundary(self):
+        self.now = self.now.replace(microsecond=980000)
+        contact = self.ctx["host"]
+        offset = 0
+
+        def delayed(req):
+            if req["op"] == "night36":
+                self.now += dt.timedelta(milliseconds=50)
+                self.host.update(version=1, timestamp=int(self.now.timestamp()) + offset)
+            return contact(req)
+
+        self.ctx["host"] = delayed
+        fresh = self.call("status")["night36"]
+        self.assertEqual(fresh["timestamp"], int(self.now.timestamp()))
+        for offset in (2, -61):
+            self.assertIsNone(self.call("status")["night36"]["timestamp"])
+
     def test_snapshot_is_bounded_and_stale_clock_cannot_confirm(self):
         self.snap.pop("night36")
         self.call("status")

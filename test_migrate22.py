@@ -54,7 +54,7 @@ class Migration(unittest.TestCase):
                 m.build(sample(),image=image+'.'+version)
 
     def test_beta29_patch_preserves_previous_pins(self):
-        for version in ('0.1.0-beta.28', '0.1.0-beta.29', '0.1.1-beta.29', '0.1.1-beta.30', '0.1.1-beta.35', '0.1.1-beta.36', '0.1.1-beta.37', '0.1.1-beta.38', '0.1.2-beta.38', '0.1.0-beta.40', '0.1.0-beta.41', '0.1.0-beta.42', '0.1.0-beta.43', '0.1.0-beta.44', '0.1.0-beta.45', '0.1.0-beta.46', '0.1.0-beta.47', '0.1.0-beta.48', '0.1.0-beta.49', '0.1.0-beta.50', '0.1.0-beta.51', '0.1.0-beta.52', '0.1.0-beta.53', '0.1.0-beta.54', '0.1.0-beta.55', '0.1.0-beta.56', '0.1.0-beta.57', 'beta'):
+        for version in ('0.1.0-beta.28', '0.1.0-beta.29', '0.1.1-beta.29', '0.1.1-beta.30', '0.1.1-beta.35', '0.1.1-beta.36', '0.1.1-beta.37', '0.1.1-beta.38', '0.1.2-beta.38', '0.1.0-beta.40', '0.1.0-beta.41', '0.1.0-beta.42', '0.1.0-beta.43', '0.1.0-beta.44', '0.1.0-beta.45', '0.1.0-beta.46', '0.1.0-beta.47', '0.1.0-beta.48', '0.1.0-beta.49', '0.1.0-beta.50', '0.1.0-beta.51', '0.1.0-beta.52', '0.1.0-beta.53', '0.1.0-beta.54', '0.1.0-beta.55', '0.1.0-beta.56', '0.1.0-beta.57', '0.1.0-beta.58', 'beta'):
             ref='ghcr.io/christophzepp/books-and-audio:'+version
             self.assertEqual(m.build(sample(),image=ref)[0]['services'][WORKER]['image'],ref)
         for version in ('0.1.1-beta.28', '0.1.2-beta.29', '0.1.0-beta.21'):
