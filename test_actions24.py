@@ -308,6 +308,8 @@ class Actions(unittest.TestCase):
     def test_statistics_dry_run_and_buckets(self):
         import care24_stats as stats
 
+        # A rolling 720 hours ending on a 31st may fit in a single UTC month.
+        self.ops.clock = lambda: 1768478400  # 2026-01-15 12:00 UTC, crosses the year boundary
         now = int(self.ops.clock())
         with music22.database(self.ctx) as db:
             db.put(
