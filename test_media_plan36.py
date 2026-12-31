@@ -99,6 +99,7 @@ class MediaPlan(unittest.TestCase):
             "jellyfin_library": ("22:00", "03:10", 60, 5, "03:30"),
             "bazarr_health": ("22:00", "02:45", 15, 30, "03:30"),
             "jellyfin_trickplay": ("22:00", "02:25", 90, 5, "02:30"),
+            "jellyfin_segments": ("22:00", "03:10", 90, 5, "03:30"),
             "readarr_files": ("22:00", "03:00", 30, 15, "03:30"),
             "chaptarr_files": ("22:00", "02:00", 90, 90, "03:30"),
             "neutarr_tail": ("01:30", "02:59", 90, 1, "03:00"),

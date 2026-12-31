@@ -31,7 +31,7 @@ PHASES = [
     ("jellyfin_intros", "jf", "IntroSkipperDetectSegmentsTask", 45, True),
     ("jellyfin_chapters", "jf", "RefreshChapterImages", 45, True),
     ("jellyfin_trickplay", "jf", "RefreshTrickplayImages", 90, True),
-    ("jellyfin_segments", "jf", "TaskExtractMediaSegments", 20, False),
+    ("jellyfin_segments", "jf", "TaskExtractMediaSegments", 90, False),
     ("readarr_files", "folder_scan", "readarr", 30, False),
     ("bookorbit_audiobooks", "book", 1, 30, False),
     ("bookorbit_books", "book", 2, 30, False),

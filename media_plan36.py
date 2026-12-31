@@ -156,7 +156,7 @@ def preset():
     jellyfin("intros", "IntroSkipperDetectSegmentsTask", 45, intensive=True)
     jellyfin("chapters", "RefreshChapterImages", 45, intensive=True)
     jellyfin("trickplay", "RefreshTrickplayImages", 90, intensive=True)
-    jellyfin("segments", "TaskExtractMediaSegments", 20)
+    jellyfin("segments", "TaskExtractMediaSegments", 90)
     folders("readarr")
     for library, scope in ((1, "audiobooks"), (2, "books")):
         add("bookorbit_" + scope, "bookorbit", "scan", 30, 30, library_id=library,

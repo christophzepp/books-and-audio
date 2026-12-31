@@ -10,4 +10,6 @@ Bei der Übernahme aus Listenarr werden vorhandene lokale Verweise in Chaptarr z
 
 Nach dem Update sind neue Katalogregeln zunächst ausgeschaltet. Wähle Quelle, Ziele, Intervall und Schutzgrenzen. Prüfe die Vorschau und bestätige den gesunden Ausgangsbestand je Dienst. Bestehende Katalogfehler vor der Bestätigung klären. Der Abgleich ergänzt Einträge in eine Richtung. Er lässt die internen Zeitpläne der Buchdienste unverändert.
 
+Die Wartungsvorlage für die Extraktion von Jellyfin-Mediensegmenten berücksichtigt bis zu 90 Minuten. Bestehende Zeitpläne und Freigaben bleiben erhalten.
+
 [Einrichtung und Schutzregeln](SERIES22.md) · [Dockge](DOCKGE.md)
