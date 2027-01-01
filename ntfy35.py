@@ -59,6 +59,7 @@ DEFAULTS = {
     "sabnzbd": "media",
 }
 RELEASE = ("image", "tags", "github")
+MIN_RELEASE_MINUTES = 15
 MAX_QUEUE = 256
 
 
@@ -223,7 +224,7 @@ def watch(row, topics):
         tag = ""
     else:
         target = tag = ""
-    low = 15 if key in (*RELEASE, "inventory", "nextcloud", "debian") else 5 if key == "https" else 1
+    low = MIN_RELEASE_MINUTES if key in (*RELEASE, "inventory", "nextcloud", "debian") else 5 if key == "https" else 1
     start = string(row.get("start", ""), 5)
     minutes = number(row.get("minutes"), low, 10080)
     check(
@@ -530,7 +531,7 @@ def probe(ops, cfg, w, old, now, *, preview=False):
                 if releases35.stable_project(w["target"], w["tag"]):
                     pause = runtime(ops)["cooldown"].get("github", 0) - now
                     if pause > 0:
-                        raise releases35.ReleaseError("GitHub-Abfragepause aktiv.", pause, provider="github")
+                        raise releases35.ReleaseError("GitHub-Abfragepause aktiv.", provider="github")
                 versions, additional, info = releases35.stable(w["target"], w["tag"], prior)
                 if additional and details.get("comparison_members"):
                     from images38 import receipt_target
@@ -540,7 +541,7 @@ def probe(ops, cfg, w, old, now, *, preview=False):
                                   for event in additional]
                 new["stable"] = versions
                 if info.get("github_retry_after"):
-                    details["github_until"] = now + info["github_retry_after"]
+                    details["github_retry_after"] = info["github_retry_after"]
                 events.extend(additional)
                 details["summary"] += " · " + info["summary"]
                 details["retry_after"] = max(details.get("retry_after", 0), info.get("retry_after", 0))
@@ -549,8 +550,10 @@ def probe(ops, cfg, w, old, now, *, preview=False):
                 new["stable"] = prior
                 details["partial"] = str(exc)[:180]
                 if exc.provider == "github":
-                    details["github_until"] = now + exc.retry_after
+                    details["github_retry_after"] = exc.retry_after
                 else:
+                    if exc.github_retry_after:
+                        details["github_retry_after"] = exc.github_retry_after
                     details["retry_after"] = max(details.get("retry_after", 0), exc.retry_after)
         return new, events, details
     if key in RELEASE:
@@ -950,6 +953,7 @@ def _save(ops, con, cfg, new, rt, now):
             or updated.get("start") != w.get("start")
             or cfg["zone"] != new["zone"]
         ):
+            rt["status"][wid].pop("github_resume", None)
             rt["status"][wid]["next"] = _due_after(new, updated, now) if updated.get("start") else now
         if updated and route(cfg, w) != route(new, updated):
             invalid.add(wid)
@@ -1021,7 +1025,8 @@ def _observe(ops, cfg, revision, w, now, manual=False):
     except Exception as exc:
         updated, events = old, []
         failure = _probe_error(key, exc)
-        details = dict(retry_after=getattr(exc, "retry_after", 0))
+        details = dict(retry_after=getattr(exc, "retry_after", 0),
+                       github_limited=isinstance(exc, releases35.GitHubRateLimit))
     now = ops.clock()
     with ops.transaction() as con:
         if load(ops, con)[1] != revision:
@@ -1034,8 +1039,8 @@ def _observe(ops, cfg, revision, w, now, manual=False):
         delay = int(details.get("retry_after", 0))
         if provider and delay:
             rt["cooldown"][provider] = max(rt["cooldown"].get(provider, 0), now + delay)
-        if details.get("github_until"):
-            rt["cooldown"]["github"] = max(rt["cooldown"].get("github", 0), details["github_until"])
+        if details.get("github_retry_after"):
+            rt["cooldown"]["github"] = max(rt["cooldown"].get("github", 0), now + details["github_retry_after"])
         deferred = bool(details.get("deferred"))
         if not manual and pending and not deferred and previous.get("pending_count", 0) >= 24:
             pending = False
@@ -1067,6 +1072,17 @@ def _observe(ops, cfg, revision, w, now, manual=False):
         else:
             rt["preview"].pop(wid, None)
             next_at = now + 8 if pending else now + 2 if details.get("more") else _due_after(cfg, w, now)
+            if provider == "github":
+                # One catch-up per failure streak, with a full minimum interval
+                # on either side. Keep the regular slot even for unanchored watches.
+                resume = previous.get("github_resume", 0)
+                gap = MIN_RELEASE_MINUTES * 60
+                retry = now + max(delay, gap)
+                if resume > now:
+                    next_at = resume
+                elif details.get("github_limited") and not previous.get("failures") and retry + gap <= next_at:
+                    row["github_resume"] = next_at
+                    next_at = retry
             if key == "inventory" and previous.get("resume_at", 0) > now:
                 if details.get("more"):
                     row["resume_at"] = previous["resume_at"]
@@ -1197,7 +1213,14 @@ def tick(ctx):
         _deliver(ops, now)
 
     def due(w):
-        return max(rt["cooldown"].get(_provider(w), 0), rt["status"].get(w["id"], {}).get("next", 0))
+        row = rt["status"].get(w["id"], {})
+        when = max(rt["cooldown"].get(_provider(w), 0), row.get("next", 0))
+        # A later provider pause or a restart can move the retry too close
+        # to its regular slot. Coalesce them instead of polling twice.
+        resume = row.get("github_resume", 0)
+        if resume and resume - max(when, now) < MIN_RELEASE_MINUTES * 60:
+            return max(when, resume)
+        return when
 
     ready = [w for w in cfg["watches"] if active(cfg, w) and due(w) <= now]
     if ready:

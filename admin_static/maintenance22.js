@@ -465,8 +465,22 @@ window.BAmaintenance22=async function(root,call){
       help(top,'Rückmeldung vom '+date(status.updated)+' · Europe/Berlin');
       table(top,['Auftrag','Nächster Start','Letzter Termin','Status'],Object.entries(label).map(([k,name])=>{
         const row=status.jobs[k];
-        return [name,row.next?date(row.next):'–',row.last_slot?.replace('T',' ')||'–',row.enabled?states[row.status]:'Pausiert oder gesperrt'];
+        const text=k==='snapraid-guard'&&row.status==='done'?'Aufruf beendet':states[row.status];
+        return [name,row.next?date(row.next):'–',row.last_slot?.replace('T',' ')||'–',row.enabled?text:'Pausiert oder gesperrt'];
       }));
+      const proof=status.receipt59,snap=proof?.snapraid,follow=proof?.lidarr;
+      if(snap){
+        const result=snap.status==='synchronized'?'Abgleich bestätigt':'Bestand unverändert';
+        create(top,'p','SnapRAID · '+result+' · '+date(snap.finished),'badge good');
+        help(top,snap.equal.toLocaleString('de-DE')+' gleiche Dateien · Keine offenen Differenzen · '+snap.restarted+' Dienste wieder gestartet');
+      }else if(status.jobs['snapraid-guard'].status==='done'){
+        help(top,'Für diesen Termin fehlt ein bestätigter SnapRAID-Abschluss. Der Zeitplan allein belegt keinen Abgleich.');
+      }
+      if(follow){
+        const results={failed:'Fehlgeschlagen',running:'Läuft',exited:'Dienst ohne Fehler beendet oder zurückgestellt'};
+        create(top,'p','Lidarr-Dublettenprüfung · '+results[follow.status]+' · '+date(follow.finished||follow.started),
+               follow.status==='failed'?'notice error':'notice');
+      }
     }
     help(top,'Die Serverkomponente von Books & Audio übernimmt die Zeitsteuerung. Ein laufender Auftrag wird durch Pausieren nicht abgebrochen. Sicherung, Speicherprüfung und Nachholversuche bleiben geschützt.');
     const bar=actions(top);

@@ -1,4 +1,6 @@
 """One host clock, controlled from the maintenance worker. No arbitrary commands."""
+import datetime as dt
+from zoneinfo import ZoneInfo
 import json
 import os
 from pathlib import Path
@@ -59,6 +61,49 @@ def write(cfg):
             Path(t.name).unlink(missing_ok=True)
 
 
+def verified59(doc, jobs, now):
+    """Treat the optional proof as display data, never as authority to run work."""
+    try:
+        proof=doc['receipt59']
+        row=jobs['snapraid-guard']
+        zone=ZoneInfo('Europe/Berlin')
+        day=dt.datetime.fromtimestamp(now,zone)
+        if day.hour<4:
+            day-=dt.timedelta(days=1)
+        start=day.replace(hour=4,minute=0,second=0,microsecond=0)
+        epoch=int(start.timestamp())
+        slot=start.strftime('%Y-%m-%dT%H:%M')
+        checked=proof['checked']
+        require(type(checked) is int and epoch<=checked<=doc['updated'] and 0<=now-checked<=180
+                and row['status']=='done' and row['enabled'] and not doc['error'] and doc['active']
+                and row['last_slot']==slot==proof['slot'] and row['times']==['04:00'])
+        def check(part):
+            try:
+                raw=proof[part]
+                keys=['started','finished']
+                if part=='snapraid':
+                    keys+=['equal','changed','restarted']
+                require(all(type(raw[k]) is int and 0<=raw[k]<2**53 for k in keys))
+                begin,end,state=raw['started'],raw['finished'],raw['status']
+                require(epoch<=begin<=checked)
+                if part=='snapraid':
+                    require(begin<epoch+900 and begin<=end<=checked and
+                            (state=='synchronized' or state=='unchanged' and raw['changed']==0))
+                else:
+                    require((snap['finished']<=begin<snap['finished']+900 if snap else begin<epoch+10800)
+                            and (state=='running' and end==0 or state in ('failed','exited') and begin<=end<=checked))
+                return dict(status=state,**{k:raw[k] for k in keys})
+            except (TypeError,KeyError,ValueError):
+                return None
+        snap=check('snapraid')
+        music=check('lidarr')
+        if snap or music:
+            return dict(slot=slot,checked=checked,snapraid=snap,lidarr=music)
+    except (TypeError,KeyError,ValueError,OSError,OverflowError):
+        pass
+    return None
+
+
 def read(now,cfg,uid=0):
     missing=dict(ready=False,connected=False,updated=0,active=False,jobs={},error='offline')
     try:
@@ -80,8 +125,12 @@ def read(now,cfg,uid=0):
                     and all(TIME.fullmatch(x) for x in r['times']))
             jobs[k]={n:r[n] for n in ('status','enabled','next','persistent','last_slot','times')}
         ready=(doc['active'] and not doc['error'] and all(jobs[k]['enabled']==enabled[k] for k in JOBS))
-        return dict(ready=ready,connected=True,active=doc['active'],updated=doc['updated'],jobs=jobs,
+        result=dict(ready=ready,connected=True,active=doc['active'],updated=doc['updated'],jobs=jobs,
                     error='host' if doc['error'] else ('' if ready else 'pending'))
+        proof=verified59(doc,jobs,now)
+        if proof:
+            result['receipt59']=proof
+        return result
     except (ValueError,TypeError,KeyError,OSError,AttributeError,OverflowError):
         return missing
 

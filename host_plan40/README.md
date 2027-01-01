@@ -32,3 +32,9 @@ Die mitgelieferten Tests laufen aus dem Projektverzeichnis ohne echte Dienstaufr
 ```sh
 python3 -B -m unittest test_plan40 test_host_live40
 ```
+
+## Ergebnisanzeige ab Beta 59
+
+Der Planer liest abgeschlossene Vorgänge in `/var/lib/storage-maintenance` und `/var/lib/snapraid-guard` auf dem Zustandslaufwerk. Er liefert nur einen zeitlich passenden, geprüften Beleg für den letzten regulären Termin um 04:00 Uhr. Ein späterer Nachholversuch ist ein eigener Vorgang. Fehlt der Beleg, bleibt der Abschluss offen. Der Zustand von `lidarr-dubletten.service` ist unabhängig. Exit 0 kann auch eine Vertagung bedeuten.
+
+Wer einen lokalen Dublettenprüfer verwendet, kann die beiden Funktionen aus `dedup_guard59.py` im isolierten Worker verwenden. `protected_category(name, reserved)` prüft den ersten Pfadteil gegen die vollständige Menge der mit `casefold()` normalisierten Eingangsordner. Die Prüfung muss vor der Gruppierung einzelner Downloads stattfinden. `initial_snapshot(read, error_type, deadline, stats)` ist nur für die erste, rein lesende Bestandsaufnahme vorgesehen. Es erwartet eine monotone absolute Frist in Sekunden und wiederholt nur den Fehlercode `clients_unavailable`. Bei einem Timeout, einer geänderten Warteschlange oder einer bereits begonnenen Änderung bleibt der Abbruch verbindlich. Die vorhandenen Dateiprüfungen bleiben erforderlich.

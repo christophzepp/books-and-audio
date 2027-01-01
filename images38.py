@@ -97,7 +97,7 @@ def receipt_target(target, tag, change, candidate, names):
     return {"key":key, "members":sorted(set(names))}
 
 
-def _query(task, installed, prior):
+def _query(task, installed, prior, *, published=None):
     target, tag = task["target"], task["tag"]
     reference = task.get("reference")
     if reference:
@@ -110,7 +110,8 @@ def _query(task, installed, prior):
             return dict(local_verified=True), [], 0
     if task.get("stable"):
         old = prior.get("versions", {})
-        versions, events, info = (hibiscus38.stable(tag, old) if reference else releases35.stable(target, tag, old))
+        versions, events, info = (hibiscus38.stable(tag, old) if reference else
+                                  releases35.stable(target, tag, old, published=published))
         proof = {k: info[k] for k in ("project", "digest", "archive_sha256", "github_retry_after") if k in info}
         return dict(versions=versions, newer=info["newer"], latest=info["latest"], **proof), events, info.get("retry_after", 0)
     example = installed[task["sample"]]
@@ -228,8 +229,16 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None,
         task, old_result = tasks[k], results.get(k, {})
         provider = _provider(task)
         ref = task["target"] + (":" + task["tag"] if task["tag"] else "@" + task["pin"])
+        published = None
+        if task.get("stable") and (project := releases35.stable_project(task["target"], task["tag"])):
+            # Share only a recent successful observation in this inventory pass.
+            # Scheduled GitHub watches have separate filters, pages and baselines.
+            published = next((r for key, r in results.items()
+                              if r.get("cycle") == cycle and not r.get("error")
+                              and r.get("project") == project and tasks[key]["tag"] == task["tag"]
+                              and 0 <= now - r["last"] <= 120), None)
         try:
-            result, extra, delay = _query(task, p["installed"], old_result)
+            result, extra, delay = _query(task, p["installed"], old_result, published=published)
             github_wait = result.pop("github_retry_after", 0)
             if github_wait:
                 pauses["github"] = max(pauses.get("github", 0), now + github_wait)
@@ -243,6 +252,8 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None,
         except releases35.ReleaseError as exc:
             delay = exc.retry_after
             provider = exc.provider or provider
+            if exc.github_retry_after:
+                pauses["github"] = max(pauses.get("github", 0), now + exc.github_retry_after)
             result = dict(old_result, error=str(exc)[:180])
             if not old_result.get("error"):
                 events.append(_event([k, now, "error"], "Image-Prüfung fehlgeschlagen", ref + " · " + result["error"], "problem"))
@@ -277,6 +288,9 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None,
                + (f"{apps} Programm-Update{'s' if apps != 1 else ''}, " if apps else "") + f"{errors} Fehler.")
     more = bool(remaining)
     details = dict(inventory=view, summary=summary, more=more, registry_pauses=pauses)
+    if pauses.get("github", 0) > cooldown.get("github", 0):
+        # The controller applies a new delay from completion of the network call.
+        details["github_retry_after"] = pauses["github"] - now
     if more:
         details["retry_after"] = max(0, min(_available(tasks[k], pauses) for k in remaining) - now)
     if errors and not more:

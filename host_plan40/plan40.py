@@ -11,10 +11,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from zoneinfo import ZoneInfo
 
@@ -172,6 +174,132 @@ def start(key):
     require(key in SLOTS,'target')
     return subprocess.Popen(['/usr/bin/systemctl','--no-pager','--job-mode=fail','start',key+'.service'],
        stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=SAFE_ENV)
+
+# Display evidence only. None of these inputs authorizes a job or changes CLOCK.
+STORAGE59=Path('/var/lib/storage-maintenance')
+GUARD59=Path('/var/lib/snapraid-guard')
+LIDARR59='lidarr-dubletten.service'
+def record59(path):
+    # Stay on the local state volume. Do not follow links even in the run tree.
+    require(path.is_absolute() and '..' not in path.parts,'state_path')
+    device=STATE.stat().st_dev
+    with contextlib.ExitStack() as stack:
+        parent=None
+        for i,part in enumerate(path.parts):
+            folder=i<len(path.parts)-1
+            fd=os.open(part,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|(os.O_DIRECTORY if folder else 0),dir_fd=parent)
+            stack.callback(os.close,fd)
+            s=os.fstat(fd)
+            require(not s.st_uid and not s.st_mode&0o022 and
+                    (i<len(STATE.parent.parts) or s.st_dev==device),'state_volume')
+            parent=fd
+        return decode(read_fd(fd))
+
+def diff59(summary):
+    fields={'added','removed','updated','moved','copied','restored','equal'}
+    require(type(summary) is dict and set(summary)==fields|{'exit'} and
+            all(type(summary[k]) is int and 0<=summary[k]<2**53 for k in fields),'diff')
+    changes=sum(summary[k] for k in fields-{'equal'})
+    # A resumed checkpoint can have exit=diff with no new file changes.
+    require(changes<2**53 and (summary['exit']=='diff' or not changes and summary['exit']=='equal'),'diff')
+    return changes
+
+def snapraid59(slot,now):
+    tx=record59(STORAGE59/'latest.json')
+    g=tx['guard_result']
+    start,end=tx['started_at'],tx['completed_at']
+    require(all(type(v) in (int,float) for v in (start,g['at'],end)) and
+            slot<=start<slot+900 and start<=g['at']<end<=now,'daily_cycle')
+    require(tx['action']=='cycle' and tx['phase']=='complete' and tx['outcome']==g['status']
+            and g['action']=='sync' and g['status'] in ('synchronized','unchanged') and g['blockers']==[]
+            and tx.get('invocation_id')==g.get('invocation_id')
+            and tx.get('error') is None and tx.get('restore_error') is None
+            and tx.get('restore_failures',{})=={},'cycle')
+    def names(values):
+        require(type(values) is list and all(type(v) is str and v for v in values)
+                and len(set(values))==len(values),'services')
+        return set(values)
+    resumed=names(tx['restarted'])
+    completed=names(tx.get('naturally_completed',[]))
+    require(names(tx['stopped'])==resumed and not completed&resumed and
+            names(tx['targets'])==resumed|completed,'restoration')
+    run=Path(g['run'])
+    require(str(run)==g['run'] and run.parent==GUARD59/'runs' and
+            re.fullmatch('[0-9]{8}T[0-9]{6}',run.name) and record59(run/'result.json')==g,'guard')
+    final=g['summary']
+    changed=diff59(final)
+    if g['status']=='synchronized':
+        native=record59(run/'native-outcome.json')
+        counters=native['counters']
+        rc=native.get('returncode',native.get('exit'))
+        require(native['status']=='clean' and type(rc) is int and rc==0 and
+                all(type(counters[k]) is int and counters[k]==0 for k in ('error_file','error_io','error_data')),'native')
+        post=record59(run/'post-sync-diff.json')
+        require(type(post['at']) in (int,float) and g['at']<=post['at']<=end and post['scan']==[],'post')
+        final=post['summary']
+    require(diff59(final)==0 and final['exit']=='equal','final')
+    for marker in (STORAGE59/'active.json',STORAGE59/'retry.json',STORAGE59/'scrub-inflight.json',
+                   GUARD59/'inflight-v2.json'):
+        try: marker.lstat()
+        except FileNotFoundError: continue
+        raise ValueError('pending')
+    return dict(status=g['status'],started=int(start),finished=int(end),equal=final['equal'],
+                changed=changed,restarted=len(resumed))
+
+def lidarr59(slot,now,cycle):
+    fields='Id,Type,LoadState,ActiveState,Result,ExecMainStatus,ExecMainStartTimestamp,ExecMainExitTimestamp'
+    lines=system('--timestamp=unix','show',LIDARR59,'--property='+fields).splitlines()
+    row=dict(line.split('=',1) for line in lines)
+    require(len(lines)==len(row) and row['Id']==LIDARR59 and row['Type']=='oneshot' and
+            row['LoadState']=='loaded','lidarr')
+    def unix(value):
+        require(re.fullmatch(r'@?[0-9]{1,12}(?:\.[0-9]{1,6})?',value),'time')
+        return float(value.lstrip('@'))
+    start=unix(row['ExecMainStartTimestamp'])
+    require(slot<=start<=now and (cycle['finished']<=start<cycle['finished']+900
+                                 if cycle else start<slot+10800),'after_cycle')
+    if row['ActiveState']=='activating' and not row.get('ExecMainExitTimestamp'):
+        return dict(status='running',started=int(start),finished=0)
+    end=unix(row['ExecMainExitTimestamp'])
+    require(start<=end<=now,'exit')
+    if row['ActiveState']=='failed':
+        require(row['Result'] in ('exit-code','signal','core-dump','timeout','oom-kill','watchdog',
+                                  'protocol','resources') and re.fullmatch('[0-9]+',row['ExecMainStatus']),'failure')
+        status='failed'
+    else:
+        require(row['ActiveState']=='inactive' and row['Result']=='success' and row['ExecMainStatus']=='0','exit')
+        status='exited'  # The starter may have deferred work with exit 0.
+    return dict(status=status,started=int(start),finished=int(end))
+
+class Receipts59:
+    """One bounded background sample at a time. Never wait in the scheduler."""
+    def __init__(self):
+        self.worker=self.latest=self.last=None
+    def sample(self,slot,now):
+        try: snap=snapraid59(slot,now)
+        except Exception: snap=None
+        try: music=lidarr59(slot,now,snap)
+        except Exception: music=None
+        self.latest=dict(slot=stamp(slot),checked=now,snapraid=snap,lidarr=music) if snap or music else None
+    def attach(self,status):
+        try:
+            now=status['updated']
+            slot=previous_next(ARRAY,now)[0]
+            jobs=status['jobs']
+            if status['error'] or jobs[ARRAY]['last_slot']!=stamp(slot) or jobs[ARRAY]['status']!='done': return
+            latest=self.latest
+            if latest and latest['slot']==stamp(slot) and 0<=now-latest['checked']<=180:
+                status['receipt59']=latest
+            if any(row['status'] in ('pending','started','running') or
+                   0<row['next']<=now+30 for row in jobs.values()): return
+            tick=time.monotonic()
+            if (self.last is not None and tick-self.last<60) or (self.worker and self.worker.is_alive()): return
+            self.last=tick
+            self.worker=threading.Thread(target=self.sample,args=(slot,now),daemon=True)
+            self.worker.start()
+        except Exception:
+            pass
+
 class Controller:
     def __init__(self,clock,policy):
         self.data=validate(clock)
@@ -274,6 +402,7 @@ class Controller:
     def loop(self):
         last=None
         stamp_at=0
+        receipts=Receipts59()
         while True:
             now=int(time.time())
             try:
@@ -284,6 +413,8 @@ class Controller:
                     error=str(exc)
                 status=self.report(now,{'active':False},error)
             changed=encoded({k:v for k,v in status.items() if k!='updated'})
+            # Keep the existing write and log cadence independent of sample times.
+            receipts.attach(status)
             if changed!=last or now-stamp_at>=25 or now<stamp_at:
                 write(VISIBLE,encoded(status),0o640,UID)
                 if changed!=last:

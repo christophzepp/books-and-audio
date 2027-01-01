@@ -40,7 +40,12 @@ class ReleaseError(ValueError):
     def __init__(self, message, retry_after=0, *, provider=""):
         self.retry_after = retry_after
         self.provider = provider
+        self.github_retry_after = 0
         super().__init__(message)
+
+
+class GitHubRateLimit(ReleaseError):
+    """Only explicit quota responses qualify for a catch-up poll."""
 
 
 def _require(test, message=_BAD):
@@ -148,6 +153,8 @@ class _Client:
                 challenge=False):
         _require(host in (_HUB, _GITHUB, _GHCR, "auth.docker.io") and method in ("HEAD", "GET"))
         if self.delay:
+            if host == _GITHUB:
+                raise GitHubRateLimit("GitHub bittet um eine Abfragepause.", self.interval, provider="github")
             raise ReleaseError("Anbieter bittet um eine Abfragepause.", self.delay)
         outgoing = {"User-Agent": "Books-and-Audio/ReleaseMonitor", "Accept": accept,
                     "Accept-Encoding": "identity", "Connection": "close"}
@@ -182,8 +189,10 @@ class _Client:
                 if status == 304 and "If-None-Match" in outgoing:
                     return status, headers, b""
                 if status == 429 or status == 403 and self.delay:
-                    raise ReleaseError("Abfragelimit des Anbieters erreicht.",
-                                       self.delay or (60 if host == _GITHUB else 6 * 3600))
+                    if host == _GITHUB:
+                        raise GitHubRateLimit("Abfragelimit des Anbieters erreicht.",
+                                              max(self.interval, self.delay or 60), provider="github")
+                    raise ReleaseError("Abfragelimit des Anbieters erreicht.", self.delay or 6 * 3600)
                 if status in (401, 403, 404):
                     raise ReleaseError("Quelle oder Tag nicht verfügbar. Schreibweise und Leserechte prüfen.",
                                        self.delay or (60 if status == 403 else 0))
@@ -432,10 +441,11 @@ def _published_tag(client, project, pinned):
         return tag, github.interval
     except ReleaseError as exc:
         exc.provider = "github"
+        exc.retry_after = max(exc.retry_after, github.interval)
         raise
 
 
-def stable(target, tag, previous):
+def stable(target, tag, previous, *, published=None):
     """Track only higher releases within the configured tag's prefix and packaging variant."""
     target, tag = normalize("image", target, tag)
     pinned = version_tag(tag)
@@ -458,11 +468,22 @@ def stable(target, tag, previous):
     project = stable_project(target, tag)
     proof = {}
     if project:
-        candidate, wait = _published_tag(client, project, pinned)
-        _require(rank(candidate) >= rank(high), "GitHub-Release liegt hinter der zuletzt bestätigten Version.")
-        # A GitHub release can precede publication of either container. Only
-        # accept this repository's manifest for the exact stable version.
-        digest, _, _ = registry.manifest(candidate)
+        # A sibling image in the same inventory pass may already have verified
+        # this public release. Never reuse its manifest for another repository.
+        candidate = published.get("latest") if published else None
+        if (type(candidate) is str and _RELEASE_NUMBER.fullmatch(candidate)
+                and published.get("project") == project and _digest(published.get("digest"))
+                and rank(candidate) >= rank(high)):
+            wait = 0
+        else:
+            candidate, wait = _published_tag(client, project, pinned)
+        try:
+            _require(rank(candidate) >= rank(high), "GitHub-Release liegt hinter der zuletzt bestätigten Version.")
+            digest, _, _ = registry.manifest(candidate)
+        except ReleaseError as exc:
+            # The last GitHub request can exhaust its quota even when GHCR then fails.
+            exc.github_retry_after = wait
+            raise
         proof.update(project=project, digest=digest)
         if wait:
             proof["github_retry_after"] = wait
@@ -524,7 +545,11 @@ def poll(kind, target, tag, prerelease, previous, github_token=""):
     if kind == "image":
         result = _image(client, target, tag, old, source)
     else:
-        result = _github(client, kind, target, tag, prerelease, old, source, github_token)
+        try:
+            result = _github(client, kind, target, tag, prerelease, old, source, github_token)
+        except ReleaseError as exc:
+            exc.retry_after = max(exc.retry_after, client.interval)
+            raise
     if client.interval:
         result[2]["retry_after"] = client.interval
     return result
