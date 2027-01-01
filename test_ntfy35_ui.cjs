@@ -773,3 +773,18 @@ browser('Kopia und SABnzbd trennen Abruffehler von Auftragsdaten und prüfen die
     assert.equal(calls[2].p.config.watches[0].health_category,undefined);
   }
 });
+browser('Automatische Bereinigung je Prüfung, Beleganzeige und Speicherung ohne Freigabeänderung',async t=>{
+  const s=state('live');
+  s.status.docker.retired61=[{name:'<img src=x>',reason:'Entfernte Testinstanz',at:1711100000}];
+  const {root,press,row,input,change,calls}=await mount(t,s);
+  await press('Prüfungen');
+  assert.equal(input('auto_cleanup',row('docker')).checked,true);
+  assert.match(root.textContent,/Entfernte Testinstanz/);
+  assert.equal(root.querySelector('img[src=x]'),null);
+  change('auto_cleanup',false,row('docker'));
+  await press('Änderungen speichern');
+  assert.equal(calls.at(-1).p.config.watches[0].auto_cleanup,false);
+  assert.equal(calls.at(-1).p.config.mode,'live');
+  change('kind','disk',row('docker'));
+  assert.equal(input('auto_cleanup',row('docker')),null);
+});

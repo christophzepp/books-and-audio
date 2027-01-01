@@ -231,6 +231,8 @@ def watch(row, topics):
         not start or (1440 % minutes == 0 and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", start)),
         "Startzeit im Format HH:MM verwenden. Das Intervall muss einen Tag gleichmäßig teilen.",
     )
+    auto_cleanup = boolean(row.get("auto_cleanup", True))
+    check(auto_cleanup or key in ("docker", "systemd", "kopia"), "Für diese Prüfung gibt es keine Bereinigung.")
     stable = key == "image" and boolean(row.get("stable", False))
     if stable:
         check(releases35.version_tag(tag), "Für den Versionsvergleich ein stabiles Versions-Tag auswählen.")
@@ -259,6 +261,7 @@ def watch(row, topics):
         minutes=minutes,
         start=start,
         stable=stable,
+        **({} if auto_cleanup else {"auto_cleanup": False}),
         tag=tag,
         target=target,
         prerelease=key == "github" and boolean(row.get("prerelease", False)),
@@ -769,7 +772,7 @@ def snapshot(ops, message=""):
     for wid, row in rt["status"].items():
         statuses[wid] = {
             k: row[k]
-            for k in ("summary", "available", "last", "next", "error", "pending", "images", "inventory", "more", "backups")
+            for k in ("summary", "available", "last", "next", "error", "pending", "images", "inventory", "more", "backups", "retired61", "retired_backups")
             if k in row
         }
     for wid, row in rt["preview"].items():
@@ -898,8 +901,8 @@ def _record(rt, cfg, w, events, now, baseline, *, probe_alert=False):
 
 
 def _source(w):
-    return {k: v for k, v in w.items() if k not in
-            ("enabled", "category", "minutes", "start", "send", "hibiscus_reference", "health_category", "local_sab")}
+    return {k: v for k, v in w.items() if not (w["kind"] == "kopia" and k == "minimum") and k not in
+            ("enabled", "category", "minutes", "start", "send", "hibiscus_reference", "health_category", "local_sab", "auto_cleanup")}
 
 
 def _due_after(cfg, w, now):
@@ -1032,6 +1035,10 @@ def _observe(ops, cfg, revision, w, now, manual=False):
         if load(ops, con)[1] != revision:
             return
         rt = runtime(ops, con)
+        if (key in ("docker", "kopia") and not manual
+                and ops.get(source, {}, con).get("review61") != old.get("review61")):
+            # Evidence may have arrived after the poll began. Retry from that cursor.
+            return
         previous = rt["status"].get(wid, {})
         if manual:
             previous = rt["preview"].get(wid, previous)
@@ -1059,6 +1066,9 @@ def _observe(ops, cfg, revision, w, now, manual=False):
             row["images"] = [dict(name=i["name"], image=i["image"]) for i in details["images"][:1000]]
         elif "images" in previous:
             row["images"] = previous["images"]
+        if key in ("docker", "systemd", "kopia"):
+            audit = "retired_backups" if key == "kopia" else "retired61"
+            row[audit] = details.get(audit, previous.get(audit, []))
         if key == "kopia":
             row["backups"] = details.get("backups", previous.get("backups", []))
         if key == "inventory":

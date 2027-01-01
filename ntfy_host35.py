@@ -699,6 +699,7 @@ class Scan:
         self.new = {"since": stamp}
         self.events = []
         self.details = {}
+        self.cleanup = options.get("auto_cleanup", True) is True
         self.include = set(options.get("include", []))
         self.exclude = set(options.get("exclude", []))
 
@@ -722,7 +723,9 @@ class Scan:
 
     def docker(self, data):
         now = self.stamp
-        prev = self.old.get("containers", {})
+        from retirement61 import Reconcile
+        prev = dict(self.old.get("containers", {}))
+        inactive = Reconcile(self, data).docker(data, prev)
         current = self.new["containers"] = {}
         rows, services = data["rows"], data["services"]
         known = {row["target"]: name for name, row in rows.items() if row["target"]}
@@ -736,12 +739,13 @@ class Scan:
             old = prev.get(name) or (prev.get(before.get(target)) if target else None) or {}
             same = old if old.get("id") == ident else {}
             recent = events.pop((name, ident), {})
-            if not self.watches(name, target):
+            if name in inactive or not self.watches(name, target):
                 continue
             status, health = row["status"], row["health"]
             require(status in ("running", "created", "paused", "exited", "restarting", "dead", "removing"))
             require(health in ("", "starting", "unhealthy", "healthy"))
-            was_down = bool(old.get("down"))
+            recheck = name in self.recheck and (recent or not same or status != "created" or row["oom"] or row["exit"] or health)
+            was_down = bool(old.get("down")) and not recheck
             oom = row["oom"] and not same.get("oom") or ("oom" in recent and not same.get("oom"))
             raised = same and row["restarts"] > same.get("count", 0)
             # Tdarr performs a clean stop/start. An OOM, restart or nonzero
@@ -752,6 +756,9 @@ class Scan:
             restart = raised or ("restart" in recent and not same.get("just_restarted") and not planned)
             checkpoint = dict(id=ident, target=target, count=row["restarts"], oom=row["oom"], expected=target in services,
                               persistent=row["persistent"], down=was_down)
+            if row["oom"] or (status in ("exited", "dead") and row["exit"] != 0 and not planned) or (
+                    old.get("fault61") and (status != "running" or health not in ("healthy", ""))):
+                checkpoint["fault61"] = True
             if raised:
                 checkpoint["just_restarted"] = True
             if row["persistent"]:
@@ -800,7 +807,7 @@ class Scan:
                 elif ("die" in recent and not was_down and not reason and not same.get("just_restarted")
                       and (not same.get("planned") or same.get("tdarr"))):
                     reason.append(f"Ein Prozess wurde mit Exitcode {recent['die'][1]} beendet.")
-                elif ("unhealthy" in recent and same and not (reason or was_down or same.get("planned"))
+                elif ("unhealthy" in recent and (same or recheck) and not (reason or was_down or same.get("planned"))
                       and health == "healthy"):
                     reason.append("Healthcheck zwischen zwei Prüfungen fehlgeschlagen. Aktueller Status wieder healthy.")
             if reason:
@@ -816,10 +823,15 @@ class Scan:
             if "oom" in recent and not (old.get("id") == ident and old.get("oom")):
                 self.emit(name, "Speichermangel · " + name, "Docker meldet einen OOM-Vorfall.", token=recent["oom"][0])
                 removed.add(name)
-            elif ("die" in recent and name not in rows and not old.get("down")
+            elif ("die" in recent and name not in rows and (not old.get("down") or name in self.recheck)
                   and (not old.get("planned") or old.get("tdarr"))):
                 self.emit(name, "Container beendet · " + name,
                           f"Exitcode {recent['die'][1]}. Der Container wurde bereits entfernt.", token=recent["die"][0])
+                removed.add(name)
+
+            elif name in self.recheck and name not in rows and ("unhealthy" in recent or "restart" in recent):
+                self.emit(name, "Dienst prüfen · " + name,
+                          "Nach erneuter Aktivität hat Docker einen Fehler oder Neustart gemeldet.")
                 removed.add(name)
 
         # Verify absence on a second complete inventory. Do not mix in failed Docker queries.
@@ -845,6 +857,8 @@ class Scan:
             state = current[name] = dict(old, id=old.get("id", ""), target=target, persistent=True,
                                          expected=target in services, missing=now,
                                          down=bool(old.get("down")) or name in removed)
+            if name in removed or old.get("fault61") or any(key[0] == name for key in events):
+                state["fault61"] = True
             if old.get("missing", now) < now and not state["down"]:
                 state["down"] = True
                 self.emit(name, "Dienst fehlt · " + name, "Zwei Docker-Abgleiche fanden keinen zugehörigen Container.")
@@ -883,14 +897,20 @@ class Scan:
 
     def systemd(self, data):
         units = data["units"]
-        previous = self.old.get("units", {})
+        from retirement61 import Reconcile
+        previous = dict(self.old.get("units", {}))
         current = self.new["units"] = {}
         was_daemon = set(self.old.get("daemons", []))
+        Reconcile(self, data).systemd(data, previous, was_daemon)
         daemons = set()
         for name in sorted(set(units) | set(previous)):
             if not self.watches(name):
                 continue
             if name in data.get("muted", []):
+                continue
+            if name in self.new.get("candidates61", {}):
+                current[name] = previous[name]
+                daemons.add(name)
                 continue
             state = units.get(name, "idle")
             require(state in ("failed", "idle", "running", "starting"))
@@ -914,6 +934,12 @@ class Scan:
                     self.emit(name, "Systemdienst erholt · " + name, "Systemd meldet keinen Fehler mehr.", "recovery")
                 if state == "running":
                     current[name] = "running"
+        # A failed job can later appear merely stopped after reset-failed.
+        # Neither state permits retirement without a verified recovery.
+        unresolved = set(self.old.get("unresolved61", ())) | {n for n, state in previous.items() if state == "failed"}
+        stale = sorted(n for n in unresolved if current.get(n) in ("failed", "stopped"))
+        if stale:
+            self.new["unresolved61"] = stale
         self.new["daemons"] = sorted(daemons)
         failed = sorted(name for name, state in units.items() if state == "failed")
         self.details.update(available=sorted(set(units) | set(current)),
@@ -1012,6 +1038,8 @@ def poll(host, key, options, previous):
         require(type(stamp) is int and stamp >= previous.get("since", 0))
         if key in ("kopia", "sabnzbd"):
             from ntfy_apps35 import poll as poll_apps
+            if key == "kopia":
+                options = dict(options or {}, kopia_retire=previous.get("review61", {}))
             updated, events, details = poll_apps(key, options or {}, previous, reply["data"])
             return dict(updated, since=stamp), events, details
         scan = Scan(key, options or {}, previous, stamp)

@@ -18,6 +18,9 @@ from urllib.parse import urlencode, urlsplit
 FAILURE = "Anwendungsprüfung nicht verfügbar. Freigabe und Metadaten auf dem Host prüfen."
 _NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z")
 _ID = re.compile("[a-f0-9]{32}\\Z")
+_EXTRA = re.compile(r"Quelle-[0-9a-f]{12}")
+_TOKEN = re.compile(r"[0-9a-f]{64}")
+_REVIEWED = "Geprüfter Altbestand"
 
 
 def _ok(condition):
@@ -97,6 +100,28 @@ def _count(value):
     return value
 
 
+def _test_counterpart(path, end):
+    """Only explicit trial exports with an identifiable production counterpart."""
+    parts = Path(path)
+    if not parts.is_absolute() or ".." in parts.parts or parts.as_posix() != path:
+        return None
+    if parts.parent.name == "_backup_exports" and re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}-(?:acceptance(?:-[a-f0-9]{32})?|install-verification)",
+            parts.name):
+        return str(parts.parent.parent)
+    if parts.name == "current" and parts.parent.parent.name == "document-apps":
+        proof = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}-(?:([0-9]{8})[a-z]?-proof|proof-([0-9]{8}))",
+                             parts.parent.name)
+        if proof:
+            try:
+                date = datetime.strptime(proof[1] or proof[2], "%Y%m%d").date()
+            except ValueError:
+                return None
+            if abs((datetime.fromtimestamp(end, timezone.utc).date() - date).days) <= 1:
+                return str(parts.parent.parent / "current")
+    return None
+
+
 def _snapshots(cfg, now, run):
     name = cfg.get("container", "kopia")
     protected = cfg.get("protected_summary") is True
@@ -127,7 +152,7 @@ def _snapshots(cfg, now, run):
                           "--show-identical", "--manifest-id", "--no-retention"], 45))
     _ok(type(raw) is list)
     rows, aliases, latest = {}, {}, dict.fromkeys(expected, 0)
-    extra_tokens = {}
+    extra_tokens, trials, monitored = {}, {}, set()
     for row in raw:
         src = row["source"]
         path = src["path"]
@@ -159,6 +184,13 @@ def _snapshots(cfg, now, run):
         ignored = _count(stats.get("ignoredErrorCount", 0))
         failed = _count((entry.get("summ") or {}).get("numFailed", 0))
         reason = row.get("incompleteReason")
+        if protected and label not in expected:
+            # Keep failures visible to the app even outside the 500-event window.
+            if path in summary or identity in summary or label in summary or reason or errors or ignored or failed:
+                monitored.add(label)
+            parent = _test_counterpart(path, end)
+            if parent and src.get("userName") and src.get("host"):
+                trials[label] = f'{src["userName"]}@{src["host"]}:{parent}'
         if reason == "checkpoint" and not (errors or ignored or failed):
             continue
         bad = bool(reason or errors or ignored or failed)
@@ -182,7 +214,10 @@ def _snapshots(cfg, now, run):
     if protected and cfg.get("discover_extra") is True:
         # A retired source may no longer be present in snapshot list. Preserve
         # opaque proof across the disappearance without exposing any path.
-        result.update(extra_tokens=extra_tokens, retired_tokens=sorted(retired_hashes))
+        primary = {aliases.get(label) for label in expected}
+        result.update(extra_tokens=extra_tokens, retired_tokens=sorted(retired_hashes),
+                      test_exports=sorted(label for label, parent in trials.items() if parent in primary),
+                      monitored_extra=sorted(monitored))
     return result
 
 
@@ -290,10 +325,116 @@ def _watch(name, options):
     return (not options.get("include") or name in options["include"]) and name not in options.get("exclude", [])
 
 
+def _clean_snapshot(row):
+    return (row.get("incomplete") is False
+            and all(type(row.get(k)) is int and row[k] == 0 for k in ("errors", "ignored", "failed")))
+
+
+def _current_primary(rows, last, now, limit):
+    if not last or not 0 <= now - last <= limit:
+        return False
+    latest = [row for row in rows if row["end"] >= last]
+    return bool(latest) and all(row["end"] == last and _clean_snapshot(row)
+                                and row.get("summary") in ("", "reported") for row in latest)
+
+
+def _changed_source(previous, name, pair, old, last, entries):
+    earlier = previous.get("extra_tokens", {}).get(name)
+    observed = previous.get("latest", {}).get(name)
+    if old:
+        if entries.keys() - set(old["ids"]) or (pair and old["token"] != pair[1]):
+            return True
+        observed = old["last"]
+    if (pair and earlier and pair != earlier) or (observed and last is not None and last != observed):
+        return True
+    # Even explicitly reviewed batches are limited to one short historic run.
+    return len(entries) > 5 or any(not _clean_snapshot(row) or row.get("summary") != ""
+                                   or not last or not 0 <= last - row["end"] < 86400
+                                   for row in entries.values())
+
+
+def _historical_backups(options, previous, data, groups, labels, edge):
+    """Retire only an exact, inactive observation. Never issue commands or change a host policy."""
+    now, latest = data["stamp"], data["latest"]
+    expected = set(data.get("expected", ()))
+    limit = options.get("minimum", 48) * 3600
+    tokens = data.get("extra_tokens", {})
+    protected = (data["configured"] is False and type(data.get("extra_tokens")) is dict
+                 and type(data.get("retired_tokens")) is list
+                 and all(_TOKEN.fullmatch(value) for value in data["retired_tokens"]))
+    enabled = options.get("auto_cleanup", True) is True and not options.get("include")
+    prior = previous.get("retired_backups", {})
+    reviewed = options.get("kopia_retire", {})
+    review = dict(previous.get("review61", {}))
+    guard = set(previous.get("protected_extras", ())) | set(previous.get("expected", ()))
+    guard.update(data.get("monitored_extra", ()))
+    multiple = set(previous.get("multiple_backups", ()))
+    extras = labels - expected
+    retired = {}
+
+    # Older protected observers already supplied both token fields. No inference
+    # from age, number of sources, shared times or anonymous labels alone.
+    complete = (protected and data["limited"] is False and now > previous.get("since", 0)
+                and not (data.get("gap") or data.get("errors") or data.get("pending")))
+    healthy = complete and expected and all(
+        _current_primary(groups.get(name, {}).values(), latest.get(name), now, limit) for name in expected)
+    for name in sorted(extras):
+        if not _EXTRA.fullmatch(name):
+            continue
+        last = latest.get(name)
+        entries = groups.get(name, {})
+        old = prior.get(name)
+        pair = tokens.get(name)
+        if not (type(pair) is list and len(pair) == 2 and
+                all(type(token) is str and _TOKEN.fullmatch(token) for token in pair)):
+            pair = None
+        # A new attempt, including a failed one that leaves 'latest' unchanged,
+        # restores monitoring. Do not lose that evidence when retention prunes rows.
+        if _changed_source(previous, name, pair, old, last, entries):
+            guard.add(name)
+        if len(entries) > 1:
+            multiple.add(name)
+        if name in guard or ((complete or last is not None) and last != review.get(name)):
+            review.pop(name, None)
+        if name in guard or not _watch(name, options):
+            continue
+        # A legacy observer with a truncated history has no independent failure
+        # flags. Resume if the visible window cannot rule out a later attempt.
+        unverified = (old and data["limited"] and type(data.get("monitored_extra")) is not list
+                      and (not edge or edge >= old["last"]))
+        if not enabled or unverified:
+            if old and old["reason"] == _REVIEWED:
+                review[name] = old["last"]
+            continue
+        if not protected or (last is not None and not pair):
+            continue
+        if old:
+            # An unrelated outage or a truncated event window must not create
+            # another batch of warnings for already verified historical entries.
+            retired[name] = old
+            continue
+        if (not healthy or not last or now - last < 14 * 86400 or now - last <= limit
+                or not any(row["end"] == last for row in entries.values())):
+            continue
+        if type(reviewed.get(name)) is int and reviewed[name] == last:
+            reason = _REVIEWED
+        elif name not in multiple and name in data.get("test_exports", ()):
+            reason = "Einmaliger Testexport"
+        else:
+            continue
+        retired[name] = dict(name=name, last=last, at=now, reason=reason,
+                             ids=sorted(entries), token=pair[1])
+    remaining = {name: at for name, at in review.items() if name in extras and name not in retired}
+    return dict(retired_backups=retired, protected_extras=sorted(guard & extras),
+                multiple_backups=sorted(multiple & extras),
+                **({"review61": remaining} if remaining else {}))
+
+
 def _report_backups(options, previous, data):
     now, latest = data["stamp"], data["latest"]
     minimum = options.get("minimum", 48)
     _ok(type(minimum) is int and 1 <= minimum <= 720 and len(latest) <= 100 and len(data["rows"]) <= 500)
+    _ok(all(_count(end) <= now + 60 for end in latest.values()))
     retired = set(data["retired"])
     labels = set(latest)
     tokens = {**previous.get("extra_tokens", {}), **data.get("extra_tokens", {})}
@@ -303,17 +444,25 @@ def _report_backups(options, previous, data):
             retired.add(label)
     if not data["configured"]:
         labels.update(previous.get("known", []))
+        labels.update(previous.get("retired_backups", {}))
     labels.difference_update(retired)
     _ok(len(labels) <= 200 and all(_NAME.fullmatch(label) for label in labels))
-    old_seen, old_pending = set(previous.get("seen", [])), set(previous.get("pending", []))
-    old_issues = set(previous.get("issues", []))
-    issues, events, pending, seen = [], [], [], []
+    groups, rows = {}, {}
     for row in data["rows"]:
         key, label, end = row["id"], row["source"], row["end"]
         _ok(_ID.fullmatch(key) and label in latest and 0 < _count(end) <= now + 60)
-        if key in seen:
-            continue
-        fresh = (previous and key not in old_seen and _watch(label, options)
+        _ok(rows.setdefault(key, row) == row)
+        groups.setdefault(label, {})[key] = row
+    edge = min((row["end"] for row in rows.values()), default=0) if data["limited"] else 0
+    history = _historical_backups(options, previous, data, groups, labels, edge)
+    archived = history["retired_backups"]
+    labels.difference_update(archived)
+    old_seen, old_pending = set(previous.get("seen", [])), set(previous.get("pending", []))
+    old_issues = set(previous.get("issues", [])) - archived.keys()
+    issues, events, pending, seen = [], [], [], []
+    for row in rows.values():
+        key, label, end = row["id"], row["source"], row["end"]
+        fresh = (previous and label not in archived and key not in old_seen and _watch(label, options)
                  and (key in old_pending or end >= previous.get("edge", 0)))
         if fresh and row["summary"] == "pending":
             pending.append(key)
@@ -336,8 +485,7 @@ def _report_backups(options, previous, data):
     for label in sorted(labels | old_issues):
         if not _watch(label, options):
             continue
-        last = _count(latest.get(label, 0))
-        _ok(last <= now + 60)
+        last = latest.get(label, 0)
         if label not in labels:
             if label in old_issues:
                 events.append(_event("kopia", [label,now], "Kopia · Quelle aus Überwachung entfernt",
@@ -358,10 +506,10 @@ def _report_backups(options, previous, data):
         events.append(_event("kopia", ["inventory",now], "Kopia · Sicherungsbestand",
                              "Keine Sicherungen gefunden." if empty else "Der Sicherungsbestand ist wieder verfügbar.",
                              "problem" if empty else "recovery"))
-    edge = min((row["end"] for row in data["rows"]), default=0) if data["limited"] else 0
     current = dict(since=now, known=sorted(labels), issues=issues, empty=empty, pending=pending,
                    seen=list(dict.fromkeys(seen + previous.get("seen", [])))[:1000], edge=edge)
-    current["extra_tokens"] = {name: values for name, values in tokens.items() if name in labels}
+    current.update(history)
+    current["extra_tokens"] = {name: values for name, values in tokens.items() if name in labels or name in archived}
     checked = {label for label in labels if _watch(label, options)}
     primary = checked.intersection(data.get("expected", []))
     extra = checked - primary
@@ -373,9 +521,13 @@ def _report_backups(options, previous, data):
                     f" {len(extra)} zusätzlich erkannt ({len(extra.intersection(issues))} überfällig).")
     if data["limited"]:
         summary += " Ereignisse der jüngsten 500 Sicherungen."
+    if archived:
+        noun = "historische Quelle" if len(archived) == 1 else "historische Quellen"
+        summary += f" {len(archived)} {noun} aus der Überwachung genommen."
     sources = [dict(name=name, expected=name in primary, last=current["latest"][name],
                     overdue=name in issues) for name in sorted(checked, key=lambda x:(x not in primary,x))]
-    return current, events, dict(available=sorted(labels), summary=summary, backups=sources)
+    audit = [{key: item[key] for key in ("name", "last", "at", "reason")} for item in archived.values()]
+    return current, events, dict(available=sorted(labels), summary=summary, backups=sources, retired_backups=audit)
 
 
 def _report_jobs(options, previous, data):

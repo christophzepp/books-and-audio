@@ -471,6 +471,7 @@ window.BAntfy35=async function(root,call){
         delete item.hibiscus_reference;
         delete item.health_category;
         delete item.local_sab;
+        delete item.auto_cleanup;
         Object.assign(item,defaults(kind));
         item.minutes=kind==='inventory'?360:Math.max(floor(kind),item.minutes||1);
         minutes.value=item.minutes;
@@ -510,6 +511,24 @@ window.BAntfy35=async function(root,call){
           help(info,'Zuletzt '+date(result.last)+' · Nächste Prüfung '+date(result.next));
         }
         const spec=grid(extra);
+        if(['docker','systemd','kopia'].includes(k)){
+          const automatic={auto_cleanup:item.auto_cleanup!==false};
+          field(spec,'Veraltete Überwachungseinträge automatisch bereinigen',automatic,'auto_cleanup','checkbox',[],on=>{
+            if(on)delete item.auto_cleanup;
+            else item.auto_cleanup=false;
+          });
+          help(extra,'Betrifft nur die Überwachung. Sicherungen, Dienste und Container bleiben erhalten. Bei neuer Aktivität prüft Books & Audio den Eintrag wieder.');
+          const archived=matches&&(k==='kopia'?result?.retired_backups:result?.retired61);
+          if(archived?.length){
+            const detail=create(extra,'details');
+            create(detail,'summary','Aus der aktiven Prüfung genommen ('+archived.length+')');
+            for(const x of archived){
+              const evidence=[x.name,x.reason,date(x.at)];
+              if(x.last)evidence.push('Letzte Sicherung '+date(x.last));
+              create(detail,'p',evidence.join(' · '));
+            }
+          }
+        }
         if(k==='github'||k==='tags'){
           field(spec,'GitHub-Projekt',item,'target','text',[],resetPermission).placeholder='inhaber/repository';
           field(spec,'Tag-Muster',item,'tag','text',[],resetPermission).placeholder='v2.*';
