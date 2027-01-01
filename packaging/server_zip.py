@@ -24,7 +24,7 @@ PARITY31-ARR.md PARITY31-BEETS.md PARITY31-MCP.md PARITY31-KATALOG.md PARITY31-D
 INTEGRATION31.csv INTEGRATION31.html ORIGINALMODULE.md INTEGRATION24.md
 BETA36.md NACHTLAUF37.md BETA38.md BETA39.md BETA40.md BETA41.md BETA42.md BETA43.md BETA44.md BETA45.md BETA46.md BETA47.md BETA48.md BETA49.md BETA50.md BETA51.md BETA52.md BETA53.md BETA54.md BETA55.md BETA56.md BETA57.md BETA58.md BETA59.md compose.catalog54.yaml Sicherheit50.md compose.recovery50.yaml
 DOCKGE.md BETRIEB.md DIENSTE26.md HOST22.md MIGRATION22.md RESTORE.md
-host_plan40/README.md host_plan40/plan40.py host_plan40/dedup_guard59.py host_plan40/books-audio-plan40.service
+host_plan40/README.md host_plan40/plan40.py host_plan40/dedup_guard59.py host_plan40/library59.py host_plan40/lidarr-dubletten-59.conf host_plan40/books-audio-plan40.service
 AI22.md BETA30.md BETA27.md BETA28.md LIDARR29.md CARDCAL26.md LIVETV26.md DAV26.md
 TRACKING.md TRACKING26.md SERIES22.md MUSIC22.md
 CARE23.md CARE24.md CARE25.md DISCOVERY23.md DISCOVERY24.md DISCOVERY25.md
@@ -42,7 +42,7 @@ test_tdarr_batch39.py test_tdarr_report39.py test_host38.py test_images38.py tes
 test_intro_recovery57.py test_night36.py test_media_plan36.py test_media_adapter36.py test_host36.py test_probe36.py test_protection36.py test_protected37.py
 test_catalogue33.py test_inventory33.py test_library33.py test_music_blocks33.py
 test_connections34.py test_care34.py test_library34.py
-test_ntfy35.py test_ntfy_host35.py test_ntfy_apps35.py test_ntfy_inputs35.py test_releases35.py test_github59.py test_receipt59.py test_status59.py test_dedup_guard59.py
+test_ntfy35.py test_ntfy_host35.py test_ntfy_apps35.py test_ntfy_inputs35.py test_releases35.py test_github59.py test_receipt59.py test_status59.py test_dedup_guard59.py test_library_window59.py
 test_care33.py test_care25.py test_providers32.py test_providers31.py test_admin_web.py
 test_arr23.py test_samples31.py test_discovery23_native.py test_discovery23.py test_music22.py
 """.split()

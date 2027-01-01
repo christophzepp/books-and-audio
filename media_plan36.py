@@ -140,7 +140,7 @@ def preset():
             min_publish_seconds=60, **params)
 
     # Autopulse is a non-blocking preflight of RefreshLibrary, not a second scan.
-    jellyfin("library", "RefreshLibrary", 60, autopulse="counts_only", autopulse_optional=True,
+    jellyfin("library", "RefreshLibrary", 90, autopulse="counts_only", autopulse_optional=True,
              autopulse_timeout_seconds=20, autopulse_margin_seconds=4)
     bazarr = dict(require_manual_updates=True, upgrade_days=7, min_publish_seconds=300,
                   native_frequency=876000, same_instance=True, poll_seconds=2)

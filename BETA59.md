@@ -15,3 +15,9 @@ Das Hostmodul `host_plan40/dedup_guard59.py` schützt konfigurierte Kategorieord
 ## Versionsüberwachung
 
 Nach einem GitHub-Abfragelimit kann eine ausgelassene Release- oder Tag-Prüfung einmal vor dem nächsten regulären Termin nachgeholt werden. Die Wartefrist des Anbieters und der Mindestabstand bleiben erhalten. Bei zusammengehörigen Images kann eine bestätigte Versionsnummer innerhalb derselben Prüfung wiederverwendet werden. Jedes Image braucht weiterhin einen eigenen Manifestnachweis.
+
+## Jellyfin und der Lidarr-Starter
+
+Der allgemeine Jellyfin-Bibliotheksscan kann bei frühem Start bis zu 90 Minuten laufen. Im nativen Nachtlauf endet die Zusatzzeit spätestens um 23:55 Uhr. Bei späterem Start bleiben die ursprünglichen 60 Minuten und die bisherige absolute Endzeit maßgeblich. Eine kürzere Freigabe bleibt wirksam. Intro-Erkennung, Kapitel, Trickplay und Segmente haben eigene Zeitgrenzen.
+
+Für Installationen mit einem geschützten Lidarr-Starter enthält das Paket eine gezielte systemd-Konfiguration für den Wechsel zum unprivilegierten Benutzer. Sie ist ausschließlich für diesen Starter vorgesehen. Die Installation auf dem Host und die Prüfung beider Programme im Lesemodus erfolgen getrennt vom Container-Update.

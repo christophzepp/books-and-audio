@@ -21,7 +21,7 @@ PHASES = [
     ("whisparr_files", "arr", "whisparr", 30, False),
     ("whisparr-v3_files", "arr", "whisparr-v3", 30, False),
     ("lidarr_files", "folder_scan", "lidarr", 30, False),
-    ("jellyfin_library", "jf", "RefreshLibrary", 60, False),
+    ("jellyfin_library", "jf", "RefreshLibrary", 90, False),
     ("bazarr_health", "bazarr_health", "check_health", 15, False),
     ("bazarr_movies", "bazarr", "movies", 30, False),
     ("bazarr_series", "bazarr", "series", 30, False),
@@ -126,6 +126,13 @@ class Adapter(unittest.TestCase):
     def call(self, request, state):
         result = adapter.answer(request, self.runner, self.plan)
         self.assertEqual(result, dict(id=request["id"], state=state), request["task"])
+
+    def test_existing_one_hour_library_request_keeps_its_limit(self):
+        self.prerequisites("jellyfin_library")
+        request = self.req("jellyfin_library")
+        request["minutes"] = 60
+        self.call(request, "done")
+        self.assertEqual(self.runner.run_task.call_args.kwargs["deadline"], self.at("23:01"))
 
     def test_complete_ordered_plan_calls_only_individual_methods(self):
         self.clock.return_value = self.at("19:45")
