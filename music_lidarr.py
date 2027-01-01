@@ -236,6 +236,13 @@ class Lidarr:
         result['revision'] = digest(
             [RULE, row['downloadId'], row['albumId'], row['outputPath'], entries, profile, result, cfg]
         )
+        # Keep the pre-existing plan revision stable for approved jobs.
+        if result.get('issues') and result.get('triage') == 'mapping':
+            from music_queue60 import mapping_only
+            result['independent60'] = (len(origins)==1 and
+                sum(e.get('eventType')=='grabbed' for e in histories)==1 and
+                not set(artist.get('tags', [])) & set(cfg['protected_tags']) and
+                mapping_only(preview, result, row, entries, files))
         return result
 
     def commands(self):

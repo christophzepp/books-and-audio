@@ -11,6 +11,7 @@ import socket
 import socketserver
 import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -116,6 +117,65 @@ def native(config):
         pinned(NATIVE/name,digest)
 
 
+# systemd sd-messages.h. Read only structured manager metadata, never MESSAGE
+# or the service's stdout. A second attempt or a partial record is ambiguous.
+BACKUP_UNIT = "stacks-backup.service"
+STARTING = "7d4958e842da4a758f6c1cdc7b36dcc5"
+SUCCESS = "7ad2d189f7e94e70a38c781354912448"
+STARTED = "39f53479d3a045ac8e11786248231fbf"
+RESOURCES = "ae8f7b866b0347b9af31fe1c80b127c0"
+
+
+def journal_times(lines, boot, midnight, now):
+    rows = [json.loads(line, object_pairs_hook=host_probe22._unique) for line in lines]
+    require(3 <= len(rows) <= 32 and re.fullmatch("[a-f0-9]{32}", boot))
+    invocation = rows[0]["INVOCATION_ID"]
+    require(re.fullmatch("[a-f0-9]{32}", invocation) and invocation != "0"*32)
+    times, monotonic, events = [], [], []
+    for row in rows:
+        require(row["_UID"] == "0" and row["_PID"] == "1" and row["_COMM"] == "systemd"
+                and row["_TRANSPORT"] == "journal" and row["_BOOT_ID"] == boot
+                and row["UNIT"] == BACKUP_UNIT and row["INVOCATION_ID"] == invocation)
+        for field in ("__REALTIME_TIMESTAMP", "__MONOTONIC_TIMESTAMP"):
+            require(re.fullmatch("[1-9][0-9]{0,18}", row[field]))
+        times.append(int(row["__REALTIME_TIMESTAMP"]) / 1_000_000)
+        monotonic.append(int(row["__MONOTONIC_TIMESTAMP"]))
+        if row["MESSAGE_ID"] != RESOURCES:
+            events.append(row)
+        if row["MESSAGE_ID"] not in (STARTING, STARTED):
+            require(not {"JOB_ID", "JOB_TYPE", "JOB_RESULT"}.intersection(row))
+    require([row["MESSAGE_ID"] for row in events] == [STARTING, SUCCESS, STARTED]
+            and rows[0] == events[0] and times == sorted(times) and monotonic == sorted(monotonic)
+            and midnight <= times[0] < times[-1] <= now and monotonic[0] < monotonic[-1])
+    start, _, done = events
+    require(start["JOB_ID"] == done["JOB_ID"] and re.fullmatch("[1-9][0-9]{0,9}", start["JOB_ID"])
+            and start["JOB_TYPE"] == done["JOB_TYPE"] == "start" and "JOB_RESULT" not in start
+            and done["JOB_RESULT"] == "done")
+    return times[0], int(done["__REALTIME_TIMESTAMP"]) / 1_000_000
+
+
+def backup_journal(unit, now):
+    require(host_probe22._successful(unit) and unit["Id"] == BACKUP_UNIT and unit["Type"] == "oneshot"
+            and unit["Job"] == unit["InvocationID"] == "" and unit["MainPID"] == "0"
+            and unit["NeedDaemonReload"] == "no"
+            and unit["ExecMainStartTimestamp"] == unit["ExecMainExitTimestamp"] == "")
+    local = dt.datetime.fromtimestamp(now, ZONE)
+    require(local.hour < 12)
+    midnight = int(dt.datetime.combine(local.date(), dt.time(), ZONE).timestamp())
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
+    try:
+        data = host22.call([
+            "/usr/bin/journalctl", "--system", "--boot=0", "--no-pager", "--quiet",
+            "--since=@" + str(midnight), "--lines=33", "--output=json",
+            "--output-fields=_UID,_PID,_COMM,_TRANSPORT,_BOOT_ID,UNIT,INVOCATION_ID,MESSAGE_ID,"
+            "JOB_ID,JOB_TYPE,JOB_RESULT", "_UID=0", "_PID=1", "UNIT=" + BACKUP_UNIT
+        ], timeout=1)
+        require(len(data) <= 65536 and host_probe22.service(BACKUP_UNIT) == unit)
+    except subprocess.SubprocessError as exc:
+        raise ValueError("Keine eindeutige Sicherungsbestätigung") from exc
+    return journal_times(data.splitlines(), boot, midnight, now)
+
+
 class Monitoring:
     """No media walk. A missing resource never yields a permission."""
     def __init__(self,players,downloads,mounts=None):
@@ -173,7 +233,8 @@ class Monitoring:
         with host22.guards(cfg["locks"], trusted=True):
             pass
         native(cfg)
-        state=host_probe22.snapshot(dict(cfg,watch36=False),time.time(),read=self.read,unit=unit)
+        state=host_probe22.snapshot(dict(cfg,watch36=False),time.time(),read=self.read,unit=unit,
+                                    backup_journal=backup_journal)
         for key,name in cfg["guards"].items():
             state[key]=host22.active(name)
         with host22.guards(cfg["locks"], trusted=True):

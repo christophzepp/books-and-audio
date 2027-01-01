@@ -151,5 +151,16 @@ async function call(action,payload){
   await context.window.BAseries22(root,async()=>page);
   assert.ok(!button('Katalogregeln speichern'));
   assert.ok(button('Einstellungen speichern'));
+  let view;
+  await context.window.BAseries22(root,async(action,payload)=>{
+    assert.equal(action,'status');
+    view=payload.view;
+    return {...page,withoutFiles:41};
+  });
+  assert.ok(root.nodes().some(n=>n.textContent.includes('41 Einträge ohne Dateien')));
+  const filter=input('Ansicht');
+  filter.value='withoutFiles';
+  await filter.onchange();
+  assert.equal(view,'withoutFiles');
   console.log('Katalog 57 · Quellen, Schutz, Vorschau, Bestätigung und Verbindungen geprüft');
 })().catch(err=>{console.error(err);process.exitCode=1;});

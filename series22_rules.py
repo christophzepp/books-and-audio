@@ -153,7 +153,191 @@ def binding(book):
     return digest([book.get(k) for k in ('id', 'asin', 'series', 'seriesAsin', 'title', 'seriesMemberships')])
 
 
-def plan(book, config, override=None):
+def _catalogue_titles(book, folder, position):
+    """Only remove a repeated series label and a *confirmed* episode number."""
+    title = book['title'].strip()
+    names = {folder, book['series'].strip(), folder.replace(' und ', ' & '),
+             folder.replace(' - ', ', '), folder.replace(' – ', ', ')}
+    for member in book.get('seriesMemberships') or []:
+        if (member.get('isPrimary') is False and member.get('seriesName')
+                and member.get('seriesNumber') == book.get('seriesNumber')):
+            names.add(member['seriesName'])
+    titles = {title, title.replace('"', '')}
+    # Main franchise before the actual series, e.g. "Marke, Reihe, Folge 7: Titel".
+    if title.partition(', ')[2].startswith(folder + ', Folge '):
+        titles.add(title.partition(', ')[2])
+    if title.startswith(folder + ', ') and ', Folge ' in title:
+        titles.add('Folge ' + title.partition(', Folge ')[2])
+    if ' - ' in folder and title.startswith(folder.partition(' - ')[0] + ' - '):
+        titles.add(title.partition(' - ')[2])
+    for candidate in tuple(titles):
+        for name in names:
+            if candidate.startswith(name + ' Adventskalender. '):
+                titles.add('Adventskalender - ' + candidate[len(name + ' Adventskalender. '):])
+            for separator in (', ', ' - ', ': ', ' und ', ' '):
+                prefix = name + separator
+                if candidate.startswith(prefix):
+                    tail = candidate[len(prefix):]
+                    if separator != ' ' or re.match(r'(?:Folge |Volume )?[0-9]+(?:[: ]|$)', tail):
+                        titles.add(tail)
+    if position and position.isdigit():
+        titles.add(title.removesuffix(f' ({folder} {int(position)})'))
+    for text in tuple(titles):
+        match = re.fullmatch(r'(?:Folge\s+)?([0-9]{1,6})\s*[:-]\s+(.+)', text, re.I)
+        if match:
+            if number(match[1], 3) != position:
+                return set()
+            titles.add(match[2])
+    return {n.identity(n.display_component(text)) for text in titles if text.strip()} - {'unknown'}
+
+
+def _second_edition(book, source, config, peers):
+    """A distinct, independently matched first edition must occupy the plain path."""
+    plain = str(source).removesuffix(' (Zweitausgabe)')
+    peer = (peers or {}).get(plain)
+    return (peer and peer.get('asin') and peer['asin'] != book.get('asin') and book.get('asin')
+            and peer.get('series') == book['series']
+            and peer.get('seriesNumber') == book.get('seriesNumber')
+            and n.primary_series_asin(peer) == n.primary_series_asin(book)
+            and existing_layout(peer, config))
+
+
+def _collection(book, values, label, title):
+    """A box needs both its own index and the exact episode interval in its title."""
+    text = book['title'].removeprefix(book['series'] + ' ')
+    patterns = ((r'([0-9]+)\. Box \(Folgen ([0-9]+-[0-9]+)\)', 'Box'),
+                (r'([0-9]+)\./3er Box- Folgen ([0-9]+-[0-9]+)', 'Dreierbox'),
+                (r'3er Detektivbox ([0-9]+)\. Folgen ([0-9]+-[0-9]+)', 'Detektivbox'))
+    for pattern, kind in patterns:
+        match = re.fullmatch(pattern, text)
+        if match:
+            position = number(match[2], 3)
+            return (all(number(value, 3) == position for value in values)
+                    and label.replace('–', '-') == position
+                    and title == f'{match[1]}. {kind} (Eigene Zusammenstellung)')
+    return False
+
+
+def existing_layout(book, config, override=None, *, peers=None):
+    """Recognise a catalogue path in place. Never use its contents to plan a move.
+
+    The folder supplies no missing metadata. In particular a numeric directory
+    alone is not evidence for a number, nor is 'Sonderfolge' evidence of a special.
+    """
+    if (override or config.get('template', DEFAULT) != DEFAULT
+            or any(not isinstance(book.get(k), str) or not book[k].strip() for k in ('series', 'title'))
+            or any(book.get(k) not in ('', None) for k in ('season', 'seasonNumber', 'edition'))):
+        return None
+    source = n.exact_path(book.get('basePath'))
+    if source.parent.parent != n.ROOT or not source.name.startswith(source.parent.name + ' - '):
+        return None
+    if lookup(book, config.get('rules', [])):
+        return None
+    safe_parts(str(source.relative_to(n.ROOT)))
+    folder = source.parent.name
+    label, sep, title = source.name[len(folder) + 3:].partition(' - ')
+    if not sep or not title:
+        return None
+    series = book['series'].strip()
+    members = book.get('seriesMemberships') or []
+    primary = [m for m in members if m.get('isPrimary', True)]
+    if members and (len(primary) != 1 or n.identity(primary[0].get('seriesName')) != n.identity(series)):
+        return None
+    member = primary[0] if primary else {}
+    identified = book.get('asin') and member.get('seriesAsin') and member.get('isPrimary') is True
+    if (book.get('seriesNumber') in (None, '') and member.get('seriesNumber') not in (None, '')
+            and (not member.get('seriesAsin') or member.get('isPrimary') is not True)):
+        return None
+    values = {str(v).strip() for v in (book.get('seriesNumber'), member.get('seriesNumber'))
+              if v not in (None, '')}
+    special = book.get('asin') in n.SPECIAL_ASINS or re.search(
+        r'\b(?:sonderfolge|special)\b', book['title'], re.I)
+    position = None
+    expected = n.display_component(re.sub(r'(?<!\S)\?\?\?(?= |$)', 'Fragezeichen', series))
+    if expected == 'Unknown':
+        return None
+    if identified:
+        if folder == expected and not special and title.endswith(' (Eigene Zusammenstellung)'):
+            if _collection(book, values, label, title):
+                return source, None
+        # These labels stay on the original path. No new edition, language
+        # or compilation is inferred for an import or a destination.
+        if folder in (expected + ' (Lesungen)', expected + ' (Neuausgabe)'):
+            expected = folder
+        if series.startswith(folder + ', ') and any(
+                m.get('isPrimary') is False and m.get('seriesAsin')
+                and m.get('seriesName') == series[len(folder) + 2:] for m in members):
+            expected = folder
+        if title.endswith(' (Zweitausgabe)') and _second_edition(book, source, config, peers):
+            title = title.removesuffix(' (Zweitausgabe)')
+        if ' / ' in book['title']:
+            title = title.removesuffix(' (Deutsch-Englisch)')
+        if not values and label == 'Ohne Folgennummer':
+            title = title.removesuffix(' (Eigene Zusammenstellung)')
+    if values and all(NUMBER.fullmatch(v) for v in values):
+        positions = {number(v, 3) for v in values}
+        if special or positions != {label.replace('–', '-')}:
+            return None
+        position = positions.pop()
+    elif not values:
+        if special or (identified and label == 'Sonderfolge' and 'Adventskalender' in book['title']):
+            if label != 'Sonderfolge':
+                return None
+        elif label != 'Ohne Folgennummer' or not identified:
+            return None
+    elif (len(values) == 1 and member.get('seriesAsin') and member.get('isPrimary') is True
+          and member.get('seriesNumber') == book.get('seriesNumber')):
+        kind = next(iter(values))
+        subseries = re.fullmatch(r'(.+) ([0-9]{1,6})', kind)
+        xmas = re.fullmatch(r'XMAS ([0-9]{1,6})', kind)
+        if identified and label == 'Ohne Folgennummer' and re.fullmatch(r'Die komplette Staffel [0-9]+', kind):
+            if kind not in book['title']:
+                return None
+        elif identified and label == 'Ohne Folgennummer' and re.fullmatch(r'Ultimative Sammlung , Volume [0-9]+', kind):
+            volume = kind.replace(' , ', ' ')
+            if title != series + ', ' + volume:
+                return None
+            if book['title'] == series:
+                title = series
+        elif kind == 'Minifälle' and label == 'Sonderfolge':
+            if not book['title'].startswith('Mini-Fall'):
+                title = title.removeprefix('Mini-Fall - ')
+        elif kind == 'Minifälle' and identified and (mini := re.search(r'\(Mini-Fall ([0-9]+)\)$', book['title'])):
+            if label != number(mini[1], 3):
+                return None
+        elif label != 'Sonderfolge':
+            if (not subseries or special or label != number(subseries[2], 3)
+                    or folder not in {expected + sep + subseries[1] for sep in (' - ', ' – ')}):
+                return None
+            expected, position = folder, label
+        elif xmas:
+            prefix = 'XMAS ' + number(xmas[1], 3) + ' - '
+            if not title.startswith(prefix):
+                return None
+            title = title[len(prefix):]
+        elif kind not in ('Adventskalender', 'Minifälle', 'Sammelausgabe', 'Sonderfolge', 'Special'):
+            return None
+    else:
+        return None
+
+    # Providers sometimes split one series into explicitly numbered, disjoint
+    # catalogues. Only a position inside that exact range can use the base name.
+    band = None
+    span = re.fullmatch(r'(.+) ([0-9]{1,6})[-–]([0-9]{1,6})?', series)
+    if span and folder == n.display_component(span[1]) and member.get('seriesAsin'):
+        band = (int(span[2]), int(span[3] or 999999))
+        if not position or not position.isdigit() or not band[0] <= int(position) <= band[1]:
+            return None
+    elif folder != expected:
+        return None
+    if type(book.get('id')) is int:
+        title = title.removesuffix(f" (Ausgabe {book['id']})")
+    if n.identity(title) not in _catalogue_titles(book, folder, position):
+        return None
+    return source, band
+
+
+def plan(book, config, override=None, *, peers=None):
     source = n.exact_path(book.get('basePath'))
     if n.ROOT not in source.parents or len(source.parts) not in (4, 5):
         raise n.Defer('Pfad außerhalb der Hörspielvorlage')
@@ -163,6 +347,8 @@ def plan(book, config, override=None):
     if override and override['mode'] == 'keep':
         if override['source'] != str(source):
             raise n.Defer('Verbindlicher Sonderpfad geändert')
+        return source
+    if existing_layout(book, config, override, peers=peers):
         return source
     target = render(book, config, override)
     if source == target:

@@ -68,7 +68,7 @@ def position(z, tracks=None):
     return str(z['num'])
 
 
-def _slot(ctx, db, api, ref, z):
+def _slot(ctx, db, api, ref, z, *, intake=None):
     music22.require_window(ctx)
     cfg = db.config
     need(cfg['enabled'] and cfg['sole_owner'] and cfg['gate_confirmed'] and cfg['tags']
@@ -77,8 +77,11 @@ def _slot(ctx, db, api, ref, z):
     safety50.library(db, ctx)
     album_open(db, z['aid'])
     api.check_idle()
-    need(all(type(v.get('albumId')) is int and v['albumId'] > 0 and v['albumId'] != z['aid']
-             for v in api.queue()), 'Album ist reserviert')
+    if intake is None:
+        need(all(type(v.get('albumId')) is int and v['albumId'] > 0 and v['albumId'] != z['aid']
+                 for v in api.queue()), 'Album ist reserviert')
+    else:
+        intake.check(db, api, ctx, z)
     artist = api.get('artist/' + str(positive(z['arid'])))
     relative(artist['path'],cfg['library'])
     need(artist['id'] == z['arid'] and artist['foreignArtistId'] == z['artid']
@@ -102,13 +105,13 @@ def _slot(ctx, db, api, ref, z):
     return taken, artist['qualityProfileId'], album.get('anyReleaseOk')
 
 
-def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False, previous=None):
+def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False, previous=None, intake=None):
     """Call only from an operator holding the media lock. Nothing is deleted from the source."""
     need(type(confirm) is bool and type(accept_lower) is bool, 'Freigaben prüfen')
     need(match.get('state') == 'candidate' and entry['status']=='audio', 'Unbestätigte Zuordnung')
     cfg, z = db.config, match['target']
     path = _source_name(entry['path'])
-    root = mounted(Path('/music-archive'))
+    root = mounted(Path('/music-archive') if intake is None else music22.DOWNLOADS)
     from music_archive44 import _eligible, HASH, _source
     need(_eligible(entry, root.stat().st_dev, cfg['quiet']) and HASH.fullmatch(str(entry.get('sha256'))),
          'Vollständige Archivprüfung mit SHA-256 erforderlich')
@@ -119,17 +122,29 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
     terms = [z['title'], z['album'], (entry.get('tags') or {}).get('title') or '', path.stem]
     need(not any(normalize(v) and any(normalize(v) in normalize(t) for t in terms)
                  for v in cfg['exclude']), 'Ausschlussfilter')
-    key = digest(['archive52',entry['sha256'],z['rec']])
+    if intake is not None:
+        need(intake.source == digest([entry,z]) and not accept_lower and not previous,
+             'Datei oder Ziel der Einzelübernahme geändert')
+    key = digest(['archive52' if intake is None else 'queue60',entry['sha256'],z['rec']])
     saved = db.job(key)
-    if saved and saved.get('status') == 'verified':
+    if saved and saved.get('status') == 'verified' and intake is None:
         return dict(state='previously_verified', command=saved['command'])
     need(not saved, 'Vorige Übertragung noch offen')
     ref = dict(artistId=z['arid'], albumId=z['aid'], title=z['title'], downloadClient='Archiv', downloadId=key)
-    prior, profile_id, switching = _slot(ctx, db, api, ref, z)
+    def slot():
+        if intake is None:
+            return _slot(ctx, db, api, ref, z)
+        return _slot(ctx, db, api, ref, z, intake=intake)
+
+    prior, profile_id, switching = slot()
     token = secrets.token_hex(16)
     work = mounted(music22.STAGE) / token
     job = dict(id=key, config=digest(cfg), row=ref, work=token, evidence=[], prior40=prior, trial=False,
                archive52=True, archive_stamp=entry['stamp'], manifest40=key, backups=[])
+    if intake is not None:
+        job.pop('archive52')
+        job['queue60'] = intake.parent
+        ref['downloadClient'] = 'Einzelübernahme'
     work.mkdir(mode=0o750)
     begin_work(job, work)
     try:
@@ -148,6 +163,8 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
                     musicbrainz_albumid=z['rel'],musicbrainz_releasetrackid=z['ft'],
                     musicbrainz_albumartistid=z['artid'],musicbrainz_releasegroupid=z['gid'])
         before, after = music_copy52.prepare(piece, original, tags, verified_previous=previous)
+        if intake is not None:
+            need(after['pcm']==before['pcm']==entry['pcm'], 'Tonspur der Einzelübernahme abweichend')
         checksum = sha256_file(piece)
         remember(job,piece,checksum)
         ms = round(1000*before['samples']/before['rate'])
@@ -174,7 +191,7 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
              and 'downloadId' not in body['files'][0], 'Nur Kopie ohne Ersetzung')
         if not confirm:
             return dict(state='ready', track=z['tid'])
-        need((prior,profile_id,switching)==_slot(ctx,db,api,ref,z)
+        need((prior,profile_id,switching)==slot()
              and stamp((root/path).stat()) == entry['stamp'] and piece.resolve()==piece
              and piece.stat().st_nlink==1 and sha256_file(piece)==checksum, 'Ziel oder Kopie geändert')
         music22.require_window(ctx)
@@ -198,14 +215,14 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
         need(a.get('anyReleaseOk')==switching and target.resolve()==target and
              sha256_file(target)==proof['target40'], 'Ausgabenwahl oder Ziel geändert')
         item = '-'.join(map(str,(job['command'],t['id'],f['id'])))
-        mid = media48.record(ctx,'music','Lidarr-Archiv',item,path=str(target),stamp=stamp(target.stat()),
+        mid = media48.record(ctx,'music','Lidarr-Archiv' if intake is None else 'Lidarr-Einzelimport',item,path=str(target),stamp=stamp(target.stat()),
                              checksum=proof['target40'], fingerprint=after['pcm'],
                              metadata=dict(artist=tags['artist'],album=a['title'],title=t['title']),
-                             checks=dict(source=str(path),sha256=original,pcm_equal=True,method='archive52'),
+                             checks=dict(source=str(path),sha256=original,pcm_equal=True,method='archive52' if intake is None else 'queue60'),
                              mapping=library47_services.binding(a,r,t,f),present=True,
                              confirmed=dict(command=job['command'],at=job['verified40'],mode='copy',path=f['path']))
         job.update(expires=int(time.time())+cfg['retention_days']*86400,media52=mid)
-        db.save(job,'verified','Archivimport mit Tonvergleich bestätigt')
+        db.save(job,'verified','Archivimport mit Tonvergleich bestätigt' if intake is None else 'Einzelimport mit Tonvergleich bestätigt')
         return dict(state='verified',command=job['command'],mid=mid,tid=t['id'],fid=f['id'],rec=z['rec'],
                     pcm=after['pcm'],sha=proof['target40'],aid=a['id'],target=f['path'],timestamp=job['verified40'])
     except Exception:

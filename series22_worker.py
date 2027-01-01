@@ -8,11 +8,13 @@ from urllib.error import HTTPError
 import series_listenarr as n
 import series22_library as media_library
 from series22 import DEFAULTS, get, log, put, records, save
-from series22_rules import binding, check_chapters, digest, lookup, plan, render
+from series22_rules import binding, check_chapters, digest, existing_layout, lookup, plan, render
 
 FIELDS = ('id', 'series', 'seriesNumber', 'season', 'seasonNumber', 'seriesMemberships',
           'seriesAsin', 'asin', 'title', 'subtitle', 'authors', 'basePath', 'format',
           'edition', 'year', 'releaseYear', 'fileCount')
+PATH_CONFLICTS = {'Abweichender benutzerdefinierter Serienpfad', 'Folgenposition ungeklärt',
+                  'Sonderfolge manuell bestätigen'}
 
 
 def relevant(book):
@@ -35,6 +37,16 @@ class Reservations:
         self.nested = defaultdict(set)
         self.series = defaultdict(set)
         self.canonical = defaultdict(set)
+        self.existing = {}
+        self.bands = defaultdict(set)
+        self.peers = {}
+        self.pinned = {}
+        self.kept_series = defaultdict(set)
+        for book in library:
+            if relevant(book):
+                path = book['basePath']
+                self.peers[path] = (None if path in self.peers or rows.get(str(book['id']), {}).get('decision')
+                                    else book)
         for book in library:
             if not relevant(book):
                 continue
@@ -42,10 +54,35 @@ class Reservations:
             self.add(key, book['basePath'])
             if not book.get('series'):
                 continue
+            override = rows.get(key, {}).get('decision')
             try:
-                override = rows.get(key, {}).get('decision')
+                existing = existing_layout(book, config, override, peers=self.peers)
+                if existing:
+                    source, band = existing
+                    folder = n.identity(source.parent.name)
+                    self.existing[key] = source
+                    if band:
+                        self.bands[folder].add((band, n.identity(book['series']), n.primary_series_asin(book)))
+                    else:
+                        self.canonical[folder].add(n.identity(book['series']))
+                        rid = n.primary_series_asin(book)
+                        if rid:
+                            self.series[folder].add(str(rid))
+            except (n.Defer, ValueError):
+                pass  # Still reserve the original projected path below.
+            try:
                 if override and override['mode'] == 'keep':
-                    target = PurePosixPath(book['basePath'])
+                    # Keeping one existing subfolder does not reassign the
+                    # parent series. Retain the native reservation, too.
+                    try:
+                        source = plan(book, config, override)
+                        if str(source) == book['basePath']:
+                            self.pinned[key] = source
+                        kept = n.identity(source.relative_to(n.ROOT).parts[0])
+                        self.kept_series[kept].add((n.identity(book['series']), n.primary_series_asin(book)))
+                    except (n.Defer, ValueError):
+                        pass
+                    target = render(book, config, None)
                 else:
                     target = render(book, config, override)
                 self.add(key, target)
@@ -57,6 +94,13 @@ class Reservations:
                     self.series[folder].add(str(rid))
             except (n.Defer, ValueError):
                 continue
+        # A series split across provider catalogues may share a folder only
+        # inside non-overlapping declared ranges, without other folder claims.
+        self.ambiguous = set()
+        for folder, claims in self.bands.items():
+            ranges = sorted(band for band, _, _ in claims)
+            if self.canonical[folder] or any(a[1] >= b[0] for a, b in zip(ranges, ranges[1:])):
+                self.ambiguous.add(folder)
 
     def add(self, key, path):
         p = PurePosixPath(n.identity(path))
@@ -66,13 +110,56 @@ class Reservations:
 
     def verify(self, key, source, target):
         folder = n.identity(target.relative_to(n.ROOT).parts[0])
-        if len(self.series[folder]) > 1 or len(self.canonical[folder]) > 1:
+        # A confirmed, unchanged episode path is not a request to merge
+        # series. All direct and nested path claims still apply, even here.
+        stationary = self.pinned.get(key) == source == target
+        if source != target and any(name not in self.canonical[folder] or not rid
+                                    or str(rid) not in self.series[folder]
+                                    for name, rid in self.kept_series.get(folder, ())):
+            raise n.TargetCollision('Verschiedene Reihen beanspruchen denselben Serienordner')
+        if not stationary and (folder in self.ambiguous or len(self.series[folder]) > 1
+                               or len(self.canonical[folder]) > 1):
             raise n.TargetCollision('Verschiedene Reihen beanspruchen denselben Serienordner')
         for path in (source, target):
             p = PurePosixPath(n.identity(path))
             if (self.direct[p] != {key} or self.nested[p] - {key}
                     or any(self.direct[parent] - {key} for parent in p.parents)):
                 raise n.TargetCollision('Quelle oder Ziel mehrfach beansprucht')
+
+
+def accept_existing(row, reservations):
+    """Resolve only a naming conflict, with no approval, proof or media operation."""
+    source = reservations.existing.get(row['id'])
+    if (not source or str(source) != row['source'] or row.get('target') not in ('', None, str(source))
+            or row.get('decision') or row.get('postcheck') or row.get('retry') or row.get('split')
+            or row.get('proof') or row.get('files') or row.get('leftovers')
+            or type(row.get('fileCount')) is not int or row['fileCount'] < 0
+            or not (row['state'] == 'pending' and row['reason'] == 'Vorschau ausstehend'
+                    or row['state'] == 'conflict' and row['reason'] in PATH_CONFLICTS)):
+        return False
+    reservations.verify(row['id'], source, source)
+    if row['fileCount'] == 0:
+        row.update(state='waiting', reason='Wartet auf abgeschlossenen Import')
+    else:
+        row.update(state='aligned', reason='Vorhandener Reihenpfad im Katalog bestätigt')
+    row.update(target=str(source), auto=False, catalogueOnly=True)
+    return True
+
+
+def save_existing(db, row, old):
+    """Never overwrite a GUI decision made during the catalogue pass."""
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        current = db.execute('SELECT value FROM episodes WHERE id=?', (row['id'],)).fetchone()
+        if (row['version'] != get(db, 'version', 0) or (json.loads(current[0]) if current else {}) != old):
+            db.rollback()
+            return False
+        save(db, row)
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        raise
 
 
 def exception(row, message, now):
@@ -87,7 +174,7 @@ def inspect(api, row, cfg, reservations, libraries):
     if any(book.get(k) != v for k, v in row['book'].items() if k != 'fileCount'):
         raise n.Defer('Katalog seit der Vorschau geändert')
     source = n.exact_path(book.get('basePath'))
-    target = plan(book, cfg, row.get('decision'))
+    target = plan(book, cfg, row.get('decision'), peers=reservations.peers)
     if str(target) != row['target']:
         raise n.Defer('Ziel seit der Vorschau geändert')
     reservations.verify(row['id'], source, target)
@@ -217,31 +304,38 @@ def reconcile(api, db, ctx):
         elif row.get('postcheck') and old['state'] != 'moving':
             row.pop('postcheck')
         if not same:
+            row.pop('catalogueOnly', None)
             row.update(target='', files=[], proof=None, state='pending', reason='Vorschau ausstehend',
                        first=now, auto=bool(baseline and (not old or old['state']=='waiting')
-                                            and not old.get('decision')))
+                                            and not old.get('decision') and not old.get('catalogueOnly')))
             if not old and key in parked:
                 exception(row, str(parked[key].get('reason') or 'Bestehender Zielkonflikt')[:240], now)
         if row.get('retry'):
             row.update(auto=False)
             row.pop('retry')
+        accepted = False
         try:
             if not book.get('series'):
                 raise n.Defer('Keine eindeutige Reihe im Hörspielstamm')
-            target = plan(book, cfg, row.get('decision'))
-            row['target'] = str(target)
-            reservations.verify(key, n.exact_path(row['source']), target)
-            if book.get('fileCount') == 0:
-                row.update(state='waiting', reason='Wartet auf abgeschlossenen Import')
-            elif row.get('state') in ('pending', 'approved', 'verifying'):
-                candidates.append(row)
-            elif row.get('state') == 'moving':
-                raise n.Defer('Auftragsbeleg oder Umzug gesondert prüfen')
+            accepted = accept_existing(row, reservations)
+            if not accepted:
+                target = plan(book, cfg, row.get('decision'), peers=reservations.peers)
+                row['target'] = str(target)
+                reservations.verify(key, n.exact_path(row['source']), target)
+                if book.get('fileCount') == 0:
+                    row.update(state='waiting', reason='Wartet auf abgeschlossenen Import')
+                elif row.get('state') in ('pending', 'approved', 'verifying'):
+                    candidates.append(row)
+                elif row.get('state') == 'moving':
+                    raise n.Defer('Auftragsbeleg oder Umzug gesondert prüfen')
         except (n.Defer, ValueError) as error:
             exception(row, str(error), now)
-        if same and row['state'] not in ('conflict', 'verifying'):
+        if same and row['state'] == old.get('state') and row['state'] not in ('conflict', 'verifying'):
             row['last'] = old['last']
-        if old != row:
+        if accepted:
+            if not save_existing(db, row, old):
+                return dict(status='waiting', more=True, moved=moved, checked=checked)
+        elif old != row:
             save(db, row)
     for key in previous.keys() - rows.keys():
         if key.isdigit():
@@ -283,6 +377,7 @@ def reconcile(api, db, ctx):
                     log(db, 'Hörstände bestätigt', row['id'])
                     continue
                 facts, tree, proof = inspect(api, row, cfg, reservations, libraries)
+                row.pop('catalogueOnly', None)
                 if row['source'] == row['target']:
                     row.update(state='aligned', reason='Zuordnung geprüft')
                 elif row['state'] == 'approved' and proof != row.get('proof'):

@@ -119,14 +119,17 @@ def status(db, payload):
         counts[state] += 1
         progress[row['series'] or 'Ohne Reihe'][state] += 1
         info = {k: row.get(k) for k in ('id', 'title', 'series', 'source', 'target', 'state', 'reason',
-                                         'first', 'last', 'stamp', 'decision', 'leftovers', 'fileCount', 'version')}
+                                         'first', 'last', 'stamp', 'decision', 'leftovers', 'fileCount', 'version',
+                                         'catalogueOnly')}
         summary.append(info)
         if state == 'preview':
             preview.append(info)
         if state == 'conflict' or row.get('leftovers'):
             issues.append(info)
     kind = payload.get('view', 'issues')
+    without_files = [item for item in summary if item['id'].isdigit() and item['fileCount'] == 0]
     result = {'issues': issues, 'preview': preview, 'all': summary,
+              'withoutFiles': without_files,
               'decisions': [item for item in summary if item['decision']]}.get(kind, [])
     page = payload.get('page', 0)
     if type(page) is not int or page < 0:
@@ -138,7 +141,7 @@ def status(db, payload):
     libraries = (['Listenarr'] if os.environ.get('LISTENARR_ORIGIN') else []) + library_names()
     return dict(libraries=libraries, config=get(db, 'config', DEFAULTS), version=get(db, 'version', 0),
                 enabled=enabled, interval=interval, counts=counts, progress=progress,
-                entries=result[page*50:(page+1)*50], total=len(result),
+                entries=result[page*50:(page+1)*50], total=len(result), withoutFiles=len(without_files),
                 approval=approval_set(rows), baseline=inventory_ready(db, rows),
                 summary=get(db, 'summary', {}), history=list(db.execute(
                     'SELECT at,action,entry FROM history ORDER BY rowid DESC LIMIT 20')))
@@ -305,7 +308,9 @@ def process(ctx, db, archive):
         except ImportError:
             pass  # standalone worker
         else:
-            observe('drama', ((json.loads(v),None) for (v,) in db.execute('SELECT value FROM episodes')),ctx)
+            # A matching catalogue path is no proof of a physical media inventory.
+            rows = (json.loads(v) for (v,) in db.execute('SELECT value FROM episodes'))
+            observe('drama', ((row, None) for row in rows if not row.get('catalogueOnly')), ctx)
     return result
 
 

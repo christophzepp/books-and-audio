@@ -1,5 +1,6 @@
 """Persistent incident routing, summary and delivery receipts (NVMe only)."""
 import pgmodules31
+import report_details60 as details
 import datetime as dt
 import sqlite3
 import contextlib
@@ -47,62 +48,92 @@ def test_channel(cfg,payload):
     return {"ok":True}
 
 
-def indicator(path, query, args=()):
-    if path.is_symlink() or not pgmodules31.present(path):
-        return "?"
+def _read(path, reader, default=None):
+    """An unavailable optional module must not suppress the other reports."""
     try:
+        if path.is_symlink() or not pgmodules31.present(path):
+            return default
         with contextlib.closing(pgmodules31.open_db(path, read=True, timeout=.5)) as db:
-            value=db.execute(query,args).fetchone()[0]
-            return str(value) if value is not None else "?"
-    except (OSError, sqlite3.Error):
-        return "?"
+            return reader(db)
+    except (OSError, sqlite3.Error, ValueError, TypeError, LookupError):
+        return default
 
 
-def metrics(root,since,until):
-    music=root/"music.sqlite"
-    ai=root/"ai22.sqlite"
-    dates=(int(since),int(until))
-    imports=indicator(music,"SELECT count(DISTINCT id) FROM journal WHERE status='verified' AND at>=? AND at<?",dates)
-    failures=indicator(ai,"SELECT count(*) FROM ledger WHERE status!='ok' AND at>=? AND at<?",dates)
-    cost=indicator(ai,"SELECT round(coalesce(sum(cost),0),4) FROM ledger WHERE at>=? AND at<?",dates)
-    checks=indicator(root.parent/"control"/"media-activity.sqlite",
+def indicator(path, query, args=()):
+    value = _read(path, lambda db: db.execute(query, args).fetchone()[0])
+    return str(value) if value is not None else "?"
+
+
+def metrics(root, since, until, *, imports=True):
+    ai = root / "ai22.sqlite"
+    dates = (int(since), int(until))
+    prefix = ""
+    if imports:
+        total = indicator(root / "music.sqlite",
+            "SELECT count(DISTINCT id) FROM journal WHERE status='verified' AND at>=? AND at<?", dates)
+        prefix = f"{total} Importe, "
+    failures = indicator(ai,
+        "SELECT count(*) FROM ledger WHERE status NOT IN ('ok','cache','running') AND at>=? AND at<?", dates)
+    cost = indicator(ai, "SELECT round(coalesce(sum(cost),0),4) FROM ledger WHERE at>=? AND at<?", dates)
+    checks = indicator(root.parent / "control" / "media-activity.sqlite",
         "SELECT sum(n) FROM totals WHERE name='checks' AND minute>=? AND minute<?",
-        (int(since)//60,int(until)//60))
-    return f"{imports} Importe, {checks} Dateiprüfungen im Abgleich, {failures} KI-Fehler, KI-Kosten {cost}"
+        (int(since)//60, int(until)//60))
+    return f"{prefix}{checks} Dateiprüfungen im Abgleich, {failures} KI-Fehler, KI-Kosten {cost}"
 
 
-def summary(ops,now,period,sections=None):
-    since=(now-dt.timedelta(days=period)).timestamp()
+def summary(ops, now, period, sections=None):
+    since = (now - dt.timedelta(days=period)).timestamp()
+    until = now.timestamp()
     with ops.transaction(False) as con:
-        counts=dict(con.execute("SELECT state,count(*) FROM journal WHERE created>=? GROUP BY state",(since,)))
-        incidents=con.execute("SELECT count(*) FROM incidents WHERE active=1").fetchone()[0]
-        events=dict(con.execute("SELECT level,count(*) FROM notices WHERE stamp>=? GROUP BY level",(since,)))
-    timeline=ops.get("timeline",{}).get("decisions",{})
-    waiting=sum(d.startswith(("wartet","Restzeit","Wiedergabe","Backup","Platten")) for d in timeline.values())
-    memory=ops.get("processes",{}).get("memory",{}).get("peak")
-    peak=str(round(memory/1048576))+" MiB" if memory else "unbekannt"
-    current=metrics(ops.root,since,now.timestamp())
-    quarantine=indicator(ops.root/"music.sqlite","SELECT count(*) FROM jobs WHERE status='quarantine'")
-    reviews=indicator(ops.root/"music.sqlite","SELECT count(*) FROM jobs WHERE status IN ('review','ready','uncertain','trial')")
-    series=indicator(ops.root/"series22.sqlite","SELECT count(*) FROM episodes WHERE json_extract(value,'$.state') IN ('conflict','preview')")
-    proposals=indicator(ops.root/"ai22.sqlite","SELECT count(*) FROM proposals WHERE state='pending'")
-    previous=" Vorwoche · "+metrics(ops.root,since-7*86400,since) if period==7 else ""
-    if period==7 and sections is not None:
+        counts = dict(con.execute(
+            "SELECT state,count(*) FROM journal WHERE created>=? AND created<? GROUP BY state", (since, until)))
+        incidents = con.execute("SELECT count(*) FROM incidents WHERE active=1").fetchone()[0]
+        alarms = con.execute("SELECT count(*) FROM notices WHERE level='critical' AND stamp>=? AND stamp<?",
+                             (since, until)).fetchone()[0]
+    timeline = ops.get("timeline", {}).get("decisions", {})
+    waiting = sum(d.startswith(("wartet","Restzeit","Wiedergabe","Backup","Platten")) for d in timeline.values())
+    memory = ops.get("processes", {}).get("memory", {}).get("peak")
+    peak = str(round(memory/1048576)) + " MiB" if memory else "unbekannt"
+    music = ops.root / 'music.sqlite'
+    ai = ops.root / 'ai22.sqlite'
+    weekly = period == 7
+    imports = not weekly or sections is None or 'imports' in sections
+    current = metrics(ops.root, since, until, imports=imports)
+    previous = ""
+    if weekly:
+        previous = "Vorwoche · " + metrics(ops.root, (now-dt.timedelta(days=14)).timestamp(), since, imports=imports)
+    if weekly and sections is not None:
         import decision25
-        music=ops.root/'music.sqlite'
-        if 'imports' not in sections:
-            current,previous='',''
         for topic,key,condition in (('artists','artist24',"json_extract(t.value,'$.status')='Aufgenommen'"),
             ('playlists','createdPlaylists25','1'),('cleanup','disposal24log',"json_extract(t.value,'$.status')='Bestätigt'")):
             if topic in sections:
                 stamp='t.value' if topic=='playlists' else "json_extract(t.value,'$.at')"
-                count=indicator(music,f"SELECT count(*) FROM meta,json_each(meta.v) t WHERE meta.k=? AND {condition} AND {stamp}>=? AND {stamp}<?",(key,since,now.timestamp()))
+                count=indicator(music,f"SELECT count(*) FROM meta,json_each(meta.v) t WHERE meta.k=? AND {condition} AND {stamp}>=? AND {stamp}<?",(key,since,until))
                 current+=' · '+decision25.FIELDS[topic]+' '+count
-    return (f"{period} Tag(e) · {counts.get('done',0)} abgeschlossene Aufträge, {counts.get('error',0)} Fehler, "
-            f"{incidents} offene Vorfälle, {counts.get('unknown',0)} ungeklärte Ausführungen, "
-            f"{waiting} wartende Wartungsschritte, {counts.get('deferred',0)} zurückgestellt, {events.get('critical',0)} neue Alarme. Speicherspitze {peak}. "
-            f"{current}. Quarantäne {quarantine}. Zur Prüfung · Musik {reviews}, Hörspiele {series}, KI {proposals}."
-            f"{previous} · ? bedeutet ohne Messwert.")
+
+    quarantine = indicator(music, "SELECT count(*) FROM jobs WHERE status='quarantine'")
+    reviews = indicator(music, "SELECT count(*) FROM jobs WHERE status IN ('review','ready','uncertain','trial')")
+    queue = _read(music, lambda db: details.Music(details.MusicSnapshot(db), int(until))) if imports else None
+    series = _read(ops.root / "series22.sqlite", details.series, 'Hörspiele ? zur Prüfung.')
+    proposals = indicator(ai, "SELECT count(*) FROM proposals WHERE state='pending'")
+    errors = _read(ai, lambda db: details.ai(db, since, until))
+    failed = counts.get('error', 0) + counts.get('failed', 0)
+    lines = [
+        f"{'Wochenbericht' if weekly else 'Tagesbericht'} · {now:%d.%m.%Y %H:%M}",
+        f"Aufträge · {counts.get('done',0)} abgeschlossen, {failed} Fehler, "
+        f"{counts.get('unknown',0)} ungeklärt, {counts.get('deferred',0)} zurückgestellt.",
+        f"{incidents} offene Vorfälle, {alarms} neue Alarme, {waiting} wartende Wartungsschritte. Speicherspitze {peak}.",
+        current,
+        f"Aktuell · Musik {reviews} zur Prüfung, Quarantäne {quarantine}. KI {proposals} offene Vorschläge.",
+        series,
+        errors,
+        previous,
+    ]
+    if any('?' in line for line in lines if line):
+        lines.append('? bedeutet ohne Messwert.')
+    if queue:
+        lines.extend(queue.lines())
+    return details.compact(lines)
 
 
 def deliver(ctx,cfg,now,sender=send):

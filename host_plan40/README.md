@@ -42,3 +42,26 @@ Wer einen lokalen Dublettenprüfer verwendet, kann die beiden Funktionen aus `de
 Die Funktion in `library59.py` berechnet die Grenze für den allgemeinen Jellyfin-Scan im nativen Ablauf. Die Berechnung verwendet Mitternacht des betreffenden Nachtlaufs in Berliner Zeit. Die Vorlage, die Freigabe und das Zeitbudget des nativen Programms müssen übereinstimmen.
 
 `lidarr-dubletten-59.conf` ist ein optionaler systemd-Zusatz für den geschützten Starter mit fest vorgegebenen Programmen und festem Zielkonto. Er beschränkt die Linux-Capabilities dieses Starters auf den Wechsel von Benutzer und Gruppen. Vor dem Einsatz die vorhandene Unit und den Starter prüfen. Das Zielkonto muss nach dem Wechsel unprivilegiert sein, ohne wirksame oder vererbbare Umgebungs-Capabilities. Diesen Zusatz nicht bei einem allgemeinen Python-Dienst oder Container verwenden.
+
+## Kopia-Nachweis ab Beta 60
+
+Der lesende Hostdienst prüft die Sicherung weiterhin anhand des vollständigen, root-eigenen Belegs in `/var/lib/stacks-backup/last-success.json` und der erfolgreichen, inaktiven Unit `stacks-backup.service`. Die Zeitstempel von `systemctl show` haben Vorrang. Ein einzelner fehlender oder widersprüchlicher Zeitstempel sperrt die Bestätigung.
+
+Sind beide Zeitstempel leer, prüft `host_live40.py` zusätzlich die strukturierten Meldungen von systemd im aktuellen Boot seit lokaler Mitternacht. Der Dienst liest nur die Metadaten von PID 1 für diese Unit. Die drei Ereignisse für Start, erfolgreiche Deaktivierung und Auftragsabschluss müssen dieselbe Aufruf-ID haben. Die Auftragsnummer von Start und Abschluss muss übereinstimmen. Ein weiterer Versuch, ein unklarer Zustand oder fehlender Zugriff auf das Journal lassen den Nachweis offen. Die Sicherung muss innerhalb einer Minute nach dem Start begonnen haben. Zwischen dem Abschluss im Beleg und dem erfolgreichen Auftragsende dürfen höchstens drei Minuten liegen. Der Hostdienst liest den Unit-Zustand anschließend erneut.
+
+Die Grenze um 12 Uhr Berliner Zeit bleibt bestehen. Ein Abschluss vom Vormittag gibt keinen Auftrag der folgenden Nacht frei. Bei einem Update beide Module `host_probe22.py` und `host_live40.py` gemeinsam mit ihren Prüfsummen im lokalen Hostmanifest ersetzen. Es sind keine neuen Startabhängigkeiten, Timer oder Rechte der Anwendung nötig.
+
+## Geplanter Dienstwechsel mit Dockge
+
+`books_audio_roll60.py` ist ein optionaler Filter für einen bestehenden lokalen Docker-Ereigniswächter mit dauerhaftem Statusspeicher. Die Namen in `SERVICES` beschreiben ein bestimmtes Hostprofil mit drei Compose-Diensten. Die Beispieldatei für neue Installationen hat andere Namen. Der Filter wird vom Anwendungscontainer weder installiert noch aufgerufen.
+
+1. Vor dem Wechsel alle drei laufenden Container, ihre Compose-Zuordnung, die Healthchecks sowie das geplante neue Image prüfen. Ein privilegierter Installationsschritt legt im geschützten Verzeichnis `/run/books-audio-roll60` eine root-eigene `permit.json` mit Modus 0600 an. Sie enthält `issued` in Unix-Nanosekunden, `boot`, die bisherigen und neuen Image-IDs `source` und `target` sowie unter `old` je Containername die vollständige `id` und `started` aus Docker. Nur die leere Datei `start` gehört UID und GID 1000 und hat Modus 0600. Das Verzeichnis gehört root und hat Modus 0711.
+2. Direkt vor dem Stoppen schreibt das Wechselprogramm die geprüfte neue Image-ID einmalig ohne Zeilenumbruch in `start`. Dafür bleiben 15 Minuten ab Ausstellung. Ein Stoppen wird nur innerhalb von 90 Sekunden nach diesem Signal anerkannt. Ein fehlender oder ungültiger Nachweis belässt die normale Alarmierung.
+3. Der Wächter prüft mit `removed` einen bereits entfernten alten Container mit Exitcode 143 und mit `transition` direkt beobachtete Übergänge. Vor dem Zurückstellen einer Meldung speichert er eine ausstehende Kontrolle. OOM, unerwartete Exitcodes, ein erhöhter Neustartzähler oder ein fehlgeschlagener Healthcheck bleiben meldepflichtig.
+4. Bei jedem regelmäßigen Abgleich `reconcile` unter derselben Sperre wie die Ereignisverarbeitung aufrufen. Das geprüfte Zielimage muss unter einer neuen ID mit korrekten Compose-Labels laufen. Die beiden Dienste mit Healthcheck müssen `healthy` sein. Für den Wiederherstellungsprüfer zählt der laufende Zustand. Fehlt der Nachweis nach sechs Minuten oder wird die Freigabe ungültig, meldet der nächste Abgleich den unbestätigten Wechsel. Eine Prüfpflicht im dauerhaften Speicher übersteht den Neustart des Wächters.
+
+Die zusätzlichen lokalen Tests starten keine Dienste und senden keine Benachrichtigungen.
+
+```sh
+python3 -B -m unittest test_backup60 test_roll60
+```

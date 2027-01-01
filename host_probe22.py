@@ -307,8 +307,9 @@ def resources(values, now):
 def service(unit):
     result = call(["systemctl", "--timestamp=unix", "show", unit, "-p", "LoadState", "-p", "Result",
                    "-p", "ExecMainStatus", "-p", "ActiveState", "-p", "ExecMainStartTimestamp",
-                   "-p", "ExecMainExitTimestamp", "-p", "InvocationID"], timeout=1)
-    return dict(row.split("=", 1) for row in result.splitlines() if "=" in row)
+                   "-p", "ExecMainExitTimestamp", "-p", "InvocationID", "-p", "Id",
+                   "-p", "Job", "-p", "MainPID", "-p", "Type", "-p", "NeedDaemonReload"], timeout=1)
+    return _unique([row.split("=", 1) for row in result.splitlines() if "=" in row])
 
 
 def _successful(unit):
@@ -322,7 +323,7 @@ def _unit_time(value):
     return timestamp(value)
 
 
-def _backup_finished(cfg, proof, backup, now, zone):
+def _backup_finished(cfg, proof, backup, now, zone, journal=None):
     if not _successful(backup):
         return None
     end = timestamp(proof["finished"])
@@ -336,8 +337,17 @@ def _backup_finished(cfg, proof, backup, now, zone):
             return end
         return None
     started = timestamp(proof["started"])
-    entered = _unit_time(backup["ExecMainStartTimestamp"])
-    exited = _unit_time(backup["ExecMainExitTimestamp"])
+    if (journal is not None and backup.get("ExecMainStartTimestamp") == backup.get("ExecMainExitTimestamp") == ""
+            and cfg["backup_receipt"] == "/var/lib/stacks-backup/last-success.json"
+            and cfg["guards"]["backup"] == "stacks-backup.service"):
+        # A collected oneshot appears as a freshly loaded, inactive unit. Only
+        # the read-only, pinned host profile can supply independent job evidence.
+        entered, exited = journal(backup, now)
+        if not (0 <= started - entered <= 60 and 0 <= exited - end <= 180):
+            return None
+    else:
+        entered = _unit_time(backup["ExecMainStartTimestamp"])
+        exited = _unit_time(backup["ExecMainExitTimestamp"])
     # systemd's Unix format can omit fractions of a second.
     if (not entered <= started <= end < exited + 1 or not entered <= exited <= now
             or day(entered, zone) != day(end, zone) or day(exited, zone) != day(end, zone)):
@@ -490,7 +500,7 @@ def apply_recovery(state, report, read, current, now, zone):
         return
 
 
-def snapshot(cfg, now, read=document, unit=service):
+def snapshot(cfg, now, read=document, unit=service, *, backup_journal=None):
     zone = ZoneInfo(cfg.get("zone", "Europe/Berlin"))
     evidence = read(cfg["resources"])
     state = resources(evidence, now)
@@ -552,7 +562,7 @@ def snapshot(cfg, now, read=document, unit=service):
         try:
             proof = read(cfg["backup_receipt"])
             backup = unit(cfg["guards"]["backup"])
-            end = _backup_finished(cfg, proof, backup, now, zone)
+            end = _backup_finished(cfg, proof, backup, now, zone, backup_journal)
             if end is not None:
                 state["backup_ok"] = day(end, zone)
                 state["backup_finished"] = end

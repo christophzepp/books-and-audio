@@ -192,46 +192,20 @@ def stalled(db, ctx, now):
     """Track age by the last transition, not the most recent polling timestamp."""
     if not ctx.get('production50') or now - ctx.get('stalledCheck50', 0) < 300:
         return
-    import music_watch45
+    from report_details60 import Music
 
-    threshold = now - db.get(LIMIT, 24) * 3600
-    count = db.db.execute(
-        """
-        SELECT count(*) FROM jobs j LEFT JOIN (
-            SELECT id,max(at) AS last_seen FROM journal WHERE at>? GROUP BY id
-        ) q ON q.id=j.id WHERE j.status IN ('uncertain','held','review','quarantine','ready',
-        'preparing','sent','sending','retry','new','approved','trial') AND q.last_seen IS NULL
-        """,
-        (threshold,),
-    ).fetchone()[0]
-    # Monitor records may be reobserved without a timestamp. Preserve the first blocked observation.
-    previous = db.get('stalled50.first', {})
-    held = {}
-    saved_jobs = set()
-    profiles = db.get(music_watch45.KEY, {}).get('profiles', [])
-    if profiles:
-        saved_jobs = {r[0] for r in db.db.execute('SELECT id FROM jobs')}
-    for p in profiles:
-        if not p.get('enabled'):
-            continue
-        for key, item in music_watch45._state(db, p).get('items', {}).items():
-            if item.get('job') in saved_jobs:
-                continue
-            if item.get('state') in ('held', 'due', 'pending', 'quiet'):
-                name = digest([p['name'], key, item['state']])
-                held[name] = previous.get(name, now)
-    if held != previous:
-        db.put('stalled50.first', held)
-    count += sum(first <= threshold for first in held.values())
-    if count or db.get('stalled50.count', 0):
+    queue = Music(db, now, alarm=True)
+    if queue.first != db.get('stalled50.first', {}):
+        db.put('stalled50.first', queue.first)
+    count = queue.late.counts.total()
+    previous = db.get('stalled50.count', 0)
+    if count or previous:
         ctx['notify'](
             'music-stalled50',
-            f'{count} länger wartende Musikeinträge. Handlungsbedarf prüfen.'
-            if count
-            else 'Keine überfälligen Musikeinträge mehr.',
+            queue.alarm() if count else 'Keine überfälligen Musikeinträge mehr.',
             'critical' if count else 'recovered',
         )
-        if count != db.get('stalled50.count', 0):
+        if count != previous:
             db.put('stalled50.count', count)
     ctx['stalledCheck50'] = now
 

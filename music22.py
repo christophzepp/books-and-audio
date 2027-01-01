@@ -556,6 +556,10 @@ def process(db, api, ctx, job):
     if plan['issues']:
         if plan.get('triage') == 'env':
             ctx['notify']('music-environment-' + job['id'], 'Lidarr meldet ein Speicher- oder Zugriffsproblem beim Import.', 'critical')
+        elif not approved and plan.get('independent60'):
+            import music_queue60
+            if music_queue60.fallback(db,api,ctx,job):
+                return
         return db.save(job, 'review', plan['issues'][0])
     if not plan['actions']:
         return db.save(

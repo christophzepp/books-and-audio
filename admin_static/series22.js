@@ -303,7 +303,8 @@ window.BAseries22 = async function (root, call) {
     const text=block(head,'issue-copy');
     el(text,'small',row.series||'Ohne Reihe','muted');
     el(text,'h3',row.title);
-    el(head,'span',names[row.state]||row.state,'badge '+(row.state==='conflict'?'warning':'good'));
+    const label=row.catalogueOnly&&row.state==='aligned'?'Katalogpfad bestätigt':names[row.state]||row.state;
+    el(head,'span',label,'badge '+(row.state==='conflict'?'warning':'good'));
     hint(wrapper,row.reason+' · '+(row.fileCount??'–')+' Dateien · Regelstand '+row.version);
     const paths=el(wrapper,'dl','','folder-paths');
     el(paths,'dt','Quelle');el(paths,'dd',row.source);
@@ -371,6 +372,7 @@ window.BAseries22 = async function (root, call) {
     for(const name of ['aligned','pending','conflict','preview']){
       const box=block(metrics,'metric');el(box,'span',names[name]);el(box,'strong',String(data.counts[name]||0));
     }
+    if(data.withoutFiles)hint(summary,'Listenarr meldet '+data.withoutFiles+' Einträge ohne Dateien. Die Ansicht „Ohne Dateien“ zeigt auch offene Zuordnungen.');
     const progress=details(summary,'Bestand nach Reihe');
     for(const [name,counts] of Object.entries(data.progress)){
       el(progress,'strong',name);hint(progress,Object.entries(counts).map(([k,v])=>v+' '+names[k]).join(' · '));
@@ -378,7 +380,7 @@ window.BAseries22 = async function (root, call) {
     if(data.catalog)catalog(block(root,'panel'),data.catalog);
     edit(root);
     const section=block(root,'panel'), nav=block(section,'list-tools');
-    const tab=field(nav,'Ansicht',view,{issues:'Ausnahmen und Restdateien',preview:'Sammelvorschau',decisions:'Gespeicherte Ausnahmen',all:'Gesamter Bestand'});
+    const tab=field(nav,'Ansicht',view,{issues:'Ausnahmen und Restdateien',withoutFiles:'Ohne Dateien',preview:'Sammelvorschau',decisions:'Gespeicherte Ausnahmen',all:'Gesamter Bestand'});
     tab.onchange=async()=>{page=0;view=tab.value;query='';try{await refresh();}catch(e){hint(section,e.message);}};
     const search=field(nav,'Reihe oder Titel',query);
     button(nav,'Suchen',async()=>{page=0;query=search.value;await refresh();});
