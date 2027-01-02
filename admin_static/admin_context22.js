@@ -8,12 +8,18 @@
   const join = parts => parts.filter(Boolean).join(' · ');
   const known = (labels, key, fallback) => typeof key === 'string' && Object.hasOwn(labels, key) ? labels[key] : fallback;
 
-  function overview({status: s}) {
+  function overview({status: s,overview70: plan}) {
     if (!s?.summary) return;
+    const c=plan?.counts;
+    const maintenance=c?join([plan.host?'Serverzeitplan':'Lokaler Zeitplan',
+      plan.current?'aktueller Stand':'Stand fehlt oder ist veraltet',
+      'Befunde '+number(c.problems_open),'offene Wartungsaufgaben '+number(c.maintenance_open),
+      'Prognosehinweise '+number(c.forecasts),'unbestätigt '+number(c.unverified),
+      'Berichtskanäle mit Fehler '+number(c.delivery_open),'wartende Schritte '+number(plan.waiting)]):'Wartungsstand unbekannt';
     const p = s.podcasts, summary = s.summary, restore = s.restore_drill;
     const checks = {passed:'bestanden',failed:'fehlgeschlagen',unreadable:'unlesbar',missing:'kein Bericht'};
     return {
-      status:join([s.stale ? 'Veraltete Rückmeldung' : '', 'Gesamtprüfung bestanden '+yesNo(summary.healthy),
+      status:join([s.stale ? 'Veraltete Rückmeldung' : '', 'Fortschrittsabgleich erfolgreich '+yesNo(summary.healthy), maintenance,
         'Pause '+yesNo(s.admin?.paused ?? s.paused), 'Abbruch oder Sperre im Buchabgleich '+
           (s.admin?.reason || s.last_run?.fatal || s.fatal ? 'gemeldet' : 'nicht gemeldet'),
         'Wiederherstellungsprobe '+known(checks,restore?.state,'unbekannt'),

@@ -571,6 +571,12 @@ class PodcastCoordinator:
         mapping.update(_variant_selected=True,_pine_selected=False,_pine_mode='status_only',
                        _variant_proof=proof,_pine_status='joining')
 
+    def metadata_pending(self, mapping):
+        key = '_pine_metadata:' + mapping['id']
+        return (self.b.load(key).get('stage') == 'intent'
+                or self.b.db.execute("SELECT 1 FROM operations WHERE book=? AND status='pending' LIMIT 1",
+                                     (key,)).fetchone() is not None)
+
     def repair_metadata(self, mapping, apply):
         # The existing metadata repair probes the ABS enclosure. An alias can
         # route Pine to a different publisher representation; never probe the
@@ -708,7 +714,7 @@ class PodcastCoordinator:
                     index_reason='Jellyfin has not finished indexing this new episode duration; synchronization waits for verification'
                 if target is None:
                     issues.append(dict(id=mapping['id'], title=mapping['title'], show=mapping['show'],
-                        progress_status='waiting', reason=index_reason,
+                        progress_status='waiting', reason=index_reason, duration=mapping['duration'],
                         participants=['abs','jf'], pine_status='waiting' if self.pine else 'disabled',
                         pine_reason_code='jellyfin_not_indexed' if self.pine else None))
                     continue
@@ -789,11 +795,7 @@ class PodcastCoordinator:
         # A successful HTTP reply may have been lost after a metadata write.
         # Reconcile its journal before allowing even an otherwise matching
         # PinePods duration to participate. Preview cannot clear this intent.
-        metadata_key = '_pine_metadata:' + mapping['id']
-        metadata_pending = (self.b.load(metadata_key).get('stage') == 'intent'
-            or self.b.db.execute("SELECT 1 FROM operations WHERE book=? AND status='pending' LIMIT 1",
-                                 (metadata_key,)).fetchone() is not None)
-        if metadata_pending:
+        if self.metadata_pending(mapping):
             outcome = self.repair_metadata(mapping, apply)
             if outcome['outcome'] != 'corrected':
                 if outcome.get('reason')=='media_check_scheduled' and (enrolled or not optional):
@@ -890,6 +892,13 @@ class PodcastCoordinator:
         recovering=status_pending or core_pending
         has_status=bool(saved.get('binding') or saved.get('baseline') or status_pending)
         if has_status:
+            # Status-only recovery can bypass select_participants entirely.
+            # Do not let a change of mode sidestep an outstanding metadata journal.
+            if self.metadata_pending(mapping) and (
+                    not self.pine or self.repair_metadata(mapping, apply)['outcome'] != 'corrected'
+                    or self.metadata_pending(mapping)):
+                mapping['_pine_reason_code'] = 'metadata_repair_pending'
+                raise ValueError(PINE_REASONS['metadata_repair_pending'])
             mapping['_pine_mode']='status_only'
             if not self.pine or not status_enabled:
                 if status_pending:raise StatusConflict('variant_pending_review')
@@ -1280,6 +1289,7 @@ class PodcastCoordinator:
                 reason='An unavailable podcast episode has an unresolved PinePods metadata correction'))
         delivery_keys = {m['id']: fingerprint([m['feed_url'], m['enclosure_url']]) for m in mappings
                          if all(isinstance(m.get(key), str) and m[key] for key in ('feed_url', 'enclosure_url'))}
+        source_keys71 = dict(delivery_keys)
         from pine_moves import Moves, enabled as moves_enabled
         moves = Moves(self,mappings) if apply and self.pine and moves_enabled() else None
         if moves:
@@ -1300,7 +1310,7 @@ class PodcastCoordinator:
                     result['blocked'].append(dict(id=mapping['id'], title=mapping['title'], reason=cached['reason']))
                 else:
                     result[action] += 1
-                cached.update(title=mapping['title'], show=mapping['show'])
+                cached.update(title=mapping['title'], show=mapping['show'], duration=mapping['duration'])
                 result['episodes'].append(cached)
                 continue
             try:
@@ -1366,6 +1376,8 @@ class PodcastCoordinator:
         for episode in result['episodes']:
             if episode['id'] in delivery_keys:
                 episode['delivery_lookup'] = delivery_keys[episode['id']]
+        import podcast_guard71
+        podcast_guard71.complete(result, self.b, source_keys71)
         for status in ('waiting','enrolled','joining','blocked'):
             result['pine_'+status] = sum(row.get('pine_status') == status for row in result['episodes'])
         if apply and os.getenv('BA22_ROOT'):

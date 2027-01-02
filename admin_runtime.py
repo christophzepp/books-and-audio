@@ -23,6 +23,8 @@ from io_metrics import increment, snapshot
 from maintenance_settings import MaintenanceSchedule, ScheduleError
 from io_policy import settings as io_settings
 import bookorbit_scope
+import sync70
+import podcast_guard71
 from watch_deployment import DeploymentError
 
 
@@ -442,6 +444,8 @@ class Administration:
 
     def podcast_pending(self):
         with closing(sqlite3.connect('file:' + str(self.root / 'state.sqlite') + '?mode=ro', uri=True)) as db:
+            if podcast_guard71.pending(db):
+                return True
             for key, raw in db.execute("SELECT id,value FROM state WHERE id LIKE '_podcast:%' OR id LIKE '_podcast_status:%'"):
                 if json.loads(raw).get('pending'): return True
             return bool(db.execute("SELECT 1 FROM operations WHERE status='pending' AND (book LIKE '_podcast:%' OR book LIKE '_podcast_status:%') LIMIT 1").fetchone())
@@ -782,15 +786,17 @@ class Administration:
         podcast_cfg = self.manager.public().get('podcasts', {})
         try: podcasts = json.loads((self.root / 'last-podcast-run.json').read_text())
         except (OSError, ValueError): podcasts = {}
-        podcasts = public_podcasts(podcasts, podcast_cfg, paused)
+        podcasts = public_podcasts(podcasts, podcast_cfg, paused, bridge=bridge)
         rows = []
+        receipt = sync70.header(bridge, last) if bridge is not None else {}
         if bridge is not None:
             try:
                 for mapping in bridge.list_mappings():
                     ident, title = mapping['abs_id'], mapping['title']
                     bad = next((x for x in issues if x.get('abs_id',ident) == ident and x.get('title') == title), None)
                     pause = bridge.config.get('paused_mappings', {}).get(ident)
-                    wait = next((x for x in last.get('native_readalong', []) if x.get('title') == title), None)
+                    wait = next((x for x in last.get('native_readalong', [])
+                                 if x.get('abs_id',ident) == ident and x.get('title') == title), None)
                     bb_mode = bridge.config.get('mapping_provider', 'bookorbit') == 'bookbridge'
                     state = bridge.load(('_bookbridge_audio:' if bb_mode else '') + ident).get('baseline', {}).get('abs', {})
                     rows.append({'id': ident, 'abs_id': ident, 'bo_id': mapping.get('bo_id'), 'bb_id': mapping.get('bb_id'), 'title': title,
@@ -802,6 +808,7 @@ class Administration:
                         'status': 'blocked' if bad else 'paused' if pause or paused else 'waiting' if wait else 'ok',
                         'reason': (bad or wait or {}).get('reason') or pause or disabled_reason or '',
                         'position': state.get('position'), 'progress_status': state.get('status')})
+                    sync70.attach(rows[-1], mapping, last, receipt)
                 issues = [dict(x, abs_id=x.get('abs_id') or next((r['id'] for r in rows if r['title'] == x.get('title')), None)) for x in issues]
                 ebook_mappings = [] if bridge.config.get('mapping_provider') == 'bookbridge' else bridge.config.get('jellyfin', {}).get('ebooks', []) + bridge.load('_ebook_discovery').get('mappings', [])
                 for mapping in ebook_mappings:
@@ -812,6 +819,7 @@ class Administration:
                         'initial_review': bool((bad or {}).get('initial_review')),
                         'status': 'blocked' if bad else 'paused' if paused else 'ok',
                         'reason': bad.get('reason') if bad else '', 'position_percent': None})
+                    sync70.attach(rows[-1], mapping, last, receipt)
                 recent = []
                 for at, book, kind, detail in bridge.db.execute('SELECT at,book,kind,detail FROM events ORDER BY id DESC LIMIT 30'):
                     info = json.loads(detail)
@@ -825,16 +833,19 @@ class Administration:
         except Exception:import_report={}
         for item in ebooks.get('blocked', []): issues.append(dict(item, type='ebook'))
         fatal = last.get('fatal')
-        podcast_bad = podcasts['enabled'] and (not podcasts.get('at') or podcasts.get('blocked') or podcasts.get('fatal'))
+        podcast_bad = podcasts['enabled'] and (not podcasts.get('at') or podcasts.get('blocked')
+                                                or podcasts.get('fatal') or podcasts['pine_attention'])
+        title_waiting = sum(r['status'] == 'waiting' for r in rows)
         profile_view = self.manager.public()
         active_bo = next((p['id'] for p in profile_view['profiles'] if p['kind']=='bookorbit' and p['active']),None)
         scope = bookorbit_scope.public(self, profile_id=active_bo)
         self.publish_changed('status.json', {'paused': paused, 'last_cycle': last.get('at'), 'blocked': issues, 'books': rows,
             'summary': {'mapped': last.get('mapped', len(rows)), 'ebooks': ebooks.get('mapped', 0),
-                'blocked': len(issues), 'waiting': last.get('waiting', 0),
+                'blocked': len(issues), 'waiting': title_waiting,
                 'healthy': not (issues or fatal or disabled_reason or paused or podcast_bad),
                 'podcasts_blocked': len(podcasts.get('blocked', [])) if podcasts['enabled'] else 0},
-            'last_run': last, 'podcasts': podcasts, 'admin': {'paused': paused, 'reason': disabled_reason or fatal},
+            'last_run': {k:v for k,v in last.items() if k != 'sync70'}, 'sync70': receipt,
+            'podcasts': podcasts, 'admin': {'paused': paused, 'reason': disabled_reason or fatal},
             'ebook_imports': public_ebook_imports(import_report),
             'schedule': self.schedule.public(), 'series_organizer': self.schedule.organizer_status(),
             'bookorbit_scope': scope,
@@ -923,12 +934,15 @@ def public_review(ident, record):
             'expires_at': record.get('expires_at')}
 
 
-def public_podcasts(value, config, paused):
+def public_podcasts(value, config, paused, *, bridge=None):
     allowed = ('id', 'title', 'show', 'position', 'reason')
     episodes = []
-    for row in value.get('episodes', []):
-        if not isinstance(row, dict): continue
+    participant_scope = podcast_guard71.publish(value,config,bridge)
+    for row in podcast_guard71.projected(value):
         item = {key: copy.deepcopy(row[key]) for key in allowed if key in row}
+        duration = row.get('duration')
+        if type(duration) in (float, int) and 0 < duration <= 31*86400:
+            item['duration'] = duration
         if isinstance(row.get('delivery_lookup'), str) and re.fullmatch('[a-f0-9]{64}', row['delivery_lookup']):
             item['delivery_lookup'] = row['delivery_lookup']
         if row.get('can_retry_conflict') is True:
@@ -983,6 +997,7 @@ def public_podcasts(value, config, paused):
             # Only fixed reason codes cross this boundary; exceptions can carry
             # feed URLs or provider credentials and must not reach the dashboard.
             reasons = {
+                'metadata_repair_pending': 'Eine PinePods-Medienkorrektur wartet auf Bestätigung. Der Hörstand bleibt geschützt.',
                 'media_check_scheduled': 'Die Dateiprüfung ist für das nächste Medienwartungsfenster vorgemerkt.',
                 'feed_missing': 'PinePods führt keinen Podcast unter dieser Feed-Adresse. Über „Folge prüfen“ kannst du eine vorhandene Ausgabe vergleichen.',
                 'feed_ambiguous': 'Der Podcast ist in PinePods nicht eindeutig zugeordnet.',
@@ -1005,11 +1020,20 @@ def public_podcasts(value, config, paused):
                 item['pine_reason'] = 'Der Abgleich mit PinePods benötigt eine Prüfung; diese Folge bleibt gesperrt.'
             elif pine_status == 'joining':
                 item['pine_reason'] = 'Die vorhandenen Fortschritte werden vor der Aufnahme von PinePods geprüft.'
+        if row.get('item_blocked') or sync70.podcast_issue(item):
+            item['item_blocked'] = True
+        if row.get('item_blocked') and item['status'] in ('ok','synced','unchanged'):
+            item['status']='blocked'
+        if row.get('pine_reason_code') == podcast_guard71.REASON:
+            item.update(can_review=False,can_edit_status=False)
         if paused:
-            item['item_blocked'] = item['status'] == 'blocked'
+            item['item_blocked'] = item.get('item_blocked',False) or item['status'] == 'blocked'
             item['status'] = 'paused'
+        if participant_scope.get('applied') and not paused and item.get('status') in ('ok','synced'):
+            item['receipt71'] = podcast_guard71.receipt(participant_scope,item)
         episodes.append(item)
     return dict(enabled=config.get('enabled') is True, paused=paused, at=value.get('at'),
+        participants71=participant_scope,
         file_checks_pending=value.get('file_checks_pending') if type(value.get('file_checks_pending')) is int else None,
         mapped=value.get('mapped', 0), waiting=value.get('waiting', 0), synced=value.get('synced', 0),
         blocked=[{k: copy.deepcopy(row[k]) for k in ('id', 'title', 'reason') if k in row}
@@ -1021,6 +1045,7 @@ def public_podcasts(value, config, paused):
         primary_source=config.get('primary_source', 'auto'),
         pine_status_only=sum(row.get('pine_mode') == 'status_only' and row.get('pine_status') == 'enrolled' for row in episodes),
         pine_waiting=sum(row.get('pine_status') == 'waiting' for row in episodes),
+        pine_attention=sum(row.get('pine_status') == 'waiting' and sync70.podcast_issue(row) for row in episodes),
         pine_enrolled=sum(row.get('pine_status') == 'enrolled' for row in episodes),
         pine_joining=sum(row.get('pine_status') == 'joining' for row in episodes),
         pine_blocked=sum(row.get('pine_status') == 'blocked' for row in episodes))

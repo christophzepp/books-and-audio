@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 import series_listenarr as n
 import series22_library as media_library
 from series22 import DEFAULTS, get, log, put, records, save
-from series22_rules import binding, check_chapters, digest, existing_layout, lookup, plan, render
+from series22_rules import binding, check_chapters, digest, existing_layout, lookup, plan, prior_decision, render
 
 FIELDS = ('id', 'series', 'seriesNumber', 'season', 'seasonNumber', 'seriesMemberships',
           'seriesAsin', 'asin', 'title', 'subtitle', 'authors', 'basePath', 'format',
@@ -54,7 +54,7 @@ class Reservations:
             self.add(key, book['basePath'])
             if not book.get('series'):
                 continue
-            override = rows.get(key, {}).get('decision')
+            override = prior_decision(rows.get(key, {}))
             try:
                 existing = existing_layout(book, config, override, peers=self.peers)
                 if existing:
@@ -84,7 +84,7 @@ class Reservations:
                         pass
                     target = render(book, config, None)
                 else:
-                    target = render(book, config, override)
+                    target = plan(book, config, override) if override else render(book, config)
                 self.add(key, target)
                 folder = n.identity(target.relative_to(n.ROOT).parts[0])
                 rid = n.primary_series_asin(book)
@@ -296,6 +296,8 @@ def reconcile(api, db, ctx):
                    series=str(book.get('series') or '')[:250], source=book['basePath'],
                    fileCount=book.get('fileCount'), version=version, book=metadata(book),
                    signature=signature, first=old.get('first', now), last=now)
+        if old.get('decision'):
+            row['decision'] = prior_decision(old)
         rows[key] = row
         if row.get('postcheck') and row['source'] == row['postcheck']['target']:
             if old['state'] != 'conflict' or old.get('retry'):

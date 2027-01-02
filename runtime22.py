@@ -34,10 +34,19 @@ def pressure(root=Path('/sys/fs/cgroup')):
         return {"busy":False}
 
 
+def night_summary(ops):
+    # Same read model as /api/modules. No labels, individual jobs, paths or private decisions.
+    import overview70
+    data = overview70.status(ops)
+    result = {k:data[k] for k in ("host", "current", "at", "counts", "waiting", "host_jobs") if k in data}
+    result["context"] = overview70.describe(result)
+    return result
+
+
 def local_context(ops,task):
     area=task.split(".")[0]
     if area=="maintenance":
-        return {"title":"Wartungsplan","context":str(ops.get("timeline",{}).get("decisions",{}))[:1800]}
+        return {"title":"Wartungsplan","context":night_summary(ops)["context"]}
     if area in ("music","series"):
         return {"module":area,"context":str([r["action"]+" "+r["state"] for r in ops.journal(area+"22",limit=12)])}
     try:
@@ -56,13 +65,17 @@ def context(ops):
          "seal":lambda text:ops.encode(text).decode("ascii"),"unseal":lambda text:ops.decode(text.encode("ascii")),
          "ai_context":lambda task:local_context(ops,task),"ai_busy":lambda:pressure()["busy"],
          "mcp_tools":{"module_status":("Lokale Prozessübersicht",lambda:ops.get("processes",{})),
-                      "night_status":("Wartungsentscheidungen",lambda:ops.get("timeline",{}))}}
+                      "night_status":("Wartungsentscheidungen",lambda:night_summary(ops))}}
     def invoke(task,payload):
         from ai22 import invoke as run
         return run(task,payload,ctx)
     def scoped(task,payload,service):
         from ai22 import invoke as run
         return run(task,payload,ctx,service=service)
+    def incident(task,payload,case_scope):
+        from ai22 import invoke as run
+        return run(task,payload,ctx,case_scope=case_scope)
+    ctx['ai_incident']=incident
     ctx['ai_scoped']=scoped
     def allow(night=False):
         if pressure()["busy"] or not media_allowed(ctx,night):

@@ -179,24 +179,8 @@ def _confirm(pine, remote, row, direction, goal, snapshot, event, now, store, jo
 
 def _index(report, bridge):
     """Do not bypass a pending/blocked local episode, even via the second server."""
-    blocked = set()
-    for e in report['episodes']:
-        if (e.get('progress_status') in ('unchanged','synced') and
-                e.get('pine_status')=='enrolled' and e.get('pine_mode')!='status_only'):
-            continue
-        blocked.add(e.get('delivery_lookup'))
-        # A reviewed episode may have a new URL. Protect its stable personal
-        # ID as well when the regular coordinator has stopped it for review.
-        if e.get('id'):
-            key = e['id']
-            for record, section, field in ((key,'pine_raw','native_episode_id'),
-                    ('_pine_transition:'+key,'route','native_episode_id'),
-                    ('_pine_alias:'+key,'target','episode_id')):
-                saved = bridge.load(record) or {}
-                native = (saved.get(section) or {}).get(field)
-                if type(native) is int:
-                    blocked.add(native)
-    return blocked
+    from podcast_guard71 import restrictions
+    return restrictions(report,bridge)
 
 
 def _key(event):

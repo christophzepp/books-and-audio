@@ -63,6 +63,14 @@ window.BAai22 = async function (root, call, focusTask) {
   const modes={hint:'Hinweis',review:'Freigabe',auto:'Begrenzte Automatik'};
   const selections={inherit:'Bereich übernehmen',own:'Eigene Auswahl',off:'KI aus'};
   const title={
+    'video.probe':'Videodatei prüfen','video.remux':'Container und Spuren','video.replace':'Ersatzdatei prüfen',
+    'video.catalog':'Videokatalog und Bibliothek','video.subtitles':'Untertitel',
+    'music.quality':'Audioqualität und Defekte','music.import':'Importsperren',
+    'series.numbering':'Staffeln und Folgennummern','books.catalog':'Katalogabgleich und Wachstum',
+    'maintenance.repair':'Probleme und Reparaturen','maintenance.server':'Serverdiagnose',
+    'maintenance.snapraid':'SnapRAID und Schutzsperren','maintenance.kopia':'Kopia-Sicherungsnachweis',
+    'maintenance.docker':'Containerereignisse','maintenance.ntfy':'ntfy-Zustellung',
+    'maintenance.outcome':'Ergebnis einer Reparatur',
     'music.match':'Ausgabe und Tracks','music.metadata':'Tags und Titelliste','music.gaps':'Kataloglücken',
     'music.second':'Unabhängige Zweitmeinung','music.discard':'Doppelte Arbeitskopien aussondern',
     'music.importarr':'Importarr · Fehlgeschlagene Zuordnung',
@@ -109,6 +117,16 @@ window.BAai22 = async function (root, call, focusTask) {
   }
   const providerName=id=>state.profiles[id]?.name||'Entfernt';
   const display=t=>t?providerName(t.profile)+' · '+t.model:'Nicht zugewiesen';
+  const roles={primary:'Bevorzugt',fallback:'Ersatz',second:'Zweitmeinung'};
+  const sources={provider:'Anbieter',estimate:'Schätzung',reserved:'Reservierung',unknown:'Unbekannt',
+    cache:'Cache',blocked:'Keine Anfrage',legacy:'Älterer Betrag ohne Preisbeleg'};
+  const statusLabel=s=>({ok:'Erfolgreich',cache:'Cache',running:'Läuft',ready:'Konfiguriert',off:'Aus'})[s]||state.errors[s]||s;
+  const money=n=>Number.isFinite(n)?n.toLocaleString('de-DE',{maximumSignificantDigits:6}):'Unbekannt';
+  const cost=r=>r.basis==='unknown'?'Unbekannt':r.basis==='blocked'?'–':money(r.cost);
+  const total=r=>r.unknown?(r.cost?money(r.cost)+' erfasst · ':'')+'Kosten unbekannt bei '+r.unknown+
+    (r.unknown===1?' Anfrage':' Anfragen'):money(r.cost);
+  const saving=r=>!r.cache?'–':r.saved_tokens.toLocaleString('de-DE')+' Tokens · '+
+    (r.avoided_unknown===r.cache?'Betrag unbekannt':money(r.avoided)+(r.avoided_unknown?' · teilweise unbekannt':''));
   const granted=(grants,t)=>!!t && grants.some(g=>g.profile===t.profile && g.model===t.model &&
     g.revision===state.profiles[t.profile]?.revision);
   function target(p, label, t, grants=null, locked=false) {
@@ -222,6 +240,70 @@ window.BAai22 = async function (root, call, focusTask) {
     caps();
   }
 
+  function health(){
+    const box=panel(root,'Funktionsprüfung je KI-Aufgabe');
+    help(box,'Eine konfigurierte Verbindung hat die Modellprüfung bestanden. Die Spalten für Betrieb und Funktionstest zeigen getrennt, wann die Aufgabe tatsächlich lief. Der Test wird erst nach Vorschau und Bestätigung gestartet.');
+    const filter=select(box,'Anzeigen',{all:'Alle Aufgaben',issue:'Offen oder unvollständig',error:'Letzter Aufruf fehlerhaft',untested:'Noch kein aktueller Test'},'all');
+    const list=e(box,'div');
+    function render(){
+      list.replaceChildren();
+      const recent=r=>r?statusLabel(r.status)+' · '+date(r.at):'Noch kein Aufruf';
+      const rows=[];
+      for(const [task,h] of Object.entries(state.health69)){
+        const o=state.tasks[h.owner];
+        const stale=h.check&&h.check.revision!==o.revision;
+        if(filter.value==='issue'&&h.code==='ready'&&h.routes.every(t=>t.code==='ready'&&
+           ((t.priced&&t.limited)||state.profiles[t.profile]?.local)))continue;
+        if(filter.value==='error'&&(!h.live||['cache','ok','running'].includes(h.live.status)))continue;
+        if(filter.value==='untested'&&!stale&&h.check?.status==='ok')continue;
+        const notes=[...new Set(h.routes.flatMap(t=>t.code!=='ready'?[roles[t.role]+' · '+statusLabel(t.code)]:
+          state.profiles[t.profile]?.local?[]:[!t.priced&&'Kein Preis hinterlegt',!t.limited&&'Kein Kostenlimit'].filter(Boolean)))];
+        rows.push([state.areas[task.split('.')[0]],title[task],display(o.effective),
+          (h.owner!==task?'Wie '+title[h.owner]+' · ':'')+(notes.join(' · ')||statusLabel(h.code)),
+          recent(h.live),recent(h.check)+(stale?' · ältere Version':''),td=>button(td,'Prüfen',()=>{
+            selected=task;area=task.split('.')[0];tab='tasks';draw();
+          })]);
+      }
+      table(list,['Bereich','Aufgabe','Anbieter und Modell','Konfiguration','Betrieb','Funktionstest',''],rows);
+    }
+    filter.onchange=render;
+    render();
+  }
+  function diagnostics(task,h){
+    const box=panel(root,'Funktionsprüfung · '+title[task]);
+    if(h.owner!==task)help(box,'Der Test und die Ergebnisse beziehen sich auf die übergeordnete Aufgabe „'+title[h.owner]+'“.');
+    if(h.routes.length)table(box,['Ziel','Verbindung','Status','Modellpreis','Limit'],h.routes.map(r=>[
+      roles[r.role],display(r),statusLabel(r.code),r.priced?'Hinterlegt':'Unbekannt',r.limited?'Aktiv':'Keines']));
+    else help(box,'Für diese Aufgabe ist kein Modell ausgewählt.');
+    const recent=[['Letzter Aufruf',h.live],['Letzte Anbieterantwort',h.success],['Letzter Fehler',h.failure],['Funktionstest',h.check]];
+    if(recent.some(([,r])=>r))table(box,['Verlauf','Zeit','Ziel','Ergebnis','Dauer','Kosten'],recent.filter(([,r])=>r).map(([label,r])=>[
+      label,date(r.at),display(r),statusLabel(r.status)+(r.revision!==state.tasks[h.owner].revision?' · ältere Version':''),r.latency+' ms',cost(r)]));
+    if(!h.usable)return;
+    help(box,'Der Test verwendet ein erfundenes Beispiel. Er prüft die gespeicherte Anweisung und das Antwortformat. Er ruft keine Werkzeuge auf und verändert weder den Bestand noch Freigaben. Anfragen einschließlich Ersatz und Zweitmeinung können Kosten verursachen.');
+    const bar=actions(box), output=e(box,'div');
+    const show=button(bar,'Funktionstest vorbereiten',async()=>{
+      output.replaceChildren();
+      const r=await call('check69.preview',{task});
+      help(output,r.system);e(output,'pre',JSON.stringify(r.data,null,2));
+      for(const t of r.routes)help(output,roles[t.role]+' · '+t.provider+' · '+t.model+' · '+(t.local?'lokal':'extern'));
+      if(!r.routes.some(t=>t.role!=='second')){help(output,'Kein Ziel für diese Daten freigegeben.');return;}
+      const run=button(actions(output),'Funktionstest jetzt ausführen',async()=>{
+        show.disabled=true;
+        try{
+          const result=await call('check69.run',{task,preview_id:r.preview_id,confirmed:true});
+          run.remove();
+          for(const answer of [result,result.second].filter(Boolean)){
+            e(output,'strong',(answer.ok?'Antwort geprüft':'Prüfung fehlgeschlagen')+
+              (answer.model?' · '+answer.provider+' · '+answer.model:''));
+            help(output,answer.reason);
+            if(answer.basis)help(output,(answer.tokens||0)+' Tokens · '+sources[answer.basis]+' · '+cost(answer));
+          }
+          if(result.warning)help(output,result.warning);
+          button(actions(output),'Prüfstatus neu laden',reload);
+        }finally{show.disabled=false;}
+      },true);
+    });
+  }
   function tasks(){
     const p=panel(root,'Aufgaben und Modelle');
     const row=grid(p), selectArea=select(row,'Bereich',state.areas,area);
@@ -237,10 +319,12 @@ window.BAai22 = async function (root, call, focusTask) {
       const o=state.tasks[k];
       const base=k.split('.').slice(0,2).join('.'),shared=k!==base&&o.selection==='inherit';
       return [title[k],shared?'Wie '+title[base]:selections[o.selection], display(o.effective),granted(shared?state.tasks[base].grants:o.grants,o.effective)?'Ja':'Aus',
-        modes[o.mode], td=>button(td,'Einstellen',()=>{selected=k; draw();})];
+        modes[shared?state.tasks[base].mode:o.mode], td=>button(td,'Einstellen',()=>{selected=k; draw();})];
     }));
     if(!selected) return;
     const task=selected, o=state.tasks[task];
+    const diag=state.health69?.[task];
+    if(diag)diagnostics(task,diag);
     if(task==='music.discard'&&state.discard){
       const d=state.discard, box=panel(root,'Löschberechtigung für doppelte Arbeitskopien');
       help(box,'Nur geprüfte, ungebundene Kopien auf der NVMe sind zugelassen. Eine identische aktive Kopie bleibt erhalten. Die Wartung prüft die Dateien erneut. Originale, Bibliotheken und Hörstände bleiben unberührt.');
@@ -260,14 +344,19 @@ window.BAai22 = async function (root, call, focusTask) {
     const scoped=task.split('.').length===3;
     const source=select(settings,'Vererbung',scoped?{...selections,inherit:'Gesamte übergeordnete Aufgabe übernehmen'}:selections,o.selection);
     if(scoped) help(box,'Bei Vererbung gelten alle Einstellungen und Freigaben der übergeordneten Aufgabe. Für abweichende Regeln „Eigene Auswahl“ wählen.');
-    const mode=select(settings,'Entscheidung',modes,o.mode);
+    const mode=select(settings,'Entscheidung',diag?.incidentOnly?{hint:modes.hint}:modes,diag?.incidentOnly?'hint':o.mode);
+    if(diag?.incident)help(box,'Die Bewertung eines Problems erfordert die Datenart „Diagnose, Hinweise und Status“. Sie gibt ausschließlich Hinweise und verwendet keine Werkzeuge.');
     help(box,'Die KI kann nur vorhandene Kandidaten vorschlagen. Ausnahmen bleiben prüfpflichtig. Konten, Hörstände und Dateien werden durch den KI-Test nie geändert.');
     const chooser=e(box,'div');
     let primary;
     function route(){
       chooser.replaceChildren();
       const inherited=source.value==='inherit';
-      primary=source.value==='off'?null:target(chooser,'Bevorzugtes Ziel',inherited?state.defaults[area]:o.target,o.grants,inherited);
+      if(scoped&&inherited){
+        const base=task.split('.').slice(0,2).join('.');
+        primary=null;
+        help(chooser,'Übernommen von „'+title[base]+'“ · '+display(state.tasks[base].effective));
+      }else primary=source.value==='off'?null:target(chooser,'Bevorzugtes Ziel',inherited?state.defaults[area]:o.target,o.grants,inherited);
     }
     route(); source.onchange=route;
     e(box,'h4','Ersatzreihenfolge');
@@ -292,7 +381,7 @@ window.BAai22 = async function (root, call, focusTask) {
     for(const [k,v] of Object.entries({temperature:'Temperatur',tokens:'Ausgabetokens',batch:'Max. Einträge',
       wait:'Wartezeit gesamt (s)',rounds:'Max. Werkzeugabfragen'})) params[k]=field(controls,v,o[k],'number');
     const stream=field(controls,'Streaming verwenden',o.stream,'checkbox');
-    const choices=Object.fromEntries(state.mcp.allowed.map(k=>[k,state.mcp.catalog[k]?.label||k]));
+    const choices=diag?.incidentOnly?{}:Object.fromEntries(state.mcp.allowed.map(k=>[k,state.mcp.catalog[k]?.label||k]));
     if(Object.keys(choices).length) e(box,'h4','Zusätzliche interne Diagnosen');
     const toolList=checks(box,choices,o.tools);
     const bar=actions(box);
@@ -314,6 +403,7 @@ window.BAai22 = async function (root, call, focusTask) {
       table(history,['Version','Datum','Anweisung',''],r.entries.map(h=>[h.revision,date(h.at),h.instruction,
         td=>button(td,'In Entwurf übernehmen',()=>{instruction.value=h.instruction;})]));
     });
+    if(diag?.incidentOnly)return;
     const test=panel(root,'Vorschau der gespeicherten Aufgabe');
     help(test,'Für den Test werden nur die Daten aus der Vorschau verwendet. Die Aufgabe bleibt ohne Wirkung auf die Medienbibliothek.');
     const bar2=actions(test), output=e(test,'div');
@@ -323,6 +413,7 @@ window.BAai22 = async function (root, call, focusTask) {
       const r=await call('preview',{task,data:sample?state.sample:undefined});
       if(r.empty) {help(output,'Für diese Aufgabe liegen keine aktuellen Daten vor.');return;}
       help(output,r.system); e(output,'pre',JSON.stringify(r.data,null,2));
+      if(r.limited71)help(output,'Eingeschränkte Vorschau. Die Diagnosewerte der Wartung sind für diese Aufgabe nicht freigegeben.');
       payload=sample?state.sample:undefined; preview_id=r.preview_id;
       run.disabled=false;
     }
@@ -450,8 +541,18 @@ window.BAai22 = async function (root, call, focusTask) {
     const box=panel(root,'Kosten für alle Aufgaben');
     help(box,'UTC · 0 deaktiviert die jeweilige Grenze. Modellpreise und Anbieterbeträge müssen in derselben Währung vorliegen. Kontolimits beim Anbieter bleiben maßgeblich.');
     const form=grid(box);
-    const day=field(form,'Heute '+b.spentDay.toFixed(5)+' · Tageslimit',b.day,'number');
-    const month=field(form,'Diesen Monat '+b.spentMonth.toFixed(5)+' · Monatslimit',b.month,'number');
+    const day=field(form,'Tageslimit',b.day,'number');
+    const month=field(form,'Monatslimit',b.month,'number');
+    if(b.usageDay){
+      table(box,['Zeitraum','Anbieterbetrag','Schätzung','Reserviert','Ohne Beleg','Angerechnet','Limit','Cache-Treffer','Geschätzt vermieden'],
+        [['Heute',b.usageDay,b.spentDay,b.day],['Diesen Monat',b.usageMonth,b.spentMonth,b.month]].map(([label,r,n,limit])=>[
+          label,money(r.provider),money(r.estimate),money(r.reserved),money(r.legacy),total({...r,cost:n}),
+          limit?money(limit):'Keines',r.cache,saving(r)]));
+      help(box,'Zum Limit zählen auch offene Reservierungen. Unbekannte Beträge sind in der Summe unberücksichtigt. Die Cache-Schätzung verwendet die ursprüngliche Antwort und ist keine Gutschrift.');
+      table(box,['Verbindung','Heute angerechnet','Tageslimit','Verbleibend'],Object.values(state.profiles).map(p=>[
+        p.name,total({cost:p.spentDay,unknown:b.unknownByProfile?.[p.id]}),p.daily?money(p.daily):'Keines',
+        p.daily?money(Math.max(0,p.daily-p.spentDay)):'–']));
+    }
     help(box,'Pro Million Tokens. Bei 0 oder ohne Modellpreis gilt der Höchstpreis der Verbindung. Ohne Preis können externe Anfragen bei aktivem Budget gesperrt werden.');
     const prices=new Set(), rows=e(box,'div');
     function row(rate={}){
@@ -477,24 +578,25 @@ window.BAai22 = async function (root, call, focusTask) {
   }
   function history(){
     budgets();
-    const sources={provider:'Anbieter',estimate:'Schätzung',reserved:'Reservierung',unknown:'Preis fehlt',cache:'Cache'};
-    const receipts=new Map((state.budget46?.receipts||[]).map(r=>[r.id,r]));
-    const basis=a=>sources[receipts.get(a.id)?.basis]||(a.status==='cache'?'Cache':a.status==='running'?'Reservierung':'–');
-    table(panel(root,'Letzte sieben Tage'),['Aufgabe','Verbindung','Modell','Versuche','Fehler','Tokens','Kosten'],
-      state.totals.map(a=>[title[a.task]||a.task,providerName(a.profile),a.model,a.attempts,a.failures,a.tokens,a.cost.toFixed(5)]));
+    const previous=new Map((state.budget46?.receipts||[]).map(r=>[r.id,r.basis]));
+    const attempts=state.attempts.map(a=>({...a,basis:a.basis||previous.get(a.id)||(a.status==='cache'?'cache':'unknown')}));
+    table(panel(root,'Letzte sieben Tage'),['Aufgabe','Verbindung','Modell','Versuche','Fehler','Tokens','Anbieterbetrag','Schätzung','Reserviert','Gesamt','Cache','Geschätzt vermieden'],
+      state.totals.map(a=>[title[a.task]||a.task,providerName(a.profile),a.model,a.attempts,a.failures,a.tokens,
+        money(a.provider),money(a.estimate),money(a.reserved),total(a),a.cache,saving(a)]));
     table(panel(root,'Letzte 100 Versuche'),['Zeit','Aufgabe','Verbindung','Modell','Grund','Ergebnis','ms','Tokens','Kosten','Beleg'],
-      state.attempts.map(a=>[date(a.at),title[a.task]||a.task,providerName(a.profile),a.model,
-        a.route.startsWith('fallback:')?'Ersatz · '+(state.errors[a.route.slice(9)]||a.route.slice(9)):a.route,
-        state.errors[a.status]||a.status,a.latency,a.tokens,a.cost.toFixed(5),basis(a)]));
+      attempts.map(a=>[date(a.at),title[a.task]||a.task,providerName(a.profile),a.model,
+        a.route?.startsWith('fallback:')?'Ersatz · '+statusLabel(a.route.slice(9)):
+          a.route?.startsWith('check69.')?'Funktionstest · '+(roles[a.route.slice(8)]||a.route.slice(8)):roles[a.route]||a.route,
+        statusLabel(a.status),a.latency,a.tokens,cost(a),sources[a.basis]||'–']));
   }
   function draw(){
     root.replaceChildren();
     if(root.isConnected!==false&&!root.closest?.('[hidden]'))window.BAsetMcpCount?.(state.mcp.requests.length);
     const nav=actions(root);
-    for(const [id,label] of Object.entries({tasks:'Aufgaben',profiles:'KI-Anbieter',reviews:'Vorschläge · '+state.pending,mcp:'Werkzeuge · '+state.mcp.requests.length,history:'Verbrauch und Fehler'}))
+    for(const [id,label] of Object.entries({tasks:'Aufgaben',...(state.health69?{health:'Funktionsprüfung'}:{}),profiles:'KI-Anbieter',reviews:'Vorschläge · '+state.pending,mcp:'Werkzeuge · '+state.mcp.requests.length,history:'Verbrauch und Fehler'}))
       button(nav,label,()=>{tab=id;draw();},id===tab);
     button(nav,'Neu laden',reload);
-    ({tasks,profiles,reviews,mcp,history})[tab]();
+    ({tasks,health,profiles,reviews,mcp,history})[tab]();
   }
   async function reload(){state=await call('state');draw();}
   state=await call('state');
@@ -502,7 +604,7 @@ window.BAai22 = async function (root, call, focusTask) {
     selected=focusTask;
     area=focusTask.split('.')[0];
   }
-  if(!Object.keys(state.profiles).length) tab='profiles';
+  if(!Object.keys(state.profiles).length&&!selected) tab='profiles';
   if(window.BAopenMediaTools23)tab='mcp';
   draw();
 };

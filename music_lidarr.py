@@ -1,6 +1,8 @@
 """Lidarr v1 and SABnzbd. Never clear a queue item as a side effect of import."""
 
+from datetime import datetime
 import json
+import math
 from pathlib import Path
 import re
 import time
@@ -10,6 +12,84 @@ import requests
 
 from music_activation53 import intake_formats
 from music_audio import IMPORT_AUDIO as AUDIO, RULE, Retry, Review, digest, norm, relative
+
+
+def _epoch71(value):
+    """Lidarr sends ISO-8601 dates. Never infer a timezone for an ambiguous date."""
+    try:
+        if isinstance(value, str):
+            instant = datetime.fromisoformat(value.removesuffix('Z') + ('+00:00' if value.endswith('Z') else ''))
+            if instant.tzinfo is None:
+                raise ValueError
+            value = instant.timestamp()
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError
+        return value
+    except (ValueError, OverflowError, OSError):
+        raise Review('Lidarr-Zeitbeleg nicht eindeutig') from None
+
+
+def command_evidence71(job, cmd):
+    """Missing fields on older endpoints are allowed. Contradictions never are."""
+    if (cmd.get('id') != job.get('command') or cmd.get('name', 'ManualImport') != 'ManualImport'):
+        raise Review('Lidarr-Auftragskennung oder Auftragstyp weicht ab')
+    expected = job.get('body') or {}
+    actual = cmd.get('body')
+    if actual is not None:
+        if not isinstance(actual, dict) or any(
+            key in actual and key in expected and actual[key] != expected[key]
+            for key in ('name', 'importMode', 'replaceExistingFiles')
+        ):
+            raise Review('Lidarr-Auftrag entspricht nicht der Übermittlung')
+        if 'files' in actual:
+            def files(body):
+                seq = body.get('files')
+                if not isinstance(seq, list) or not seq or any(
+                    not isinstance(item, dict) or not isinstance(item.get('path'), str) or not item['path']
+                    for item in seq
+                ):
+                    raise Review('Unvollständige Lidarr-Dateiliste')
+                result = {item['path']: item for item in seq}
+                if len(result) != len(seq):
+                    raise Review('Doppelte Lidarr-Dateipfade')
+                return result
+            original, received = files(expected), files(actual)
+            if any(item.get('downloadId') not in (None, '', original.get(path, {}).get('downloadId'))
+                   for path, item in received.items()):
+                raise Review('Unerwartete Lidarr-Downloadverknüpfung')
+            if original.keys() != received.keys() or any(
+                key in item and key in original[path] and item[key] != original[path][key]
+                for path, item in received.items()
+                for key in ('albumId', 'artistId', 'albumReleaseId', 'trackIds', 'disableReleaseSwitching')
+            ):
+                raise Review('Lidarr-Dateien oder Ziel stimmen nicht mit dem Versand überein')
+    # Preserve the order of every known clock reading. Allow second precision
+    # and a small clock difference between containers, never a previous run.
+    start = _epoch71(job['sent_at']) if job.get('sent_at') is not None else 0
+    known = job.get('command_clock71') or {}
+    for field in ('queued', 'started', 'ended'):
+        value = cmd.get(field)
+        if value is None:
+            value = known.get(field)
+        if value is None:
+            continue
+        observed = _epoch71(value)
+        if field in known and abs(_epoch71(known[field]) - observed) > 2:
+            raise Review('Lidarr-Auftragsliste und Detailzeit widersprechen sich')
+        if observed + 2 < start or observed > time.time() + 2:
+            raise Review('Lidarr-Auftragszeit widerspricht dem Versand')
+        if field != 'ended':
+            start = max(start, observed)
+        else:
+            return start, observed
+    return start, time.time()
+
+
+def _history71(event, bounds):
+    if event.get('date') is None:
+        return True
+    when = _epoch71(event['date'])
+    return bounds[0] - 2 <= when <= bounds[1] + 2
 
 
 def origin(value):
@@ -273,7 +353,8 @@ class Lidarr:
         row = job['row']
         plan = job['plan']
         cmd = self.get('command/' + str(positive(job['command'])))
-        if cmd['id'] != job['command'] or cmd['status'] != 'completed':
+        bounds = command_evidence71(job, cmd)
+        if cmd['status'] != 'completed':
             if cmd['status'] in ('started', 'queued'):
                 return False
             raise Review('Lidarr-Auftrag nicht erfolgreich abgeschlossen')
@@ -284,25 +365,30 @@ class Lidarr:
         mapped = {t['id']: t.get('trackFileId') for t in tracks}
         paths = {f['id']: f['path'] for f in files}
         receipt = {}
+        timestamped = bool(job.get('sent_at') and (job.get('command_clock71') or
+                           any(cmd.get(k) is not None for k in ('queued', 'started', 'ended'))))
         for item, submitted in zip(plan['actions'], job['body']['files'], strict=True):
             fid = mapped.get(item['track'])
             if not fid or fid not in paths or fid == item['old_id']:
                 return False
             relative(paths[fid], self.cfg['library'])
             receipt[str(item['track'])] = {'id': fid, 'path': paths[fid]}
-            if not any(
-                h.get('eventType') == 'trackFileImported'
-                and h.get('trackId') == item['track']
+            events = [h for h in history if h.get('eventType') == 'trackFileImported'
+                      and h.get('data', {}).get('droppedPath') == submitted['path']]
+            if not events or not all(
+                h.get('trackId') == item['track']
                 and str(h.get('data', {}).get('fileId')) == str(fid)
                 and h.get('albumId') == row['albumId']
-                and h.get('data', {}).get('droppedPath') == submitted['path']
                 and h.get('data', {}).get('importedPath') == paths[fid]
-                for h in history
+                and _history71(h, bounds)
+                for h in events
             ):
                 return False
+            timestamped = timestamped and all(h.get('date') is not None for h in events)
         if job.get('receipt') and receipt != job['receipt']:
             return False
         job['receipt'] = receipt
+        job['time71'] = 'checked' if timestamped else 'partial'
         if plan.get('takeout_upgrade'):
             from imports24_upgrade import receipt as check_takeout
 
@@ -313,15 +399,22 @@ class Lidarr:
             check_library_receipt(self.cfg, job)
         return True
 
-    def recover(self, body):
+    def recover(self, body, sent_at=None, *, job=None):
         expected = sorted(f['path'] for f in body['files'])
         matches = [
-            c['id']
+            c
             for c in self.commands()
             if c.get('name') == 'ManualImport'
             and sorted(f['path'] for f in c.get('body', {}).get('files', [])) == expected
         ]
-        return positive(matches[0]) if len(matches) == 1 else None
+        if len(matches) != 1:
+            return None
+        command_id = positive(matches[0]['id'])
+        command_evidence71(dict(body=body, sent_at=sent_at, command=command_id), matches[0])
+        if job is not None:
+            job['command_clock71'] = {k: matches[0][k] for k in ('queued', 'started', 'ended')
+                                      if matches[0].get(k) is not None}
+        return command_id
 
 
 def positive(x):

@@ -116,12 +116,13 @@ class Queue(unittest.TestCase):
     def test_ai_cannot_grant_and_receives_redacted_summary(self):
         self.cfg.update(ai='review')
         self.db.put(p.CONFIG, self.cfg)
-        item = dict(self.item, reason='https://private.invalid/a password=test-secret')
+        item = dict(self.item, reason='Lesefehler https://private.invalid/a password=test-secret')
         p.observe(self.db, 'media', [item], self.cfg)
-        ai = self.ctx['ai'] = Mock(return_value={'ok': True, 'reason':'Token: test-secret', 'action':'approve'})
+        ai = self.ctx['ai_incident'] = Mock(return_value={'ok': True, 'reason':'Token: test-secret', 'action':'approve'})
         self.request('ai')
-        task, content = ai.call_args.args
-        self.assertEqual(task, 'maintenance.repair')
+        task, content, scope = ai.call_args.args
+        self.assertEqual(task, 'video.remux')
+        self.assertRegex(scope, r'^[0-9a-f]{64}$')
         for private in ('test-secret', 'private.invalid', 'fingerprint'):
             self.assertNotIn(private, json.dumps(content))
         self.assertEqual(self.row()['state'], 'review')
@@ -131,7 +132,7 @@ class Queue(unittest.TestCase):
     def test_auto_diagnosis_shares_batch_limit(self):
         self.cfg.update(ai='auto', media='auto', limit=1)
         self.db.put(p.CONFIG, self.cfg)
-        ai = self.ctx['ai'] = Mock(return_value={'ok':True, 'reason':'Analyse'})
+        ai = self.ctx['ai_incident'] = Mock(return_value={'ok':True, 'reason':'Analyse'})
         p.tick(self.ctx, threading.Event())
         ai.assert_called_once()
         self.video.execute.assert_not_called()

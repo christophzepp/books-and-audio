@@ -61,6 +61,24 @@
         add(card,'strong',[(index+1)+'.',row.artist,row.title,row.label].filter(Boolean).join(' · '));
         note(card,[Math.round(row.duration/1000)+' s',row.reason,row.receipt?.command?'Lidarr #'+row.receipt.command:''].filter(Boolean).join(' · '));
         if(z)note(card,['Ziel',z.artist,z.edition,z.disc+'.'+z.pos,z.title,'Δ '+row.delta+' ms'].join(' · '));
+        const proof=row.recognition;
+        if(proof){
+          const n=add(card,'details');
+          add(n,'summary','Erkennungsnachweise');
+          const methods={indexed:'berechnet',cached:'aus lokalem Speicher',held:'zurückgestellt',off:'aus'};
+          const external={off:'aus',cached:'gespeichert',ok:'abgefragt',backoff:'Wartezeit',error:'Fehler'};
+          const state={corrected:'Bestätigte Korrektur',ok:'Vorschlag',unknown:'nicht eindeutig',error:'Fehler',off:'aus',held:'zurückgestellt'};
+          const count=v=>Array.isArray(v)?v.length:Number.isInteger(v)?v:null;
+          if(proof.corrected)note(n,'Bestätigte Dateikorrektur berücksichtigt.');
+          if(proof.status||proof.model)note(n,['KI-Erkennung',state[proof.status]||proof.status,proof.model,
+            proof.cached?'Cachetreffer':'',proof.status==='ok'&&Number.isFinite(proof.confidence)?proof.confidence+' % Konfidenz':''].filter(Boolean).join(' · '));
+          if(proof.artist||proof.title)note(n,[proof.artist,proof.title].filter(Boolean).join(' · '));
+          if(proof.sound)note(n,['Akustischer Fingerabdruck',methods[proof.sound]||proof.sound,
+            count(proof.matches)!=null?count(proof.matches)+' Treffer':''].filter(Boolean).join(' · '));
+          if(proof.external)note(n,['AcoustID',external[proof.external]||proof.external,
+            count(proof.recordings)!=null?count(proof.recordings)+' Aufnahmen':''].filter(Boolean).join(' · '));
+          note(n,'Für die Übernahme gelten weiterhin die Dateiprüfung und die freie Zielposition in Lidarr.');
+        }
         const fix=row.match.fix;
         if(fix)note(card,'Bestätigte Korrektur · '+fix.artist+' · '+fix.title);
         if(row.match.aliases?.length)note(card,'Bestätigte Aliase · '+row.match.aliases.join(', '));

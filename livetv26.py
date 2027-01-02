@@ -432,7 +432,9 @@ class MasterCache:
         clock=time.monotonic,
         cache=CACHE_SECONDS,
         stale=STALE_SECONDS,
+        observe=None,
     ):
+        self.observe = observe
         self.ttl = cache
         self.stale = stale
         self.channels = channels
@@ -454,8 +456,12 @@ class MasterCache:
                 if not body.startswith(b"#EXTM3U") or len(body) > MAX_BYTES:
                     raise InvalidMaster("invalid selected master")
                 self.entries[slug] = (self.clock(), body)
+                if self.observe:
+                    self.observe(slug, True)
                 return body
             except Exception as exc:
+                if self.observe:
+                    self.observe(slug, False)
                 if cached and self.clock() - cached[0] <= self.stale:
                     LOG.warning(
                         "upstream unavailable for %s; using bounded stale master (%s)",
@@ -552,6 +558,7 @@ def _overview(ops, preview=False):
     result = {k: cfg[k] for k in ("enabled", "revision", "cache", "stale", "timeout")}
     result.update(
         hostEnabled=_host_enabled(),
+        streamFailures71=ops.get("services71.livetv26.streams", {}).get("count", 0),
         ready=False,
         approved=False,
         rows=[],
@@ -754,6 +761,8 @@ def listener(ops, cfg):
     def valid():
         return active.is_set() and _cfg(ops)["revision"] == cfg["revision"]
 
+    from services71 import StreamChecks
+    cache.observe = StreamChecks(ops, valid)
     server = PrivateServer(
         (bind, port), make_handler(cache, m3u(rows, cfg["selected"]), valid)
     )

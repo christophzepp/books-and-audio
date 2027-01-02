@@ -1,6 +1,7 @@
 window.BAmaintenance22=async function(root,call){
   'use strict';
-  let data,tab='tasks';
+  let data,tab=window.BAreports70?'reports':'tasks';
+  delete window.BAreports70;
   const create=(p,tag,text='',cls='')=>{const el=document.createElement(tag);el.className=cls;el.textContent=text;p.append(el);return el;};
   const help=(p,t)=>create(p,'p',t,'help');
   const grid=p=>create(p,'div','','schedule-fields');
@@ -523,27 +524,42 @@ window.BAmaintenance22=async function(root,call){
   function managed(top){
     const status=data.managed40;
     const label={'media-nightly':'NeutArr und Mediennacht','stacks-backup':'Kopia-Sicherung','snapraid-guard':'SnapRAID und Speicherwartung','storage-maintenance-retry':'Nachholprüfung'};
-    const states={idle:'Eingeplant',pending:'Start vorgemerkt',started:'Übergeben',failed:'Fehlgeschlagen',skipped:'Übersprungen',running:'Läuft',done:'Abgeschlossen'};
+    const states={idle:'Eingeplant',pending:'Start vorgemerkt',started:'Übergeben',failed:'Fehlgeschlagen',skipped:'Übersprungen',running:'Läuft',done:'Aufruf beendet'};
     create(top,'p',status.ready?(data.config.paused?'Medien pausiert · Sicherungen und Speicherwartung aktiv':'Zeitplan aktiv'):(status.connected?'Planänderung oder Sperre prüfen':'Kein aktueller Zeitplanbeleg vom Server'),status.ready?'badge good':'notice error');
     if(status.connected){
       help(top,'Rückmeldung vom '+date(status.updated)+' · Europe/Berlin');
       table(top,['Auftrag','Nächster Start','Letzter Termin','Status'],Object.entries(label).map(([k,name])=>{
         const row=status.jobs[k];
-        const text=k==='snapraid-guard'&&row.status==='done'?'Aufruf beendet':states[row.status];
+        const text=states[row.status];
         return [name,row.next?date(row.next):'–',row.last_slot?.replace('T',' ')||'–',row.enabled?text:'Pausiert oder gesperrt'];
       }));
-      const proof=status.receipt59,snap=proof?.snapraid,follow=proof?.lidarr;
+      const proof=status.receipt59||status.completion71,snap=proof?.snapraid,follow=proof?.lidarr;
+      const historical=proof?.historical===true;
+      if(Number.isFinite(proof?.checked)){
+        const seconds=data.night69?.facts?.receipt_age_seconds??Math.max(0,status.updated-proof.checked);
+        help(top,(historical?'Früherer Abschluss für diesen Termin · keine aktuelle Messung':'Letzte Messung')+
+          ' · '+date(proof.checked)+(Number.isFinite(seconds)?' · '+seconds+' s alt':''));
+      }
       if(snap){
         const result=snap.status==='synchronized'?'Abgleich bestätigt':'Bestand unverändert';
-        create(top,'p','SnapRAID · '+result+' · '+date(snap.finished),'badge good');
-        help(top,snap.equal.toLocaleString('de-DE')+' gleiche Dateien · Keine offenen Differenzen · '+snap.restarted+' Dienste wieder gestartet');
+        create(top,'p','SnapRAID · '+result+' · '+date(snap.finished),historical?'badge':'badge good');
+        help(top,snap.equal.toLocaleString('de-DE')+' gleiche Dateien · Keine offenen Differenzen bei Abschluss · '+snap.restarted+' Dienste wieder gestartet');
       }else if(status.jobs['snapraid-guard'].status==='done'){
         help(top,'Für diesen Termin fehlt ein bestätigter SnapRAID-Abschluss. Der Zeitplan allein belegt keinen Abgleich.');
       }
       if(follow){
-        const results={failed:'Fehlgeschlagen',running:'Läuft',exited:'Dienst ohne Fehler beendet oder zurückgestellt'};
-        create(top,'p','Lidarr-Dublettenprüfung · '+results[follow.status]+' · '+date(follow.finished||follow.started),
-               follow.status==='failed'?'notice error':'notice');
+        const results={failed:'Fehlgeschlagen',running:'Läuft',exited:'Beendet, Ergebnis offen',verified:'Beide Prüfschritte bestätigt',deferred:'Zurückgestellt'};
+        create(top,'p','Lidarr-Dublettenprüfung · '+(historical?'Letzter Stand · ':'')+results[follow.status]+' · '+date(follow.finished||follow.started),
+               follow.status==='failed'&&!historical?'notice error':'notice');
+        if(follow.status==='deferred'){
+          const reasons={busy:'Dienst belegt',clients_unavailable:'Download-Dienste nicht erreichbar',storage:'Speicher gesperrt',
+            backup:'Sicherung läuft',playback:'Wiedergabe aktiv',timeout:'Zeitfenster abgelaufen',snapraid:'SnapRAID aktiv',downloads:'Downloads aktiv'};
+          help(top,'Rückstellung · '+(reasons[follow.cause]||'Grund vom Dienst nicht gemeldet'));
+        }
+      }else if(snap&&!historical&&proof.lidarr_expected===false){
+        help(top,'Lidarr-Nachlauf ist nicht eingerichtet oder gesperrt.');
+      }else if(snap&&!historical&&data.night69?.facts?.lidarr_tail==='unverified'){
+        create(top,'p','Nach 15 Minuten fehlt der erwartete Beleg für den Lidarr-Nachlauf.','notice');
       }
     }
     help(top,'Die Serverkomponente von Books & Audio übernimmt die Zeitsteuerung. Ein laufender Auftrag wird durch Pausieren nicht abgebrochen. Sicherung, Speicherprüfung und Nachholversuche bleiben geschützt.');
@@ -552,6 +568,54 @@ window.BAmaintenance22=async function(root,call){
       await changes(data.config.paused?'resume':'pause');
     });
     button(bar,'Aktualisieren',render);
+  }
+  function advice69(parent){
+    const report=data.night69;
+    if(!report)return;
+    const box=create(parent,'section','','record');
+    create(box,'h3','Planprüfung und Tagesüberblick');
+    if(report.error){create(box,'p',report.error,'notice');return;}
+    const facts=report.facts||{}, daily=report.daily||{};
+    const status={verified:'bestätigt',synchronized:'synchronisiert',unchanged:'unverändert',
+      unverified:'Beleg fehlt',expired:'Nachweisfenster beendet',disabled:'pausiert',pending:'Termin offen',idle:'eingeplant',
+      started:'übergeben',running:'läuft',failed:'Fehler',skipped:'übersprungen',archived:'früherer Abschluss belegt',deferred:'zurückgestellt'};
+    const parts=[];
+    if(Number.isFinite(facts.verified))parts.push(facts.verified+' Phasen bestätigt');
+    if(Number.isFinite(facts.unresolved))parts.push(facts.unresolved+' ungeklärt');
+    if(Number.isFinite(facts.deferred))parts.push(facts.deferred+' zurückgestellt');
+    if(Number.isFinite(facts.risks))parts.push(facts.risks+' Risiken im Plan');
+    if(facts.backup)parts.push('Kopia '+(status[facts.backup]||'offen'));
+    if(facts.snapraid)parts.push('SnapRAID '+(status[facts.snapraid]||'offen'));
+    if(facts.storage)parts.push('Speicherwartung '+(status[facts.storage]||'offen'));
+    if(facts.lidarr_tail)parts.push('Lidarr-Nachlauf '+(status[facts.lidarr_tail]||'offen'));
+    if(parts.length)create(box,'p',parts.join(' · '));
+    if(facts.receipts&&facts.receipts!=='current')help(box,'Der aktuelle Phasenbericht fehlt oder ist unvollständig.');
+    function show(target,name,result){
+      target.replaceChildren();
+      create(target,'strong',name+(result?.ok&&result.model?' · '+result.model:''));
+      create(target,'p',result?.text||'Keine Bewertung verfügbar.',result?.ok?'':'notice');
+    }
+    if(daily.at)show(create(box,'div'),'Letzte automatische Auswertung vom '+date(daily.at),daily);
+    if(!report.enabled){
+      help(box,'Für KI-Hinweise unter „Probleme und Reparaturen“ den Nachtlauf aktivieren und „KI-Bewertung“ auf „Auf Anfrage“ oder „Automatisch“ stellen.');
+      return;
+    }
+    help(box,'Die Anfrage sendet freigegebene Zähler und Belege an das für die Aufgabe gewählte KI-Modell. Hinweise ändern weder Zeitplan noch Sperren.');
+    if(report.auto&&data.config.reports?.daily)help(box,'Automatische Auswertung ab '+data.config.reports.daily+' Uhr beim nächsten Prüflauf.');
+    const bar=actions(box), result=create(box,'div');
+    result.setAttribute('role','status');
+    const inputs=[];
+    for(const [action,title] of [['suggest','Zeitplan prüfen'],['summary69','Letzte 24 Stunden zusammenfassen']]){
+      inputs.push(button(bar,title,async()=>{
+        inputs.forEach(b=>b.disabled=true);
+        result.textContent='Belege werden ausgewertet …';
+        try{
+          const response=await call(action,{revision:data.revision});
+          show(result,action==='suggest'?'KI-Hinweis zum Zeitplan':'KI-Tagesüberblick',response);
+        }catch(e){result.textContent='';throw e;}
+        finally{inputs.forEach(b=>b.disabled=false);}
+      }));
+    }
   }
   function night(){
     const n=data.night36,c=data.config;
@@ -572,6 +636,7 @@ window.BAmaintenance22=async function(root,call){
       });
     }
     if(!data.managed40)execution(overview);
+    advice69(overview);
     lastNight(overview,n.protected37?.last);
     followUp62(overview,data.host?.night62);
     mediaReport62(overview,data.media62);
@@ -748,6 +813,15 @@ window.BAmaintenance22=async function(root,call){
     const cfg=data.config.reports, box=card(root,'Berichte und Kanäle'),g=grid(box);
     const daily=field(g,'Täglich',cfg.daily,'time'),weekly=field(g,'Wochenbericht (optional)',cfg.weekly,'time');
     const weekday=field(g,'Wochentag',cfg.day??0,'select',weekdays);
+    if(data.channels70?.length){
+      create(box,'h3','Letzte Zustellung je Berichtskanal');
+      help(box,'Die Annahme durch den Dienst bestätigt noch keinen Empfang auf dem Gerät. Ältere Versuche bleiben im Verlauf erhalten.');
+      const labels={sent:'Angenommen',done:'Angenommen',failed:'Abgelehnt',error:'Fehler',unknown:'Unbestätigt',timeout:'Keine Antwort'};
+      for(const row of data.channels70){
+        create(box,'p',[row.channel,row.kind,'#'+row.seq,date(row.stamp),labels[row.state]||'Offen'].filter(Boolean).join(' · '),
+               ['sent','done'].includes(row.state)?'help':'notice error');
+      }
+    }
     create(box,'h3','Musik im Bericht');
     const topics=grid(box), sections={};
     for (const [k,v] of Object.entries({imports:'Importe',artists:'Neue Künstler',playlists:'Neue Playlists',cleanup:'Bereinigungen'}))
@@ -856,7 +930,7 @@ window.BAmaintenance22=async function(root,call){
     if(data.previous)button(a,'Vorherige Konfiguration laden',async()=>{
       if(await confirmation('Vorherigen Stand wiederherstellen?','Der gespeicherte Plan einschließlich Aufgaben und Meldungen wird ersetzt. Die Planung pausiert.','Wiederherstellen'))await changes('restore');
     });
-    button(a,'KI-Hinweis',async()=>help(box,(await call('suggest')).reason));
+    advice69(box);
     const logs=card(root,'Laufbericht');
     for(const r of data.runs)create(logs,'p',date(r.stamp)+' · '+r.task+' · '+r.state+' · '+r.reason+(r.state==='unknown'?' · Auf dem Host prüfen · '+r.id:''));
     if(!data.runs.length)help(logs,'Noch keine eigenen Ausführungen in dieser Nacht.');

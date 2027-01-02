@@ -25,7 +25,7 @@ def consent(db):
 
 
 def item(prefs, key, tags, ms, *, root=None, rel=None, signature=None,
-         filename='', folder='', candidates=()):
+         filename='', folder='', candidates=(), sha256=None, pcm=None):
     artist = tags.get('artist') or tags.get('albumartist') or tags.get('album_artist') or ''
     aliases = [a for a in (tags.get('albumartist'), tags.get('album_artist')) if a and a != artist]
     entry = {
@@ -36,6 +36,8 @@ def item(prefs, key, tags, ms, *, root=None, rel=None, signature=None,
         'filename': Path(filename).name if prefs['names'] and filename else '',
         'folder': Path(folder).name if prefs['names'] and folder else '',
     }
+    if sha256:
+        entry.update(sha256=sha256, pcm=pcm)
     if prefs['audio'] and root and rel and signature:
         entry.update(root=Path(root), rel=Path(rel), signature=signature)
     return entry
@@ -65,11 +67,22 @@ def recognize(ctx, entries, *, openai_only=False, checkpoint=None):
     return result
 
 
+def _search_hint(hint):
+    """Local search terms do not count as a second independent AI prediction."""
+    correction = hint.get('correction69')
+    if not correction:
+        return hint
+    return dict(hint, artist=correction['artist'], title=correction['title'], aliases=[],
+                confirmed_aliases=[], status='corrected', model='', confidence=None, cached=False)
+
+
 def display(entry):
     """A view for the UI, never re-use model fields as a trusted path or ID."""
     keys = ('status', 'model', 'artist', 'title', 'album', 'reason', 'confidence', 'cached')
     brief = {k: entry[k] for k in keys if k in entry}
     fp = entry.get('acoustic', {})
+    brief['corrected'] = bool(entry.get('correction69'))
+    brief['external'] = fp.get('external', 'off')
     brief['sound'] = fp.get('status', 'off')
     brief['matches'] = len(fp.get('matches') or [])
     brief['recordings'] = len(fp.get('recordings') or [])
@@ -78,11 +91,12 @@ def display(entry):
 
 def description(entry):
     label = ' · '.join(v for v in (entry.get('artist'), entry.get('title'), entry.get('album')) if v)
-    return 'KI-Hinweis · ' + (label or entry.get('reason') or 'Keine sichere Erkennung')[:300]
+    prefix = 'Bestätigte Korrektur · ' if entry.get('status') == 'corrected' else 'KI-Hinweis · '
+    return prefix + (label or entry.get('reason') or 'Keine sichere Erkennung')[:300]
 
 
 def usable(entry):
-    return entry.get('status') == 'ok' and (entry.get('artist') or entry.get('title'))
+    return entry.get('status') in ('ok', 'corrected') and (entry.get('artist') or entry.get('title'))
 
 
 def names(artist):
@@ -181,14 +195,15 @@ def pipeline(db, api, ctx, row, tracks, options, checkpoint):
         inputs.append(item(
             prefs, n, tags, t.get('duration'), root=music22.DOWNLOADS, rel=rel,
             signature=ref.get('stamp'), filename=rel, folder=Path(rel).parent.name if rel else '',
-            candidates=suggestions,
+            candidates=suggestions, sha256=ref.get("sha256"), pcm=ref.get("pcm"),
         ))
     if not inputs and prefs['names'] and row.get('queueName52'):
         inputs.append(item(prefs, '0', row, 0, filename=row['queueName52']))
     if not inputs:
         return
     hints = recognize(ctx, inputs, checkpoint=checkpoint)
-    usable_hints = [h for h in hints.values() if usable(h)]
+    search = {k: _search_hint(h) for k, h in hints.items()}
+    usable_hints = [h for h in search.values() if usable(h)]
     row['recognition'] = {
         'requested': len(inputs), 'processed': sum(h.get('status') in ('unknown', 'ok') for h in hints.values()),
         'identified': len(usable_hints), 'examples': [display(h) for h in list(hints.values())[:10]],
@@ -221,12 +236,12 @@ def pipeline(db, api, ctx, row, tracks, options, checkpoint):
     if not any(c['exact'] for c in row['candidates']):
         try:
             checkpoint()
-            evidence['tracks'] = track_hints(api, artist, inputs, hints, db.config['tolerance_ms'])
+            evidence['tracks'] = track_hints(api, artist, inputs, search, db.config['tolerance_ms'])
         except ERRORS:
             evidence['catalogue_error'] = True
 
 
-def single(db, ctx, tags, ms, filename, folder, *, path=None, source=None, suggestions=()):
+def single(db, ctx, tags, ms, filename, folder, *, path=None, source=None, suggestions=(), sha256=None, pcm=None):
     from music_batch import check_window
     from music22 import DOWNLOADS
 
@@ -236,8 +251,8 @@ def single(db, ctx, tags, ms, filename, folder, *, path=None, source=None, sugge
         args.update(root=DOWNLOADS, rel=source['rel'], signature=source['stamp'])
     elif path and opts['audio']:
         args.update(root=path.parent, rel=path.name, signature=stamp(path.lstat()))
-    entry = item(opts, '1', tags, ms, filename=filename, folder=folder, candidates=suggestions, **args)
-    return recognize(ctx, [entry], checkpoint=lambda: check_window(ctx))['1']
+    entry = item(opts, '1', tags, ms, filename=filename, folder=folder, candidates=suggestions, sha256=sha256, pcm=pcm, **args)
+    return _search_hint(recognize(ctx, [entry], checkpoint=lambda: check_window(ctx))['1'])
 
 
 def catalog_matches(db, hint, ms, guard):
@@ -308,7 +323,8 @@ def detached(ctx, prefs, doc, catalog, guardfile, *, root=None, openai_only=Fals
                 continue
             chosen[key] = x
             inputs.append(item(prefs, key, x.get('tags') or {}, x.get('ms'), filename=name,
-                               folder=folder, root=root, rel=Path(folder) / child, signature=sig))
+                               folder=folder, root=root, rel=Path(folder) / child, signature=sig,
+                               sha256=x.get('sha256'), pcm=x.get('pcm')))
         if not inputs:
             continue
         if reserve and not reserve():
@@ -323,7 +339,7 @@ def detached(ctx, prefs, doc, catalog, guardfile, *, root=None, openai_only=Fals
                 continue
             yield {
                 'folder': folder, 'key': key, 'identity52': display(hint), 'review_only': True,
-                'candidates52': catalog_matches(catalog, hint, track.get('ms'), guard),
+                'candidates52': catalog_matches(catalog, _search_hint(hint), track.get('ms'), guard),
                 'path': track['path'],
             }
 
@@ -344,7 +360,8 @@ def staged(db, api, ctx, row, path, *, explicit=False):
     proof = row['proof']
     tags = proof['tags']
     ms = round(1000 * proof['samples'] / proof['rate'])
-    hint = single(db, ctx, tags, ms, row['name'], original.get('folder'), path=path)
+    hint = single(db, ctx, tags, ms, row['name'], original.get('folder'), path=path,
+                  sha256=row.get('hash'), pcm=proof.get('pcm'))
     suggestion = dict(identity=display(hint), description=description(hint), choices=[])
     potential = artists(api, db.config, [hint], monitored=not explicit)
     if len(potential) == 1 and hint.get('title'):
@@ -372,14 +389,15 @@ def direct(db, api, ctx, sources, tracks):
             rel=rel, signature=sig,
         ))
     hints = recognize(ctx, batch, checkpoint=lambda: check_window(ctx))
-    matches = artists(api, db.config, hints.values(), monitored=False)
+    search = {k: _search_hint(h) for k, h in hints.items()}
+    matches = artists(api, db.config, search.values(), monitored=False)
     songs = []
     if len(matches) == 1:
-        songs = track_hints(api, matches[0], batch, hints, db.config['tolerance_ms'])
+        songs = track_hints(api, matches[0], batch, search, db.config['tolerance_ms'])
     return {
-        'ok': any(h.get('status') in ('ok', 'unknown') for h in hints.values()),
+        'ok': any(h.get('status') in ('ok', 'unknown', 'corrected') for h in search.values()),
         'mode': 'review',
-        'reason': ' · '.join(description(v) for v in hints.values()),
-        'recognition52': [display(v) for v in hints.values()],
+        'reason': ' · '.join(description(v) for v in search.values()),
+        'recognition52': [display(v) for v in search.values()],
         'songs52': songs,
     }

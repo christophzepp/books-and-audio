@@ -72,6 +72,9 @@ def scan(db,ctx,opts):
             details['proof']=digest(proof)
             evidence=dict(bytes=proof['size'],sha256=proof['sha'],seconds=round(proof['decoded'],2),
                           streams=len(proof['streams']),repeat=proof.get('repeat',False))
+            evidence.update(check=status, duration_seconds=round(proof.get('duration',0),2),
+                            audio_tracks=[f'{s[1]}:{s[6]}:{s[4]}' for s in proof['streams']
+                                          if len(s)>6 and s[0]=='audio'][:12])
             if status=='ok':
                 state='resolved'
                 proposal='Keine weiteren Schritte'
@@ -269,4 +272,6 @@ def execute(db,ctx,opts,item):
                 return result('review','Ziel nach Austausch geändert')
             remember(db,key,dict(receipt['proof'],stamp=stamp(os.fstat(fd)),size=os.fstat(fd).st_size,
                                  status='ok',sha=receipt['sha']))
+            reply.update(performed=True,evidence=dict(check="ok",bytes=os.fstat(fd).st_size,
+                         seconds=round(receipt["proof"]["decoded"],2),streams=len(receipt["proof"]["streams"])))
     return reply

@@ -305,7 +305,7 @@ class Managed(unittest.TestCase):
         self.assertEqual(self.ops.get("plan40.offline"), 0)
         self.socket.assert_not_called()
 
-    def test_failed_or_skipped_jobs_deduplicate_and_only_done_recovers(self):
+    def test_failed_or_skipped_jobs_deduplicate_and_process_end_is_not_proof(self):
         data = receipt(self.now)
         expected = []
         for key, status, slot in ((MEDIA, "skipped", "2026-12-29T22:00"), (BACKUP, "failed", "2026-12-29T01:30")):
@@ -321,7 +321,7 @@ class Managed(unittest.TestCase):
             maintenance.tick(self.ctx)
             if status == "running":
                 self.assertCountEqual(self.notices(), expected)
-        self.assertCountEqual(self.notices(), expected + [("plan40." + MEDIA, "recovered")])
+        self.assertCountEqual(self.notices(), expected)
         self.socket.assert_not_called()
 
     def test_missing_executor_cannot_route_automatic_actions_to_legacy_observer(self):

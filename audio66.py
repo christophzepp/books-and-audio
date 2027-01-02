@@ -1,4 +1,6 @@
 """One failed queue item per request. Runtime holds import.lock for every write."""
+import hashlib
+import os
 import re
 import secrets
 import time
@@ -19,6 +21,59 @@ def file_key(entry):
     return digest([entry['sha256'], entry['pcm']]) if entry.get('pcm') and entry.get('sha256') else ''
 
 
+def source_key(sha):
+    # A byte-identical copy does not need another full PCM decode for a local search hint.
+    return digest(['audio66', sha]) if isinstance(sha, str) and re.fullmatch('[a-f0-9]{64}', sha) else ''
+
+
+def _public(fix):
+    return {k: v for k, v in fix.items() if k not in ('source69', 'size69')} if fix else None
+
+
+def correction_hints(ctx, saved, items):
+    """Reuse a confirmed correction only for the same bytes. Never send these hints to a model.
+
+    Ordinary probes already have SHA and decoded PCM. For metadata-only requests a
+    matching saved byte size can justify checking the already selected file, only
+    under the same media gate and pinned source descriptor as fingerprinting.
+    """
+    from music_acoustic52 import _opened
+    from pathlib import Path
+    if not saved:
+        return {}
+    by_size = {}
+    for fix in saved.values():
+        if fix.get('source69') and type(fix.get('size69')) is int and fix['size69'] > 0:
+            by_size.setdefault(fix['size69'], []).append(fix)
+    result = {}
+    for item in items:
+        sha, pcm = item.get('sha256'), item.get('pcm')
+        sig = item.get('signature') or ()
+        fixes = []
+        if sha and pcm:
+            fixes = [saved[file_key(item)]] if file_key(item) in saved else []
+        elif sha:
+            fixes = [v for v in saved.values() if v.get('source69') and v['source69'] == source_key(sha)]
+        elif (len(sig) == 6 and sig[2] in by_size and item.get('root') and item.get('rel')
+              and ctx.get('media_allowed')):
+            rel = Path(item['rel'])
+            if rel.is_absolute() or '..' in rel.parts or not rel.parts:
+                continue
+            music.require_window(ctx)
+            try:
+                with _opened(Path(item['root']), rel, sig) as fd, os.fdopen(fd, 'rb', closefd=False) as src:
+                    sha = hashlib.file_digest(src, 'sha256').hexdigest()
+            except (OSError, ValueError):
+                continue
+            music.require_window(ctx)
+            fixes = [v for v in by_size[sig[2]] if v['source69'] == source_key(sha)]
+        if len(fixes) == 1:
+            fix = fixes[0]
+            if fix.get('artist') and fix.get('title'):
+                result[item['id']] = dict(artist=fix['artist'], title=fix['title'])
+    return result
+
+
 def local_matches(db, entries):
     """Match only original tag text or an exact file. No model-supplied aliases."""
     table = db.get(recognition.KEY, {}).get('aliases', {})
@@ -27,7 +82,7 @@ def local_matches(db, entries):
         tags = entry['tags']
         artist = tags.get('artist') or tags.get('albumartist')
         alias = recognition._choices([artist], table) if artist else []
-        fix = fixes.get(file_key(entry))
+        fix = _public(fixes.get(file_key(entry)))
         yield dict(aliases=alias, fix=fix) if alias or fix else {}
 
 
@@ -44,7 +99,7 @@ def corrections(db, payload):
              and payload.get('revision') == digest(rows), 'Korrekturen aktualisieren und bestätigen')
         rows.pop(ident)
         db.put(CORRECTIONS, rows)
-    return dict(revision=digest(rows), corrections=[dict(id=k, **v) for k, v in rows.items()])
+    return dict(revision=digest(rows), corrections=[dict(id=k, **_public(v)) for k, v in rows.items()])
 
 
 def _correct(db, ctx, payload, saved):
@@ -64,7 +119,8 @@ def _correct(db, ctx, payload, saved):
         rows = db.get(CORRECTIONS, {})
         need(source['file'] in rows or len(rows) < 500, 'Zuerst ältere Korrekturen entfernen')
         rows[source['file']] = dict(artist=artist, title=title, original=source['artist'],
-                                    original_title=source['title'], at=int(time.time()))
+                                    original_title=source['title'], at=int(time.time()),
+                                    source69=source.get('source69'), size69=source.get('size69'))
         db.put(CORRECTIONS, rows)
     return {'saved': True}
 
@@ -84,7 +140,8 @@ def _run(db, ctx, payload, job, scope, saved):
         for item in items:
             e, z = item['entry'], item['target'] or {}
             tags = e['tags']
-            sources.append(dict(file=file_key(e), artist=tags.get('artist') or tags.get('albumartist') or '',
+            sources.append(dict(file=file_key(e), source69=source_key(e.get('sha256')), size69=e.get('size'),
+                                artist=tags.get('artist') or tags.get('albumartist') or '',
                                 title=tags.get('title') or '', duration=e['ms'], match=item.get('local', {}),
                                 target={k: z.get(k) for k in ('artist', 'edition', 'title', 'disc', 'pos', 'tid')}
                                 if z else None))
@@ -100,7 +157,8 @@ def _run(db, ctx, payload, job, scope, saved):
     tracks = queue.execute(db, api, ctx, job, apply=bool(saved), inspect_plan=inspect)
     result = []
     for track, source in zip(tracks, evidence['sources'], strict=True):
-        result.append(dict(track, **source, label=queue.LABELS.get(track['state'], track['state'])))
+        public = {k: v for k, v in source.items() if k not in ('source69', 'size69')}
+        result.append(dict(track, **public, label=queue.LABELS.get(track['state'], track['state'])))
     if saved:
         return dict(tracks=result, applied=True)
     ready = [i for i, row in enumerate(result) if row['state'] == 'ready']

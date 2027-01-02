@@ -2,6 +2,7 @@
 
 from pathlib import Path, PurePosixPath
 import secrets
+import json
 import time
 from music_audio import Review, copy_checked, digest, mounted, relative, sha256_file, verify_copy
 from music_lidarr import command, compare_audio, positive
@@ -238,20 +239,41 @@ def cleanup_failed(job):
 
 
 def album_open(db, album):
-    if db.get('held:' + str(positive(album))):
-        raise Review('Für dieses Album ist noch eine frühere Übertragung ungeklärt')
+    hold = 'held:' + str(positive(album))
+    owner = db.get(hold)
+    if not owner:
+        return
+    # Repair pre-71 interruptions only with this exact job's terminal receipt.
+    from music22 import target_token70, missing_index71
+    job = db.job(owner) if isinstance(owner, str) else None
+    if (job and job.get('id') == owner and job.get('row', {}).get('albumId') == album
+            and not missing_index71(job)
+            and ((job['status'] == 'verified' and job.get('receipt'))
+                 or (job['status'] == 'closed' and job.get('resolution', {}).get('outcome') == 'closed'))):
+        token = target_token70(owner, job.get('config'), job.get('sent_at'), job.get('work'))
+        if db.get('music70.receipt.' + token) == job['status']:
+            # Conditional reset prevents clobbering another submission.
+            db.db.execute('UPDATE meta SET v=? WHERE k=? AND v=?', ('null', hold, json.dumps(owner)))
+            if not db.get(hold):
+                return
+    raise Review('Für dieses Album ist noch eine frühere Übertragung ungeklärt')
 
 
 def resolution(db, api, ctx, job, p, confirm):
-    from music22 import require_window, reconcile
+    from music22 import require_window, reconcile, same_target71, missing_index71
     from music_lidarr import MissingResource
 
     cfg = db.config
-    if job['status'] not in ('uncertain', 'held') or not cfg['enabled'] or job.get('config') != digest(cfg):
+    reindex = missing_index71(job)
+    if not same_target71(db, job.get('config')):
+        raise Review('Geändertes Lidarr-Zielprofil. Ursprüngliches Profil prüfen und wiederherstellen.')
+    if not job.get('body') or not job.get('sent_at'):
+        raise Review('Nicht übermittelte Arbeitskopie. Vorbereitung und Dateien prüfen.')
+    if (job['status'] not in ('uncertain', 'held') and not reindex) or not cfg['enabled']:
         raise Review('Nur offene Aufträge des aktuellen Profils können geprüft werden')
     require_window(ctx)
     api.check_idle()
-    command_id = job.get('command') or api.recover(job['body'])
+    command_id = job.get('command') or api.recover(job['body'], job.get('sent_at'), job=job)
     state = 'unbekannt'
     if command_id:
         try:
@@ -261,6 +283,8 @@ def resolution(db, api, ctx, job, p, confirm):
         if current:
             if current.get('id') != command_id or current.get('name', 'ManualImport') != 'ManualImport':
                 raise Review('Unerwartete Auftragskennung')
+            from music_lidarr import command_evidence71
+            command_evidence71(dict(job, command=command_id), current)
             state = current.get('status')
             if state not in ('failed', 'aborted', 'cancelled', 'completed'):
                 raise Review('Der Auftrag läuft noch')
@@ -268,6 +292,7 @@ def resolution(db, api, ctx, job, p, confirm):
     source = job['row']
     album_id = positive(source['albumId'])
     unavailable = ''
+    checked = dict(job, command=command_id)
     try:
         album, release, tracks, files = api.album(source)
         if release['id'] != job['plan']['release']:
@@ -292,7 +317,10 @@ def resolution(db, api, ctx, job, p, confirm):
             for h in api.pages('history', albumId=album_id)
             if h.get('eventType') == 'trackFileImported' and h.get('data', {}).get('droppedPath') in submitted
         ]
-        complete = state == 'completed' and api.verify(dict(job, command=command_id))
+        complete = state == 'completed' and api.verify(checked)
+        if complete and (job.get('archive52') or 'queue60' in job):
+            from music_import52 import _copy_proof71
+            _copy_proof71(checked, cfg)
         failed = (
             state in ('failed', 'aborted', 'cancelled')
             and not history
@@ -305,15 +333,25 @@ def resolution(db, api, ctx, job, p, confirm):
         album = {'title': job['plan'].get('album', '')}
         affected, files, history = [], [], []
         complete = failed = False
-    if not complete and not failed and now - job['sent_at'] < 1800:
+    if reindex and not complete:
+        raise Review('Kein eindeutiger Zielbeleg für den Medienindex. Arbeitskopie bleibt erhalten.')
+    waiting = not complete and not failed and now - job['sent_at'] < 1800
+    if waiting and (confirm or p.get('observe70') is not True):
         raise Review('Vor dem Zurückstellen mindestens 30 Minuten ab der Übermittlung warten')
-    outcome = 'verified' if complete else 'closed' if failed else 'held'
+    outcome = 'verified' if complete else 'closed' if failed else 'waiting' if waiting else 'held'
     revision = digest(
-        [job['id'], job['status'], command_id, state, affected, files, history, outcome, unavailable]
+        [job['id'], job['config'], job['sent_at'], job.get('work'), job['body'], job['status'],
+         command_id, state, affected, files, history, outcome, unavailable, checked.get('time71'),
+         job.get('command_clock71'), job.get('evidence') if complete else None]
     )
     result = dict(
-        title=album['title'],
+        title=album['title'] or source.get('title', ''),
+        held=job['status'] == 'held',
+        trial=bool(job.get('trial')),
+        retry_at=job['sent_at'] + 1800 if waiting else None,
         command=command_id,
+        time71=checked.get('time71') if complete else None,
+        reindex71=reindex,
         status=state,
         tracks=affected,
         events=None if unavailable else len(history),
@@ -337,13 +375,10 @@ def resolution(db, api, ctx, job, p, confirm):
         reconcile(db, api, ctx, job, now)
         if job['status'] != 'verified':
             raise Review('Neue Zielprüfung ausstehend')
-        db.put(hold, None)
     elif outcome == 'closed':
         job['expires'] = now + cfg['retention_days'] * 86400
         db.save(job, 'closed', 'Fehlschlag bestätigt. Keine Wiederholung, keine Testfreigabe.')
-        db.put(hold, None)
     else:
-        db.put(hold, job['id'])
         db.save(
             job, 'held', 'Weitere Alben freigegeben. Diese Zuordnung bleibt gesperrt, keine Wiederholung.'
         )

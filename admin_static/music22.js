@@ -501,6 +501,39 @@ window.BAmusic22 = async function(root, call) {
       }
     });
   }
+  function checkTarget(parent,id,d){
+    const panel=block(parent);
+    note(panel,'Vergleicht den bestehenden Auftrag mit der Lidarr-Historie und den Zieldateien. Es wird kein neuer Import ausgelöst.');
+    button(panel,'Auftrag und Ziel erneut vergleichen',async()=>{
+      outcome.replaceChildren();
+      const data=await call('resolution_preview',{id,observe70:true});
+      note(outcome,[data.title,'Auftrag '+(data.command||'unbekannt'),data.status,data.unavailable||'Importereignisse '+data.events].join(' · '));
+      for(const t of data.tracks)note(outcome,t.title+' · Datei-ID '+(t.before||'–')+' → '+(t.after||'–'));
+      if(data.time71==='partial')note(outcome,'Zeitstempel unvollständig. Die Zuordnung beruht auf Auftrag, eindeutigen Dateipfaden, Titel- und Datei-IDs sowie Historie.');
+      if(data.reindex71)note(outcome,'Der Medienindex wird erst nach dem Tonvergleich ergänzt. Es wird keine neue Datei importiert.');
+      if(data.outcome==='waiting'){
+        note(outcome,'Der Nachweis fehlt noch. Nur das betroffene Album lässt sich ab '+date(data.retry_at)+' zurückstellen.');
+        return;
+      }
+      if(data.outcome==='held'&&data.held){
+        note(outcome,'Zuordnung bleibt offen. Andere Alben können verarbeitet werden.');
+        return;
+      }
+      const labels={verified:'Import mit vollständigen Belegen bestätigen',held:'Nur dieses Album gesperrt lassen',closed:'Fehlgeschlagenen Auftrag abschließen'};
+      const label=data.reindex71&&data.outcome==='verified'?'Ton prüfen und Medienindex ergänzen':labels[data.outcome];
+      if(!label||!data.revision)return;
+      if(data.outcome==='verified'&&data.trial)note(outcome,'Nach dem Testimport darf die Automatik gemäß der aktuellen Freigabe starten.');
+      if(data.outcome!=='verified')note(outcome,'Die Arbeitskopien bleiben erhalten.');
+      button(outcome,label,async()=>{
+        if(!confirm(label+'?'))return;
+        const result=await call('resolution',{id,confirm:true,revision:data.revision});
+        render(await call('status',{page:d.page}));
+        const receipts={verified:'Import und Zieldateien bestätigt.',closed:'Fehlschlag bestätigt. Der Auftrag ist abgeschlossen.',held:'Nur das betroffene Album bleibt gesperrt.'};
+        node(root,'p',receipts[result.outcome]+' Kein neuer Import.','notice').scrollIntoView?.({block:'center'});
+      });
+    },'primary');
+    const outcome=block(panel);
+  }
   function render(d) {
     root.replaceChildren();
     const card=block(root,'panel');
@@ -508,6 +541,16 @@ window.BAmusic22 = async function(root, call) {
     note(card,[d.config.enabled?(d.auto?'Automatik aktiv':'Prüfmodus'):'Ausgeschaltet',d.version?'Lidarr '+d.version:'',
       (d.total??'–')+' Aufträge',d.pending+' unbestätigt','Letzter Abruf '+date(d.last)].filter(Boolean).join(' · '));
     if(d.warning)node(card,'p',d.warning,'notice error');
+    const focused=window.BAfocusMusic70;
+    if(focused){
+      delete window.BAfocusMusic70;
+      node(card,'h3','Zielprüfung · Auftrag '+focused.slice(0,12));
+      const match=d.jobs?.find(item=>item.id===focused);
+      if(!d.config.enabled)note(card,'Das zugehörige Importprofil muss aktiviert sein.');
+      else if(match&&!match.missing_index71&&!['uncertain','held'].includes(match.status))note(card,match.title+' · '+(names[match.status]||match.status));
+      else checkTarget(card,focused,d);
+      card.scrollIntoView?.({block:'start'});
+    }
     const controls=block(card,'card-actions');
     button(controls,'Aktualisieren',async()=>render(await call('status',{page:d.page})));
     if(d.config.enabled)button(controls,'Warteschlange abrufen',async()=>render(await call('poll')));
@@ -660,6 +703,9 @@ window.BAmusic22 = async function(root, call) {
     for(const item of d.jobs){
       const section=fold(list,(names[item.status]||item.status)+' · '+item.title);
       note(section,[item.client,item.download,date(item.updated),item.reason].join(' · '));
+      if(item.missing_index71)note(section,'Medienindex unvollständig. Die Arbeitskopie bleibt geschützt.');
+      if(item.time71==='partial')note(section,'Zuordnung über Auftrag, Dateipfade und Importhistorie bei unvollständigen Zeitstempeln.');
+      if(item.id!==focused&&(item.missing_index71||['uncertain','held'].includes(item.status)))checkTarget(section,item.id,d);
       const buttons=block(section,'card-actions'),more=block(section);
       const run=async(action)=>render(await call(action,{id:item.id,revision:item.revision}));
       if(!item.locked&&['new','retry','review'].includes(item.status))window.BAaudio66Job?.(section,call,item);
@@ -677,34 +723,16 @@ window.BAmusic22 = async function(root, call) {
         if(job.plan){
           const p=job.plan;
           node(more,'h4',[p.artist,p.album,p.mbid].join(' · '));
-          for(const issue of p.issues)note(more,issue);
-          for(const t of p.tracks)note(more,[t.disc+'.'+t.number,t.title,t.status].join(' · '));
-          for(const file of p.incoming)note(more,file);
-          for(const a of p.actions)note(more,[a.file,a.old_quality?.quality?.name||'Lücke','→',a.quality?.quality?.name].join(' '));
+          for(const issue of p.issues||[])note(more,issue);
+          for(const t of p.tracks||[])note(more,[t.disc+'.'+t.number,t.title,t.status].join(' · '));
+          for(const file of p.incoming||[])note(more,file);
+          for(const a of p.actions||[])note(more,[a.file,a.old_quality?.quality?.name||'Lücke','→',a.quality?.quality?.name].join(' '));
           for(const e of job.evidence||[])note(more,['Track '+e.track,JSON.stringify(e.old),'→',JSON.stringify(e.changes)].join(' '));
           for(const b of job.backups||[])note(more,b.old+' → '+job.work+'/'+b.copy);
           if(item.status==='ready')button(more,d.tested?'Diesen Import freigeben':'Testimport und Automatik freigeben',async()=>{
             const tip=d.tested?'Den angezeigten Import einmal ausführen?':'Diesen Import testen und nach erfolgreichem Nachweis auch eindeutige Alt- und Neufälle automatisch übernehmen?';
             if(confirm(tip))await run(d.tested?'approve':'trial');
           },'primary');
-        }
-        if(['uncertain','held'].includes(job.status)){
-          const outcome=block(more);
-          button(more,'Auftrag und Ziel erneut vergleichen',async()=>{
-            const data=await call('resolution_preview',{id:item.id});
-            outcome.replaceChildren();
-            note(outcome,[data.title,'Auftrag '+(data.command||'unbekannt'),data.status,data.unavailable||'Importereignisse '+data.events].join(' · '));
-            for(const t of data.tracks)note(outcome,t.title+' · Datei-ID '+(t.before||'–')+' → '+(t.after||'–'));
-            if(data.outcome==='held'&&job.status==='held'){note(outcome,'Zuordnung bleibt offen. Andere Alben können verarbeitet werden.');return;}
-            const labels={verified:'Import mit vollständigen Belegen bestätigen',held:'Nur dieses Album gesperrt lassen',closed:'Fehlgeschlagenen Auftrag abschließen'};
-            note(outcome,data.outcome==='verified'?'Ein erfolgreicher Testimport schaltet die Automatik frei.':'Keine Wiederholung. Sicherheitshalber bleiben die Arbeitskopien erhalten.');
-            button(outcome,labels[data.outcome],async()=>{
-              if(confirm(labels[data.outcome]+'?')){
-                await call('resolution',{id:item.id,confirm:true,revision:data.revision});
-                render(await call('status',{page:d.page}));
-              }
-            });
-          });
         }
         if(job.prep&&!job.sent_at&&job.work&&!job.block_id){
           note(more,'Ungesendeter Arbeitsordner · '+job.work);

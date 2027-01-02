@@ -204,7 +204,8 @@ def question(ctx, task, item, options):
     ]
     if len(candidates)<50:
         candidates.append(dict(id='skip',title='Überspringen',type='Keine passende Aufnahme'))
-    answer = ctx['ai'](task, dict(payload, candidates=candidates))
+    from ai22 import service_ai
+    answer = service_ai(ctx, task, dict(payload, candidates=candidates))
     selected = next((c for c in item['choices'] if c['id'] == answer.get('candidate_id')), None)
     recommended = bool(
         answer.get('ok')

@@ -1,5 +1,6 @@
 """Persistent incident routing, summary and delivery receipts (NVMe only)."""
 import pgmodules31
+import overview70
 import report_details60 as details
 import datetime as dt
 import sqlite3
@@ -64,6 +65,28 @@ def indicator(path, query, args=()):
     return str(value) if value is not None else "?"
 
 
+def usage_summary(db, dates):
+    import costs46
+    values=costs46.usage(db,*dates)
+    if not values["attempts"]:
+        return "keine Anfragen"
+    parts=[]
+    for field,label in (("provider","belegt"),("estimate","geschätzt"),
+                        ("reserved","reserviert"),("legacy","ohne Preisnachweis")):
+        if values[field]:
+            parts.append(f"{values[field]:.6g} {label}")
+    if values["unknown"]:
+        parts.append(f"{values['unknown']} ohne Preis")
+    if values["cache"]:
+        label=f"{values['cache']} Cachetreffer"
+        if values["avoided"]:
+            label+=f" (ca. {values['avoided']:.6g} gespart)"
+        parts.append(label)
+    if values["blocked"]:
+        parts.append(f"{values['blocked']} vor Versand blockiert")
+    return ", ".join(parts) or "0 laut Anbieter"
+
+
 def metrics(root, since, until, *, imports=True):
     ai = root / "ai22.sqlite"
     dates = (int(since), int(until))
@@ -74,7 +97,7 @@ def metrics(root, since, until, *, imports=True):
         prefix = f"{total} Importe, "
     failures = indicator(ai,
         "SELECT count(*) FROM ledger WHERE status NOT IN ('ok','cache','running') AND at>=? AND at<?", dates)
-    cost = indicator(ai, "SELECT round(coalesce(sum(cost),0),4) FROM ledger WHERE at>=? AND at<?", dates)
+    cost = _read(ai, lambda db: usage_summary(db, dates), "unbekannt")
     checks = indicator(root.parent / "control" / "media-activity.sqlite",
         "SELECT sum(n) FROM totals WHERE name='checks' AND minute>=? AND minute<?",
         (int(since)//60, int(until)//60))
@@ -90,8 +113,7 @@ def summary(ops, now, period, sections=None):
         incidents = con.execute("SELECT count(*) FROM incidents WHERE active=1").fetchone()[0]
         alarms = con.execute("SELECT count(*) FROM notices WHERE level='critical' AND stamp>=? AND stamp<?",
                              (since, until)).fetchone()[0]
-    timeline = ops.get("timeline", {}).get("decisions", {})
-    waiting = sum(d.startswith(("wartet","Restzeit","Wiedergabe","Backup","Platten")) for d in timeline.values())
+    overview = overview70.status(ops)
     memory = ops.get("processes", {}).get("memory", {}).get("peak")
     peak = str(round(memory/1048576)) + " MiB" if memory else "unbekannt"
     music = ops.root / 'music.sqlite'
@@ -122,7 +144,8 @@ def summary(ops, now, period, sections=None):
         f"{'Wochenbericht' if weekly else 'Tagesbericht'} · {now:%d.%m.%Y %H:%M}",
         f"Aufträge · {counts.get('done',0)} abgeschlossen, {failed} Fehler, "
         f"{counts.get('unknown',0)} ungeklärt, {counts.get('deferred',0)} zurückgestellt.",
-        f"{incidents} offene Vorfälle, {alarms} neue Alarme, {waiting} wartende Wartungsschritte. Speicherspitze {peak}.",
+        overview70.describe(overview),
+        f"{incidents} aktive Alarme, {alarms} neue Alarme. Speicherspitze {peak}.",
         current,
         f"Aktuell · Musik {reviews} zur Prüfung, Quarantäne {quarantine}. KI {proposals} offene Vorschläge.",
         series,
@@ -156,6 +179,8 @@ def deliver(ctx,cfg,now,sender=send):
                 if not con.execute("INSERT OR IGNORE INTO deliveries VALUES(?,?,'sending',?)",
                                    (n["seq"],ch["id"],ops.clock())).rowcount:
                     continue
+                # Preserve the destination even if the worker dies before the response.
+                overview70.remember_target(ops, con, ch, n["seq"])
             try:
                 artwork=ops.get("poster26."+str(n["seq"])) if ch.get("options",{}).get("poster") else None
                 status="sent" if sender(ch,"Books & Audio · "+n["message"],**({"event_image":artwork} if artwork else {})) else "failed"
@@ -163,7 +188,18 @@ def deliver(ctx,cfg,now,sender=send):
                 # A lost acknowledgement must not cause duplicate all-clear messages.
                 status="unknown"
             with ops.transaction() as con:
-                con.execute("UPDATE deliveries SET state=? WHERE seq=? AND channel=?",(status,n["seq"],ch["id"]))
+                con.execute("UPDATE deliveries SET state=?,stamp=? WHERE seq=? AND channel=?",
+                            (status,ops.clock(),n["seq"],ch["id"]))
         with ops.transaction() as con:
             con.execute("UPDATE notices SET sent=1 WHERE seq=?",(n["seq"],))
             con.execute("DELETE FROM kv WHERE k=?",("poster26."+str(n["seq"]),))
+    if notices and reports["channels"]:
+        try:
+            overview70.observe_reports(ops)
+        except (ValueError, KeyError, TypeError):
+            # The delivery record is authoritative. A broken policy must
+            # never prevent the next channel or cause a replay.
+            ops.put("reports70.scanError", int(ops.clock()))
+        else:
+            if ops.get("reports70.scanError"):
+                ops.put("reports70.scanError", 0)

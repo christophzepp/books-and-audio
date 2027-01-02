@@ -192,8 +192,10 @@ def _load(ctx, db, name, links, cfg, now, preview, view):
     scope = _scope(links, cfg, name)
     if not scope:
         raise ValueError('Zugang fehlt.')
+    # A transport error belongs to this binding, even before the first byte arrives.
+    view['scope'] = scope
     snap = Snapshot(links[name].adapter(ctx))
-    view.update(count=len(snap), scope=scope, preview=snap.proof if preview else '')
+    view.update(count=len(snap), preview=snap.proof if preview else '')
     base = get(db, _base(name))
     if not base or base['scope'] != scope:
         view.update(issue='Referenzbestand noch nicht bestätigt.', samples=_sample(list(snap.by_id.values())))

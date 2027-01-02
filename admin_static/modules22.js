@@ -122,16 +122,32 @@
     }
     await refresh();
   }
-  async function overview(root,page){
+  async function overview(root,page,id){
     const data=await api('/api/modules');
+    if(id!==generation||!state.authenticated)return;
+    if(page==='overview')state.overview70=data.overview70;
     if(page==='overview'){
       const box=make(root,'div','','panel');
-      make(box,'h2','Nächste Wartung');
-      const list=Object.entries(data.timeline.decisions||{});
-      if(!list.length)make(box,'p','Noch keine aktiven Aufgaben. Vorhandene Serverzeitpläne laufen unabhängig weiter.','muted');
+      const view=data.overview70;
+      make(box,'h2',view?.host?'Wartung auf dem Server':'Nächste Wartung');
+      const list=Object.entries(view?.decisions||data.timeline?.decisions||{});
+      if(view){
+        const c=view.counts;
+        make(box,'p',view.current?'Stand · '+formatDate(view.at):'Kein aktueller Zeitplanbeleg. Letzten Stand prüfen.',view.current?'help':'notice error');
+        make(box,'p',c.maintenance_open+' offene Wartungsaufgaben · '+c.unverified+' unbestätigt · '+'Prognosehinweise · '+c.forecasts);
+        make(box,'p','Wartende Schritte · '+(view.current&&Number.isInteger(view.waiting)?view.waiting:'unbekannt'));
+        const jobs=view.current&&view.host_jobs;
+        if(jobs)make(box,'p','Serveraufträge · '+jobs.pending+' vorgemerkt · '+jobs.running+' laufend · '+jobs.planned+' eingeplant · '+jobs.confirmed+' bestätigt','help');
+      }else if(!list.length)make(box,'p','Noch keine aktiven Aufgaben. Vorhandene Serverzeitpläne laufen unabhängig weiter.','muted');
       for(const [name,why] of list.slice(0,4))make(box,'p',name+' · '+why);
       go(box,'maintenance22');
-      const attention=make(root,'div','','panel');go(attention,'attention49');
+      const attention=make(root,'div','','panel');
+      if(view){
+        make(attention,'h2','Offene Befunde · '+view.counts.problems_open);
+        if(view.counts.delivery_open)make(attention,'p','Berichtskanäle mit Zustellproblemen · '+view.counts.delivery_open);
+        go(attention,'problems68');
+      }
+      go(attention,'attention49');
       return;
     }
     const box=make(root,'details','','panel');
@@ -171,9 +187,15 @@
     $('page-ntfy35')?.replaceChildren();
     window.BAassist?.reset();
     window.BAmcpCount=0;
+    delete state.overview70;
+    delete window.BAdavFocus71;
+    delete window.BAcase70;
+    delete window.BAreports70;
+    delete window.BAfocusMusic70;
     for(const page of [...Object.keys(names),...extra])$(Object.hasOwn(names,page)?'page-'+page:'extra-'+page)?.replaceChildren();
   };
   window.BAopen=async page=>{
+    delete state.overview70;
     const focusTask=window.BAassist?.page(page,callFor('ai22'));
     // Drop unsaved access keys and private searches when leaving a library.
     for(const library of ['books','audiobooks']){
@@ -196,7 +218,7 @@
       }else{
         if(page==='books'||page==='audiobooks')window.BAbookgui30?.(host,()=>generation===id&&state.authenticated);
         const requests=['overview','reviews'].includes(page)?mcpQueue(host,page,id):null;
-        if(['overview','events','reviews','activity'].includes(page))await Promise.all([requests,overview(host,page)]);
+        if(['overview','events','reviews','activity'].includes(page))await Promise.all([requests,overview(host,page,id)]);
       }
     }catch(e){if(id===generation)error(host,e);}
   };

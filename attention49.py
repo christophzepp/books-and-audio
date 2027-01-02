@@ -9,6 +9,7 @@ from pathlib import Path
 
 from music_audio import Review, digest
 import safety50
+from operations22 import digest as incident_digest
 
 GROUPS = ('critical', 'decision', 'retry', 'window', 'running', 'fixed')
 PAGES = (
@@ -20,7 +21,10 @@ PAGES = (
     'maintenance22',
     'ai22',
     'ntfy35',
+    'problems68',
     'deliveries',
+    'cardcal26',
+    'livetv26',
 )
 SIZE = 40
 
@@ -134,7 +138,7 @@ def music(db, window, catchup=False):
             )
 
 
-def sync():
+def sync(covered=()):
     path = Path(os.environ.get('ADMIN_STATE_DIR', '/admin-state')) / 'control' / 'status.json'
     if not path.exists():
         return
@@ -169,6 +173,9 @@ def sync():
             ):
                 continue
             seen.add(key)
+            ref=incident_digest(['sync71',name,str(key)]) if not isinstance(key,tuple) else None
+            if ref and ref in covered:
+                continue
             page = (
                 'podcasts'
                 if name == 'podcasts'
@@ -190,8 +197,17 @@ def sync():
 def control(ops):
     if not ops:
         return
+    import overview70
+    status=overview70.status(ops)
+    covered = {item.get('monitor71') for item in status['entries']}
+    for case in status['entries']:
+        yield row(case['page'],case['group'],case['title'],case['reason'],case['at'],
+                  case70=case['id'],reports70=case['category']=='report',
+                  **{k:case[k] for k in ('ref71','notices71','dav71') if k in case})
     with ops.transaction(False) as con:
         for key, message, stamp in con.execute('SELECT k,message,stamp FROM incidents WHERE active=1'):
+            if key in status['covered'] or incident_digest(['monitor',key]) in covered:
+                continue
             page = next(
                 (
                     name
@@ -240,11 +256,6 @@ def control(ops):
                 )[state],
                 stamp,
             )
-        for channel, state, stamp in con.execute("""
-            SELECT channel,state,stamp FROM (
-                SELECT channel,state,stamp,row_number() OVER (PARTITION BY channel ORDER BY stamp DESC,seq DESC) AS rn
-                FROM deliveries) current_delivery WHERE rn=1 AND state IN ('failed','error','unknown')"""):
-            yield row('deliveries', 'critical', channel, 'Zustellung nicht bestätigt', stamp)
     from reports22 import indicator
 
     for page, path, name, sql in (
@@ -273,13 +284,18 @@ def control(ops):
 def sources(db, ctx, window, catchup=False):
     import music_pipeline46, library47, recovery50
 
+    projected = set()
     for source, page in (
         (music(db, window, catchup), 'music22'),
         (control(ctx.get('ops')), 'maintenance22'),
-        (sync(), 'books'),
+        (sync(projected), 'books'),
     ):
         try:
-            yield from source
+            for item in source:
+                ref = item.pop('ref71',None)
+                if ref and item.get('case70'):
+                    projected.add(ref)
+                yield item
         except Exception:
             yield row(
                 page,

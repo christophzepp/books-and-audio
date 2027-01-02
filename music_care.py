@@ -376,10 +376,11 @@ def handle(action,payload,ctx):
                  and (not selected or r.get('ref') in selected)][:25]
         if not allowed:
             raise Review('Keine freigegebenen Einträge zur Bewertung')
-        return ctx['ai']('music.cleanup',dict(title=result['summary'],
+        from ai22 import service_ai
+        return service_ai(ctx, 'music.cleanup',dict(title=result['summary'],
                    candidates=[dict(id=str(i),title=row['title'],status=row['status'],
                                     score=row.get('score'),evidence=row.get('evidence',[]))
-                               for i,row in enumerate(allowed)]))
+                               for i,row in enumerate(allowed)]), service=payload.get('service'))
     out=io.StringIO()
     writer=csv.writer(out,delimiter=';')
     writer.writerow(['Dienst','Titel','Stand','Wert','Gründe','Datum','Anzahl','Frei in Bytes','Gesamt in Bytes','Resttage','Entscheidung'])

@@ -248,6 +248,7 @@ class BookBridgeCoordinator:
 
     def cycle(self, apply=False, settle=30):
         from sync import now, dump
+        import sync70
         import os
         b = self.b
         b.guard()
@@ -261,12 +262,14 @@ class BookBridgeCoordinator:
                       synced=0, unchanged=0, waiting=0, blocked=[], paused=[], proposed=[],
                       bookbridge=dict(pairs=len(mappings), unsupported=unsupported,
                                       ebook_progress_owner='BookBridge', jellyfin_ebook_supported=False))
+        run = sync70.start(b, result)
         result['jellyfin_audio'] = dict(matched=0, awaiting_index=[])
         inventory = None
         if self.jf:
             self.jf.guard()
             inventory = self.jf.items(parent=b.config['jellyfin']['audio_library_id'], types='AudioBook')
         for mapping in mappings:
+            action = 'waiting'
             try:
                 if not self.jf:
                     result['waiting'] += 1
@@ -280,6 +283,7 @@ class BookBridgeCoordinator:
                 else: result[action] += 1
             except Exception as exc:
                 reason = str(exc) if isinstance(exc, (RuntimeError, ValueError)) or type(exc).__name__ == 'RequestError' else type(exc).__name__
+                action = 'blocked'
                 issue = dict(title=mapping['title'], abs_id=mapping['abs_id'], reason=reason)
                 if isinstance(exc, bookstart_review.InitialConflict):
                     issue['initial_review'] = True
@@ -288,8 +292,10 @@ class BookBridgeCoordinator:
                 if apply and b.load(key).get('reason') != reason:
                     b.save(key, dict(reason=reason)); b.event(mapping['abs_id'], 'blocked', issue)
                     b.alert(key, 'BookBridge-Hörbuchabgleich zurückgestellt: ' + mapping['title'] + ' — ' + reason)
+            finally:
+                sync70.record(run, 'audiobook', mapping, action)
         (b.root / 'last-run.json.tmp').write_text(dump(result))
         os.replace(b.root / 'last-run.json.tmp', b.root / 'last-run.json')
-        print(dump({k: v for k, v in result.items() if k != 'proposed'}), flush=True)
+        print(dump({k: v for k, v in result.items() if k not in ('proposed','sync70')}), flush=True)
         if apply: b.deliver_notifications()
         return result

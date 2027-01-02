@@ -82,6 +82,7 @@ def recognize(ctx, items, *, openai_only=False, refresh=False):
     from rel, which may be for offline analysis only. No path is passed to the AI.
     """
     import music22
+    import audio66
     import music_identity52
     import music_acoustic52
     import music_pipeline46
@@ -92,6 +93,7 @@ def recognize(ctx, items, *, openai_only=False, refresh=False):
         return {}
     with music22.database(ctx, False) as db:
         cfg = db.get(KEY, {})
+        saved = db.get(audio66.CORRECTIONS, {})
         opts = music_pipeline46.active(db) or {}
         fp = bool(opts.get('fingerprints') and policy(db)['fingerprints'])
     key = None
@@ -101,9 +103,13 @@ def recognize(ctx, items, *, openai_only=False, refresh=False):
             key['user'] = ctx['unseal'](cfg['user_sealed'])
     if not opts.get('ai'):
         raise Review('KI-Auswertung im Musikprofil deaktiviert')
-    return _recognize(items, cfg.get('aliases', {}), fp, key,
-                      lambda *a, **k: music_acoustic52.observe(ctx, *a, **k),
-                      lambda data: music_identity52.identify(ctx, data, openai_only=openai_only, refresh=refresh))
+    hints = audio66.correction_hints(ctx, saved, items)
+    results = _recognize(items, cfg.get('aliases', {}), fp, key,
+                         lambda *a, **k: music_acoustic52.observe(ctx, *a, **k),
+                         lambda data: music_identity52.identify(ctx, data, openai_only=openai_only, refresh=refresh))
+    for key, hint in hints.items():
+        results[key]['correction69'] = hint
+    return results
 
 
 def _recognize(items, aliases, fp, key, observe, identify):

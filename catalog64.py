@@ -49,8 +49,11 @@ def master(opts,kind):
 
 def issue(title,code,reason,ref,extra=None,action='review',proposal='Zuordnung prüfen'):
     key='catalog64.'+digest([code,ref])[:28]
-    return finding(key,title,reason,action,proposal,ref,dict(check=code,**(extra or {})),
-                   'read' if action=='review' else 'write')
+    item=finding(key,title,reason,action,proposal,ref,dict(check=code,**(extra or {})),
+                 'read' if action=='review' else 'write')
+    if ref.get('kind') in ('episode','movie'):
+        item['evidence']['kind']=ref['kind']
+    return item
 
 
 def parent_rows(api,arr):
@@ -247,16 +250,22 @@ def scan(db,ctx,opts):
     limit=max(1,min(100,int(opts.get('limit',20))))
     start=cursor.get('start',0)
     previous={}
+    parent_issues={}
     for entry in db.get('problems68.ledger',{}).get('items',{}).values():
         if entry['area']=='catalog' and entry['state'] not in ('resolved','running'):
             item=entry['item']
-            old=item['details']
+            old=item.get('details',{})
             if 'target' in old and all(old.get(k)==v for k,v in base.items()):
                 previous.setdefault(old['target'],[]).append(item)
+            code=item['evidence'].get('check')
+            if (code=='config' and not old or code in ('empty','folder','partial') and old==base):
+                parent_issues[code]=item
+    nonempty=False
     try:
         folder=video.locate(parent['path'].rstrip('/')+'/check.mkv',opts).parent
         with video.read(folder,True) as fd,os.scandir(fd) as entries:
-            if not next(entries,None):
+            nonempty=next(entries,None) is not None
+            if not nonempty:
                 found.append(issue(parent['title'],'empty','Leeres Medienverzeichnis',base))
     except (Review,OSError):
         found.append(issue(parent['title'],'folder','Medienordner oder Einbindung prüfen',base))
@@ -302,6 +311,12 @@ def scan(db,ctx,opts):
                                dict(base,path=digest(str(path)))))
     if not videos or episode and not complete:
         found.append(issue(parent['title'],'partial','Jellyfin-Zuordnung fehlt oder ist unvollständig',base))
+    # Require positive observations of this exact profile and folder.
+    # An empty page, another series or an incomplete request proves nothing.
+    for code,item in parent_issues.items():
+        valid_catalog=bool(rows and videos and (complete or not episode))
+        if (code in ('empty','folder') and nonempty or code in ('config','partial') and valid_catalog):
+            found.append(dict(item,state='resolved',reason='Durch aktuelle Katalogprüfung bestätigt'))
     cursor['start']=start+limit if start+limit<len(rows) else 0
     if not cursor['start']:
         cursor[api.name]=(cursor.get(api.name,0)+1)%len(parents)
@@ -432,4 +447,4 @@ def execute(db,ctx,opts,item):
         once(db,key,send)
     if db.get(key)['status']!='sent':
         return result('review','Frühere Übertragung nicht bestätigt')
-    return result('waiting','Angefordert. Bestätigung durch Jellyfin steht aus.')
+    return dict(result('waiting','Angefordert. Bestätigung durch Jellyfin steht aus.'),performed=True)

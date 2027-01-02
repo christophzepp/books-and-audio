@@ -247,16 +247,17 @@ def submit(args, doc, group, db, api, ctx):
     trial = 'orphan40.' + digest([cfg, args.proof])
     prior = db.job(key)
     if args.action=='reconcile' and prior and prior['status'] in music22.PENDING:
-        need(prior['config']==digest(cfg) and prior['manifest40']==args.proof,'Profil geändert')
+        need(music22.same_target71(db, prior.get('config')) and prior['manifest40']==args.proof,'Profil geändert')
         music22.require_window(ctx)
         if not prior.get('command'):
-            prior['command'] = api.recover(prior['body'])
+            prior['command'] = api.recover(prior['body'], prior.get('sent_at'), job=prior)
             need(prior.get('command'),'Unklarer Auftrag bleibt gesperrt')
         need(api.verify(prior),'Zielbestätigung ausstehend')
         physical(api,prior,lambda:music22.require_window(ctx))
         prior['expires'] = int(time.time())+cfg['retention_days']*86400
         db.save(prior,'verified','Import nach Unterbrechung bestätigt')
-        db.put(trial, dict(job=key,time=prior['verified40']))
+        if prior['config'] == digest(cfg):
+            db.put(trial, dict(job=key,time=prior['verified40']))
         return dict(state='reconciled',tracks=len(prior['evidence']))
     if args.action=='reconcile':
         return dict(state='not_pending',tracks=0)

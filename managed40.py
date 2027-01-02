@@ -64,7 +64,7 @@ def write(cfg):
 def verified59(doc, jobs, now):
     """Treat the optional proof as display data, never as authority to run work."""
     try:
-        proof=doc['receipt59']
+        proof=doc.get('receipt59') or doc['completion71']
         row=jobs['snapraid-guard']
         zone=ZoneInfo('Europe/Berlin')
         day=dt.datetime.fromtimestamp(now,zone)
@@ -74,7 +74,11 @@ def verified59(doc, jobs, now):
         epoch=int(start.timestamp())
         slot=start.strftime('%Y-%m-%dT%H:%M')
         checked=proof['checked']
-        require(type(checked) is int and epoch<=checked<=doc['updated'] and 0<=now-checked<=180
+        # A completion-only document can never become fresh again after a
+        # clock adjustment. Only a separate, valid current sample can recover.
+        historical=not doc.get('receipt59') or now-checked>180
+        require(type(checked) is int and epoch<=checked<=doc['updated'] and 0<=now-checked
+                and (not historical or (doc.get('completion71')==proof and 0<=now-doc['updated']<=75))
                 and row['status']=='done' and row['enabled'] and not doc['error'] and doc['active']
                 and row['last_slot']==slot==proof['slot'] and row['times']==['04:00'])
         def check(part):
@@ -91,14 +95,29 @@ def verified59(doc, jobs, now):
                             (state=='synchronized' or state=='unchanged' and raw['changed']==0))
                 else:
                     require((snap['finished']<=begin<snap['finished']+900 if snap else begin<epoch+10800)
-                            and (state=='running' and end==0 or state in ('failed','exited') and begin<=end<=checked))
+                            and (state=='running' and end==0 or
+                                 state in ('failed','exited','deferred','verified') and begin<=end<=checked))
+                    if state=='verified':
+                        extra=['verified','removed','confirmed']
+                        require(snap and all(type(raw[k]) is int and 0<=raw[k]<2**53 for k in extra)
+                                and raw['verified']==raw['removed'])
+                        keys+=extra
+                if state=='deferred' and raw.get('cause') in ('busy','clients_unavailable','storage','backup','playback','timeout','snapraid','downloads'):
+                    keys.append('cause')
                 return dict(status=state,**{k:raw[k] for k in keys})
             except (TypeError,KeyError,ValueError):
                 return None
         snap=check('snapraid')
         music=check('lidarr')
+        if historical and not snap:
+            return None
         if snap or music:
-            return dict(slot=slot,checked=checked,snapraid=snap,lidarr=music)
+            result=dict(slot=slot,checked=checked,snapraid=snap,lidarr=music)
+            if historical:
+                result['historical']=True
+            if proof.get('lidarr_expected') is False and proof.get('lidarr') is None:
+                result['lidarr_expected']=False
+            return result
     except (TypeError,KeyError,ValueError,OSError,OverflowError):
         pass
     return None
@@ -129,7 +148,7 @@ def read(now,cfg,uid=0):
                     error='host' if doc['error'] else ('' if ready else 'pending'))
         proof=verified59(doc,jobs,now)
         if proof:
-            result['receipt59']=proof
+            result['completion71' if proof.get('historical') else 'receipt59']=proof
         return result
     except (ValueError,TypeError,KeyError,OSError,AttributeError,OverflowError):
         return missing
@@ -144,6 +163,14 @@ def inventory(evidence,receipt):
             r=receipt['jobs'][k]
             timers[target]=dict(times=r['times'],active=receipt['active'] and r['enabled'],persistent=r['persistent'])
     return dict(evidence,timers=timers)
+
+
+def job_key(name,row):
+    # Both slots use the same systemd unit. An evening receipt proves
+    # nothing about the previous 22:00 pass or its individual phases.
+    if name==MEDIA and row.get('last_slot','').endswith('T19:45'):
+        return 'media-nightly.evening'
+    return name
 
 
 def tick(ctx,cfg,now):
@@ -161,9 +188,30 @@ def tick(ctx,cfg,now):
     elif ops.get('plan40.offline',0):
         ops.put('plan40.offline',0)
         ops.notify('plan40.connection','Wartung · Zeitplan bestätigt','recovered')
-    for k,row in status['jobs'].items():
+    import night69
+    try:
+        snapshot=night69.publish(ops,ctx,cfg,status)
+    except Exception:
+        snapshot=dict(ready=False,error='Wartungsnachweis konnte nicht gespeichert werden.',rows=[])
+    if snapshot.get('error'):
+        ops.notify('plan40.evidence',snapshot['error'],'critical')
+    elif snapshot['ready']:
+        ops.notify('plan40.evidence','Wartungsnachweise aktualisiert','recovered')
+    verified={item['job'] for item in snapshot['rows'] if item['category']=='job'
+              and item['state']=='resolved' and snapshot['ready']}
+    for name,row in status['jobs'].items():
+        k=job_key(name,row)
         if row['status'] in ('failed','skipped'):
             ops.notify('plan40.'+k,'Wartungsauftrag prüfen · '+k,'critical')
-        elif row['status']=='done':
+        elif row['status']=='done' and k in verified:
             ops.notify('plan40.'+k,'Wartungsauftrag abgeschlossen · '+k,'recovered')
+    if snapshot['ready']:
+        for item in snapshot['rows']:
+            if item.get('job')!='lidarr_tail':
+                continue
+            outcome=item['evidence']['status']
+            if outcome=='failed':
+                ops.notify('plan40.lidarr_tail','Wartung · Lidarr-Nachlauf fehlgeschlagen','critical')
+            elif item['state']=='resolved' and outcome=='verified':
+                ops.notify('plan40.lidarr_tail','Wartung · Lidarr-Nachlauf bestätigt','recovered')
     deliver(ctx,cfg,now)

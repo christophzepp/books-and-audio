@@ -1,7 +1,7 @@
 /* Each write refers to one reviewed revision. No scan or provider calls on render. */
 window.BAproblems68=async function(root,call){
   'use strict';
-  const areas={media:'Mediendateien',catalog:'Kataloge',server:'Server'};
+  const areas={media:'Mediendateien',catalog:'Kataloge',server:'Server',night:'Nachtlauf',library:'Musik, Bücher und Podcasts'};
   const modes={off:'Aus',observe:'Beobachten',review:'Nach Freigabe',auto:'Automatisch'};
   const states={review:'Prüfen',manual:'Manuell prüfen',failed:'Fehlgeschlagen',running:'In Arbeit',
     uncertain:'Ergebnis offen',waiting:'Wartet',held:'Zurückgestellt',approved:'Freigegeben',resolved:'Behoben'};
@@ -57,13 +57,24 @@ window.BAproblems68=async function(root,call){
     b.onclick=()=>run(fn);
     return b;
   }
+  let focus=window.BAcase70;
+  delete window.BAcase70;
   async function load(next=filter,skip=offset,message=''){
     if(dirty&&!window.confirm('Ungespeicherte Regeln verwerfen?'))return;
-    const result=await call('problems68_status',{filter:next,offset:skip});
+    const params={filter:next,offset:skip};
+    if(focus)params.focus70=focus;
+    const result=await call('problems68_status',params);
+    skip=result.offset??skip;
     if(skip&&skip>=result.total)return load(next,Math.max(0,skip-40),message);
     filter=next;offset=skip;data=result;dirty=false;
     render();
     feedback.textContent=message;
+    if(focus){
+      const target=body.querySelector('[data-focus70]');
+      if(target)target.scrollIntoView?.({block:'center'});
+      else feedback.textContent='Kein offener Eintrag zu diesem Hinweis. Aktuelle Wartungsbelege und Verlauf prüfen.';
+      focus=null;
+    }
   }
   async function send(action,request,prompt,success){
     if(dirty&&action!=='settings')throw new Error('Zuerst die geänderten Regeln speichern oder verwerfen.');
@@ -94,7 +105,11 @@ window.BAproblems68=async function(root,call){
       }
       n.required=true;n.value=cfg[key];
     }
-    for(const [key,name] of Object.entries(areas))field(key,name,modes);
+    for(const [key,name] of Object.entries(areas)){
+      const readOnly=['library','night'].includes(key);
+      field(key,name,readOnly?{off:'Aus',observe:'Beobachten'}:modes);
+      if(!cfg[key])inputs[key].value='off';
+    }
     field('ai','KI-Bewertung',{off:'Aus',observe:'Keine neue Anfrage',review:'Auf Anfrage',auto:'Automatisch'});
     field('interval','Intervall in Minuten',null,5,1440);
     field('limit','Aufträge je Bereich und Lauf',null,1,100);
@@ -110,7 +125,9 @@ window.BAproblems68=async function(root,call){
     for(const [key,title] of Object.entries({allow_remux:'Videocontainer verlustfrei erneuern',
       allow_replace:'Defekte Veröffentlichung sperren und ersetzen',allow_bazarr:'Untertitel über Bazarr anfordern',
       allow_refresh:'Katalogeinträge und Metadaten aktualisieren'})){labels[key]=title;inputs[key]=check(rights,title,cfg[key]);}
-    note(form,'Bei KI-Anfragen erhält der eingerichtete Anbieter den Befund und die vorgeschlagene Maßnahme. Die Bewertung erteilt keine Freigabe.');
+    note(form,'Nachtlauf und Bibliotheken lesen vorhandene Prüfberichte. Änderungen bleiben in den jeweiligen Modulen geregelt.');
+    note(form,'Die automatische KI-Bewertung berücksichtigt auch beobachtete Bereiche. Sie sendet den Befund, freigegebene Messwerte und den Verlauf an das gewählte Modell. Bei aktivem Nachtlauf gehört die Tagesauswertung dazu. Modelle und Datenarten pro Aufgabe stellst du unter KI ein.');
+    note(form,'Ein KI-Hinweis erteilt keine Freigabe. Eine bereits erlaubte Maßnahme kann auch bei ausgefallener KI anlaufen.');
     form.oninput=()=>{dirty=true;};
     const bar=div(form,'bar68');
     add(bar,'button','Regeln speichern','primary').type='submit';
@@ -134,6 +151,10 @@ window.BAproblems68=async function(root,call){
     const box=fold(parent,'Server und Sicherungen · '+(s.connected?'Verbunden':'Nicht verbunden'),'panel');
     box.open=serverOpen;box.ontoggle=()=>{serverOpen=box.open;};
     if(s.version)note(box,'Serverversion '+s.version);
+    if(s.history?.length){
+      const history=fold(box,'Letzte Serveraufträge · '+s.history.length,'');
+      for(const h of s.history)note(history,[date(h.at),h.kind,h.id,states[h.state]||h.state,h.message].filter(Boolean).join(' · '));
+    }
     if(s.last?.state)note(box,[date(s.last.at),states[s.last.state]||s.last.state,s.last.message].filter(Boolean).join(' · '));
     for(const [key,label] of Object.entries({components:'Komponenten',checks:'Prüfungen',backups:'Sicherungen'})){
       if(!s[key]?.length)continue;
@@ -160,18 +181,66 @@ window.BAproblems68=async function(root,call){
     const article=add(parent,'article','','case68');
     const top=div(article,'bar68');
     const warn=['uncertain','failed'].includes(row.state);
-    add(top,'span',states[row.state]||row.state,'badge '+(warn?'bad':row.state==='resolved'?'good':'warning'));
+    const retired=row.receipt?.source==='retired71';
+    add(top,'span',retired?'Entfernung bestätigt':states[row.state]||row.state,'badge '+(retired?'':warn?'bad':row.state==='resolved'?'good':'warning'));
     add(top,'span',areas[row.area]+' · '+date(row.at),'help');
     add(article,'h3',row.title||'Befund ohne Titel');
+    if(focus&&row.id===focus)article.setAttribute('data-focus70','1');
+    const go=(target,cb)=>{
+      if(dirty&&!window.confirm('Ungespeicherte Regeln verwerfen?'))return;
+      cb();
+      window.location.hash=target;
+    };
+    if(row.job70&&row.state!=='resolved')button(article,'Lidarr-Zielprüfung öffnen',()=>go('music22',()=>{window.BAfocusMusic70=row.job70;}));
+    if(row.page71&&row.page71!=='problems68'&&!row.reports70&&!row.job70)
+      button(article,'Zum betroffenen Dienst',()=>go(row.page71,()=>{if(row.dav71)window.BAdavFocus71=row.dav71;}));
+    if(row.notices71?.length){
+      const log=add(article,'details');
+      add(log,'summary','Meldungsverlauf');
+      for(const notice of row.notices71)add(log,'p',(notice.level==='critical'?'Störung':'Entwarnung')+' · '+date(notice.at));
+    }
+    if(row.reports70)button(article,'Berichtskanäle öffnen',()=>go('maintenance22',()=>{window.BAreports70=true;}));
+    const meta=row.metadata;
+    if(meta) {
+      const label=[meta.artist,meta.series,meta.title].filter(Boolean).join(' · ');
+      if(label)note(article,label);
+    }
     add(article,'p',row.reason);
     if(row.note&&row.note!==row.reason)note(article,row.note);
     if(row.proposal)add(article,'p',row.proposal,'proposal68');
     note(article,[risks[row.risk]||row.risk,row.duration,row.cost].filter(Boolean).join(' · '));
-    if(row.ai){
+    if(row.task){
+      const line=div(article,'bar68');
+      note(line,'KI-Aufgabe · '+row.task);
+      if(window.BAassist?.configure)button(line,'KI-Aufgabe öffnen',()=>{
+        if(!dirty||window.confirm('Ungespeicherte Regeln verwerfen?'))window.BAassist.configure(row.task);
+      },'quiet');
+    }
+    for(const [a,title] of [[row.ai,'KI-Bewertung'],[row.outcome,'Ergebnisanalyse']]){
+      if(!a)continue;
       const box=div(article,'advice68');
-      add(box,'strong',row.ai.ok?'KI-Bewertung':'KI-Bewertung nicht verfügbar');
-      add(box,'p',row.ai.text);
-      note(box,[row.ai.model,row.ai.confidence!=null?'Konfidenz '+row.ai.confidence:''].filter(Boolean).join(' · '));
+      add(box,'strong',a.ok?title:title+' nicht verfügbar');
+      add(box,'p',a.text);
+      const basis={estimate:'geschätzt',provider:'Anbieter',reserved:'reserviert',legacy:'Altbeleg'};
+      const price=a.cached?'Cachetreffer':basis[a.basis]&&a.cost!=null?
+        String(a.cost)+' · '+basis[a.basis]:a.basis==='blocked'?'Vor Versand blockiert':'Preis unbekannt';
+      note(box,[a.at&&date(a.at),a.provider,a.model,a.ok&&a.confidence!=null?'Konfidenz '+a.confidence:'',
+        a.tokens!=null?a.tokens+' Token':'',price].filter(Boolean).join(' · '));
+      if(a.second)note(box,'Zweite Meinung · '+[a.second.model,a.second.text].filter(Boolean).join(' · '));
+      if(a.warning)note(box,a.warning);
+      if(a.retry)note(box,'Neuer Versuch frühestens '+date(a.retry));
+    }
+    if(row.learned){
+      const label=row.learned.source===row.id?'Korrektur gespeichert':'Bestätigter Hinweis aus einem ähnlichen Fall';
+      add(article,'strong',label);
+      note(article,row.learned.proposal+' · '+date(row.learned.at));
+    }
+    if(retired){
+      note(article,[date(row.receipt.at),row.receipt.message].join(' · '));
+    }else if(row.receipt){
+      const how={approved:'Einzelfreigabe',automatic:'Automatische Regel'};
+      add(article,'strong',row.receipt.verified?'Erfolg geprüft':'Erfolg noch nicht bestätigt');
+      note(article,[date(row.receipt.at),how[row.receipt.decision],row.receipt.source==='scan'?'Erneute Prüfung':'Rückmeldung der Prüfung',row.receipt.message].filter(Boolean).join(' · '));
     }
     const proof=fold(article,'Nachweise und Verlauf');
     note(proof,'Erstmals '+date(row.first)+' · Zuletzt gesehen '+date(row.seen)+' · Versuche '+(row.attempts||0));
@@ -181,8 +250,24 @@ window.BAproblems68=async function(root,call){
       add(proof,'pre',text);
     }
     for(const h of [...(row.history||[])].reverse())note(proof,[date(h.at),states[h.state]||h.state,h.message].join(' · '));
-    if(['running','resolved'].includes(row.state))return;
+    for(const result of [...(row.evaluations||[])].reverse()){
+      note(proof,[date(result.at),result.task,result.model,result.code,result.cached?'Cachetreffer':''].filter(Boolean).join(' · '));
+    }
+    if(row.transient){
+      note(article,'Aktueller Status aus der Wartung. Eine dauerhaft gespeicherte Prüfung liegt noch nicht vor.');
+      return;
+    }
+    if(row.state==='running')return;
     const ref={id:row.id,rev:row.rev};
+    if(row.receipt&&enabled(cfg.ai)&&cfg[row.area]!=='off'){
+      button(article,'Ergebnis mit KI prüfen',()=>send('outcome',ref,
+        'Den Ausgangsbefund und den Ergebnisnachweis über die Aufgabe maintenance.outcome bewerten lassen?','Ergebnisanalyse abgeschlossen.'),'quiet');
+    }
+    if(row.state==='resolved'){
+      if(row.canLearn)button(article,'Korrektur als Hinweis merken',()=>send('learn',ref,
+        'Diese bestätigte Korrektur bei gleichartigen Fällen vorschlagen? Eine Freigabe wird dadurch nicht erteilt.','Hinweis gespeichert.'));
+      return;
+    }
     const canApprove=row.allowed&&enabled(cfg[row.area])&&['review','manual','held','failed','uncertain'].includes(row.state);
     let checked;
     if(row.state==='uncertain'){
@@ -190,6 +275,9 @@ window.BAproblems68=async function(root,call){
       if(canApprove)checked=check(article,'Ich habe geprüft, dass die Maßnahme noch erforderlich ist.');
     }
     const bar=div(article,'bar68');
+    if(row.canRetire71)button(bar,'Entfernung bestätigen',()=>send('retire71',{...ref,removed:true},
+      'Wurde diese Folge oder ihr Teilnehmer dauerhaft entfernt? Nur diesen Fall abschließen. Hörstände und Sperren bleiben erhalten. Ein aktiver Konflikt erscheint erneut.',
+      'Entfernung als Entscheidung gespeichert.'));
     if(canApprove){
       const b=button(bar,row.state==='held'?'Zurückstellung aufheben und freigeben':'Maßnahme freigeben',()=>{
         if(checked&&!checked.checked)return;
@@ -201,7 +289,7 @@ window.BAproblems68=async function(root,call){
     if(!['held','uncertain'].includes(row.state))button(bar,'Zurückstellen',()=>send('hold',ref,
       'Diesen Befund zurückstellen?\n\n'+row.title,'Befund zurückgestellt.'));
     if(enabled(cfg.ai)&&cfg[row.area]!=='off')button(bar,'KI-Bewertung anfordern',()=>send('ai',ref,
-      'Befund und vorgeschlagene Maßnahme zur Bewertung an den eingerichteten KI-Anbieter senden?','KI-Anfrage abgeschlossen.'),'quiet');
+      'Befund, Verlauf und freigegebene Messwerte zur Bewertung an den eingerichteten KI-Anbieter senden?','KI-Anfrage abgeschlossen.'),'quiet');
   }
   function render(){
     body.replaceChildren();
@@ -221,6 +309,16 @@ window.BAproblems68=async function(root,call){
     }
     settings(body,cfg);
     server(body,cfg,data.server||{});
+    if(data.examples?.length){
+      const examples=fold(body,'Bestätigte Korrekturen · '+data.examples.length,'panel');
+      for(const saved of data.examples){
+        const line=div(examples,'bar68 row68');
+        add(line,'strong',saved.reason);
+        note(line,[saved.proposal,date(saved.at)].join(' · '));
+        button(line,'Hinweis entfernen',()=>send('forget',{id:saved.key,rev:saved.rev},
+          'Diesen Hinweis für künftige Fälle entfernen?','Hinweis entfernt.'),'quiet');
+      }
+    }
     const list=div(body,'panel'),nav=div(list,'bar68');
     for(const [key,title] of Object.entries({open:'Offen',resolved:'Behoben',all:'Alle',...areas})){
       const b=button(nav,title,()=>load(key,0),'quiet');

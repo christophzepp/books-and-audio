@@ -48,6 +48,7 @@ def identify_page(ctx, root, entries, guard, *, names=False, openai_only=False, 
             folder = ''
         payload.append(dict(id=row.get('id') or digest([str(rel), row['stamp']]),
                             root=root, rel=rel, signature=row['stamp'], duration=row['ms'],
+                            sha256=row.get('sha256'), pcm=row.get('pcm'),
                             filename=rel.name if names else '', folder=folder if names else '',
                             artist=tags.get('artist') or album_artist, title=tags.get('title', ''),
                             album=tags.get('album', ''), recording=tags.get('musicbrainz_trackid', ''),
@@ -120,6 +121,9 @@ QUERY = """SELECT t.Id tid,t.ForeignTrackId ft,t.ForeignRecordingId rec,t.Title 
 
 def forms(entry, hint):
     tags = entry.get('tags') or {}
+    fix = hint.get('correction69')
+    if fix:
+        return {normalize(fix['artist'])}, {normalize(fix['title'])}
     artist, title = parse_filename(Path(entry['path']).name)
     artists = {normalize(v) for v in (artist, entry.get('folder'), tags.get('artist'), tags.get('albumartist'),
                                      *hint.get('confirmed_aliases', [])) if v}
@@ -174,9 +178,10 @@ def resolve_one(entry, hint, candidates, occupied, reserved, excludes):
             continue
         if len(matches) < 30:
             matches.add(t['rec'])
-        consistent = not original or original_id
+        consistent = (not original or original_id) and (not hint.get('correction69') or direct)
         agree = (direct and supported and delta <= 2400) or (by_sound and len(musical)==1 and (supported or direct))
-        markers = versions(Path(entry['path']).stem, tags.get('title'), tags.get('album'), hint.get('title'))
+        markers = versions(Path(entry['path']).stem, tags.get('title'), tags.get('album'), hint.get('title'),
+                           (hint.get('correction69') or {}).get('title'))
         target_markers = versions(t['title'], t['album'])
         same_edition = markers == target_markers
         exact = bool(same_edition and consistent and (original_id and (direct or supported) or agree)

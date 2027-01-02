@@ -58,6 +58,7 @@
     for(const a of d.accounts) {
       const row=add(section,'div','','record');
       add(row,'h3',a.name);
+      focus71(row,a.id);
       const actions=buttons(row);
       if(!a.connected) {
         button(actions,'Google-Anmeldung vorbereiten',()=>send('oauth',{id:a.id}));
@@ -115,6 +116,13 @@
     kind.onchange=change;
     change();
   }
+  function focus71(row,id){
+    if(!id||window.BAdavFocus71!==id)return;
+    delete window.BAdavFocus71;
+    row.tabIndex=-1;
+    row.dataset.focus71='1';
+    queueMicrotask(()=>{if(row.isConnected){row.focus();row.scrollIntoView?.({block:'center'});}});
+  }
   function pairs(root,d,send) {
     const section=panel(root,'Kalender und Adressbücher verbinden');
     const account=id=>d.accounts.find(x=>x.id===id)?.name||'Konto fehlt';
@@ -152,6 +160,7 @@
     };
     for(const p of d.pairs) {
       const row=add(section,'div','','record');
+      focus71(row,p.id);
       add(row,'h3',p.name+' · '+services[p.service]);
       help(row,'A · '+account(p.a)+' / '+p.labels[0]+'   ·   B · '+account(p.b)+' / '+p.labels[1]);
       help(row,directions[p.collections[0][3]]+' · '+conflicts[p.collections[0][4]]);
@@ -217,6 +226,7 @@
     recent(root,d,send);
     accounts(root,d,send);
     pairs(root,d,send);
+    delete window.BAdavFocus71;
     if(d.history.length){
       const history=fold(panel(root,'Protokoll'),'Letzte Läufe');
       for(const row of d.history) help(history,[formatDate(row.at),row.name,ops[row.action],row.ok?'Erfolgreich':'Prüfung nötig',row.counts?row.applied+' übertragen':''].filter(Boolean).join(' · '));

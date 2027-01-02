@@ -194,6 +194,11 @@
   }
   window.BAassist={
     open,
+    configure(task){
+      close();
+      focusTask=task;
+      navigate('ai22');
+    },
     pageFor:task=>Object.keys(targets).find(key=>targets[key][0]===task),
     reset(){close();ask=null;focusTask=null;},
     page(page,call){

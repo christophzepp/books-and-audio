@@ -47,6 +47,13 @@ window.BAnight65 = function(root, data, call, render) {
     add(item,'strong',value);
   }
   if(n.risks.length) add(panel,'p',n.risks.length+' Aufgaben mit Fristrisiko oder offenem Ergebnis. Erste betroffene Aufgabe ist '+name(n.risks[0])+'.','notice');
+  const findings = data.night69?.facts;
+  if(findings?.first_issue && findings.receipts==='current'){
+    const first=n.rows.find(row=>row.id.replaceAll('-','_')===findings.first_issue);
+    if(first)add(panel,'p','Erste offene Phase im letzten Lauf · '+name(first.id)+' · '+(results[first.result]||'Beleg offen')+
+      (first.cause?' · '+first.cause:''),'notice');
+  }
+  if(!n.same && findings)add(panel,'p','Die Prognose gilt für den nächsten Lauf. Die folgende Tabelle enthält auch die zuletzt gemeldeten Ergebnisse.','help');
   add(panel,'p','Die Prognose summiert die Dauer, die bei 80 % der belegten Läufe ausreichte. Ohne Messung gilt die Obergrenze. Ab drei Messungen passt der Host die Startreserve an. Wartezeiten können den Abschluss verschieben.','help');
   const guards = add(panel,'div','','connection-detail');
   for(const text of [

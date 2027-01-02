@@ -159,3 +159,48 @@ def view(ctx, cfg, snap, status):
         return result
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         return {"error": "Nachtbericht oder Abhängigkeiten ungültig. Hostkonfiguration prüfen."}
+
+
+def evidence(view, snap, now):
+    """Fixed diagnostic vocabulary only. Never promote projections to receipts."""
+    if not view or view.get("error") or not current(snap, now):
+        return dict(forecast="missing"), {}
+    rows = {r["id"]: r for r in view["rows"] if r["id"] in native.ORDER}
+    risks = [name for name in native.ORDER if name in view["risks"]]
+    result = dict(forecast="stopped" if view["stopped"] else "risk" if risks else "ready",
+                  phases=len(rows), risks=len(risks), measured=sum(bool(r.get("samples")) for r in rows.values()),
+                  dependencies=len(view["edges"]), changes_pending=int(view["pending"]),
+                  playback_guard=int(view["playback"]), storage_guard=int(view["storage"]))
+    if view["eta"] is not None:
+        result["reserve_minutes"] = max(-1440, min(1440, round((view["deadline"] - view["eta"]) / 60)))
+    if risks:
+        result["first_risk"] = risks[0].replace("-", "_")
+        risk = rows.get(risks[0], {})
+        result["risk_expected_min"] = max(0, min(1440, round(risk.get("seconds", 0) / 60)))
+    # After 03:30 the projection refers to the next night. The last report
+    # can still describe the just-finished pass until the next 22:00 slot.
+    local = dt.datetime.fromtimestamp(now, native.ZONE)
+    start = local.replace(hour=22, minute=0, second=0, microsecond=0)
+    if start > local:
+        start -= dt.timedelta(days=1)
+    if not start.timestamp() <= view["observed"] <= now:
+        result["receipts"] = "stale"
+        return result, {}
+    states = {}
+    for name in native.ORDER:
+        phase = snap["night65"]["phases"].get(name, {})
+        state = phase.get("state")
+        if state not in ("verified", "running", "uncertain", "blocked", "deferred", "unverified"):
+            continue
+        cause = phase.get("cause")
+        states[name] = dict(status=state, cause=cause if cause in CAUSE else "unknown",
+                            retried=int(phase.get("retried") is True))
+        elapsed = rows[name].get("elapsed", 0)
+        if 0 < elapsed <= 86400:
+            states[name]["elapsed"] = elapsed
+            if elapsed > result.get("longest_seconds", 0):
+                result.update(longest_seconds=elapsed, phase=name.replace("-", "_"))
+    result.update(receipts="current", verified=sum(r["status"] == "verified" for r in states.values()),
+                  deferred=sum(r["status"] == "deferred" for r in states.values()),
+                  unresolved=sum(r["status"] in ("uncertain", "blocked", "unverified") for r in states.values()))
+    return result, states

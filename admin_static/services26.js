@@ -132,6 +132,7 @@
       d.enabled&&d.checked&&d.ready?'good':d.enabled&&!busy?'warning':'');
     add(box,'p','Titel, Beschreibung, Erledigung, Fälligkeit und Priorität über Nextcloud abgleichen.','muted');
     if(d.reason) add(box,'p',d.reason,'help').setAttribute('role','status');
+    if(d.autoStopped71) add(box,'p','Automatik nach einem Fehler gestoppt. Lauf prüfen und nach erfolgreicher Prüfung erneut freigeben.','notice error').setAttribute('role','alert');
     if(d.ready || d.enabled) {
       metrics(box,[['Zuordnungen',d.mappings],['Verknüpfungen',d.links],['Ausstehend',d.pending],['Konflikte',d.conflicts],
         ['Letzte Prüfung',formatDate(d.checkedAt)],['Nächster Lauf',d.automatic&&d.next?formatDate(d.next):'–']]);

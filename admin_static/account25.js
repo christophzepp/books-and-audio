@@ -93,6 +93,31 @@ window.BABackup25=({section,button,add,input,credentials})=>{
   const draw=data=>{
     area.replaceChildren();
     add(area,'p','Speicherort auf der NVMe im Zustandsordner unter backups25. Jede Datenbank wird einzeln konsistent gesichert. Die Konfigurationsarchive sind verschlüsselt. Schlüssel und Medien separat sichern. Für Änderungen das aktuelle Passwort und ggf. einen frischen zweiten Faktor eingeben.');
+    if(data.database71){
+      const db=data.database71,scope=add(area,'details');
+      add(scope,'summary','Datenbankabdeckung und Wiederherstellungsprüfung');
+      if(db.error)add(scope,'p',db.error,'notice error');
+      if(db.archive){
+        add(scope,'p','Letztes Archiv · '+db.archive);
+        add(scope,'p',db.verified?'Beim Erstellen wurden alle Datenbanken isoliert wiederhergestellt, mit dem Manifest verglichen und von SQLite geprüft.':'Kein Nachweis einer isolierten Wiederherstellungsprüfung.','notice');
+      }else add(scope,'p','Noch kein Datenbankarchiv vorhanden.');
+      const databases=add(scope,'ul');
+      for(const row of db.databases){
+        const label=row.included?(row.current?'enthalten':'enthalten, aktuell nicht gefunden'):'fehlt im Archiv';
+        add(databases,'li',row.name+' · '+label,row.included?'':'notice error');
+      }
+      add(scope,'h4','Bei Nutzung zusätzlich separat sichern');
+      const outside=add(scope,'ul');
+      for(const label of db.external)add(outside,'li',label);
+      add(scope,'p','Das ZIP enthält vertrauliche Daten. Geschützt und auf einem zweiten Datenträger aufbewahren. Die Prüfung startet keine Dienste und übernimmt keine früheren Freigaben.');
+    }
+    if(data.coverage){
+      const cover=add(area,'details');
+      add(cover,'summary','Umfang der Konfigurationsarchive');
+      add(cover,'p',data.guide);
+      const list=add(cover,'ul');
+      for(const entry of data.coverage)add(list,'li',entry);
+    }
     const form=add(area,'div','','schedule-fields'),vars={};
     for(const [k,label] of [['database','Datenbanken alle x Stunden'],['settings','Einstellungen alle x Stunden'],['retain','Anzahl je Archivtyp']]){
       vars[k]=input(form,label,'number',data.config[k]);vars[k].min=0;vars[k].max=k==='retain'?200:8760;
@@ -111,7 +136,16 @@ window.BABackup25=({section,button,add,input,credentials})=>{
           button(el,'Import simulieren',async()=>{
             const result=await read({action:'preview',file:row.name});
             preview.replaceChildren();
-            for(const diff of result.diff)add(preview,'li',diff.name+' · '+diff.state);
+            if(result.legacy)add(preview,'li','Älteres Archiv. Zugänge und Freigaben lassen sich nur eingeschränkt vergleichen.');
+            if(result.guide)add(preview,'li',result.guide);
+            for(const [key,title] of [['diff','Einstellungen'],['connections','Verbindungen · nur Vergleich'],['approvals','Freigaben · am Ziel neu prüfen']]){
+              if(!result[key]?.length)continue;
+              const section=add(preview,'li',title),list=add(section,'ul');
+              const labels={'system/schedule':'Serverwartung und Berichte','sync/maintenance-schedule.json':'Fortschrittsabgleich und Hörspielzeitplan',
+                'control/folders.json':'Medienordner','control/connections.enc':'Verbindungsprofile','control/admin.sqlite/podcast27.routes':'Podcastzuordnungen',
+                'control/admin.sqlite/podcast27.rpodder':'rPodder-Profil','control/admin.sqlite/podcast27.minuspod':'MinusPod-Profil'};
+              for(const diff of result[key])add(list,'li',(labels[diff.name]||diff.name)+' · '+diff.state);
+            }
           });
         }
       }

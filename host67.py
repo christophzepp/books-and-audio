@@ -82,10 +82,29 @@ def inspect():
         try:actual=sha(read(p))
         except (OSError,ValueError):actual=""
         rows.append(dict(name=p.name,sha=actual,version=pin["version"],ok=pin["sha"]==actual))
-    last=STATE/'last.json'
+    path=STATE/'last.json'
+    last=json.loads(read(path)) if path.exists() else {}
+    history=last.pop("history",[])[:32]
+    # The exclusive lock outlives every operation. A running receipt with no
+    # holder indicates an interrupted process, never an invitation to retry.
+    if last.get("state")=="running":
+        try:
+            with (STATE/"lock").open("rb") as lock:
+                fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                last=json.loads(read(path))
+                history=last.pop("history",[])[:32]
+        except BlockingIOError:
+            pass  # The worker is still running.
+        except FileNotFoundError:
+            last.update(state="uncertain",message="Auftragsstatus ohne Sperre. Abschluss prüfen.")
+            if history:history[0]=last
+        else:
+            if last.get("state")=="running":
+                last.update(state="uncertain",message="Hostauftrag unterbrochen. Abschluss prüfen.")
+                if history:history[0]=last
     return dict(schema=1,version=profile["version"],components=rows,
         jobs=[dict(id=k,kind=v["kind"],label=v["label"][:120],hash=h) for k,(v,h) in proposals().items()],
-        last=json.loads(read(last)) if last.exists() else {})
+        last=last,history=history)
 
 
 def idle():
@@ -103,8 +122,15 @@ def idle():
 
 
 def save_state(doc,state,message):
-    write(STATE/"last.json",json.dumps(dict(at=int(time.time()),state=state,
-        message=doc["label"][:90]+" · "+message),ensure_ascii=False).encode())
+    path=STATE/"last.json"
+    previous=json.loads(read(path)) if path.exists() else {}
+    history=previous.pop("history",None) or ([previous] if previous else [])
+    ident=doc.get("_proof") or sha(json.dumps(doc,sort_keys=True).encode())
+    item=dict(id=doc["id"],kind=doc["kind"],hash=ident,at=int(time.time()),state=state,
+              message=doc["label"][:90]+" · "+message)
+    # One atomic file preserves the legacy top-level fields on upgrade.
+    history=[item]+[r for r in history if (r.get("id"),r.get("hash"))!=(item["id"],ident)][:31]
+    write(path,json.dumps(dict(item,history=history),ensure_ascii=False).encode())
 
 def recover(doc,folder):
     # A specific pre-approved Kopia file object, never a tree or a user-supplied path.
@@ -200,9 +226,10 @@ def serve(conn):
         idle()
         folder=STATE/doc["id"]
         folder.mkdir(mode=0o700)
+        doc=dict(doc,_proof=h)
         save_state(doc,"running","Einmalauftrag reserviert")
-        send(conn,dict(schema=1,accepted=True))
         try:
+            send(conn,dict(schema=1,accepted=True,id=doc["id"],hash=h))
             if doc["kind"]=="restore":recover(doc,folder)
             else:apply(doc,folder)
         except Exception:

@@ -13,7 +13,7 @@
     'native_episode_missing native_feed_changed native_position_too_short tracking_feed_unavailable tracking_invalid_feed '+
     'tracking_feed_too_large tracking_rss_identity_changed tracking_rss_identity_unresolved tracking_rss_identity_ambiguous '+
     'tracking_invalid_feed_identity tracking_invalid_feed_url tracking_invalid_feed_redirect tracking_feed_redirect_limit').split(' '));
-  const pineCodes=new Set(('media_check_scheduled feed_missing feed_ambiguous episode_missing episode_ambiguous '+
+  const pineCodes=new Set(('metadata_repair_pending media_check_scheduled feed_missing feed_ambiguous episode_missing episode_ambiguous '+
     'episode_identity_unresolved duration_mismatch media_identity_mismatch source_identity_missing source_identity_ambiguous '+
     'core_transfer_pending jellyfin_not_indexed variant_proof_required variant_proof_stale variant_identity_changed '+
     'variant_initial_status_conflict variant_concurrent_status_change variant_settle_wait variant_active_player '+

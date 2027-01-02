@@ -674,12 +674,15 @@ def handle(db, api, ctx, action, p):
             result = staged(db, api, ctx, row, local, explicit=True)
             if result:
                 hint = result['identity']
+                score = hint.get('confidence')
                 return dict(ok=hint['status'] != 'error', reason=result['description'],
-                            confidence=hint.get('confidence', 0) / 100, mode='review', recognition52=result)
+                            confidence=score / 100 if type(score) in (int, float) else None,
+                            mode='review', recognition52=result)
         if not choices:
             raise Review('Keine Kandidaten für diesen Titel vorhanden')
-        return ctx['ai'](
-            'music.match',
+        from ai22 import service_ai
+        return service_ai(
+            ctx, 'music.match',
             dict(
                 artist=tags.get('artist', ''),
                 album=tags.get('album', ''),

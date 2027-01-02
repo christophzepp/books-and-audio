@@ -197,7 +197,7 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
         music22.require_window(ctx)
         with _source(root, path, entry['stamp']):
             pass
-        job.update(plan=plan,body=body,sent_at=int(time.time()))
+        job.update(plan=plan,body=body,sent_at=int(time.time()),artist71=tags['artist'])
         db.save(job,'sending','Geprüfte Archivkopie')
         job['command'] = positive(api.call('command',data=body)['id'])
         db.save(job,'sent','Warte auf Zielbeleg und Tonvergleich')
@@ -205,26 +205,9 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
         while not api.verify(job):
             need(time.monotonic()<until,'Zielbestätigung ausstehend')
             time.sleep(1)
-        imports.physical(api,job,lambda: music22.require_window(ctx))
-        a,r,ts,fs = api.album(ref)
-        link = job['receipt'][str(z['tid'])]
-        t, = [v for v in ts if v['id']==z['tid'] and v.get('trackFileId')==link['id']]
-        f, = [v for v in fs if v['id']==link['id'] and v['path']==link['path']]
-        target = music22.LIBRARY/relative(link['path'],cfg['library'])
-        proof = job['evidence'][0]
-        need(a.get('anyReleaseOk')==switching and target.resolve()==target and
-             sha256_file(target)==proof['target40'], 'Ausgabenwahl oder Ziel geändert')
-        item = '-'.join(map(str,(job['command'],t['id'],f['id'])))
-        mid = media48.record(ctx,'music','Lidarr-Archiv' if intake is None else 'Lidarr-Einzelimport',item,path=str(target),stamp=stamp(target.stat()),
-                             checksum=proof['target40'], fingerprint=after['pcm'],
-                             metadata=dict(artist=tags['artist'],album=a['title'],title=t['title']),
-                             checks=dict(source=str(path),sha256=original,pcm_equal=True,method='archive52' if intake is None else 'queue60'),
-                             mapping=library47_services.binding(a,r,t,f),present=True,
-                             confirmed=dict(command=job['command'],at=job['verified40'],mode='copy',path=f['path']))
-        job.update(expires=int(time.time())+cfg['retention_days']*86400,media52=mid)
+        result = finalize71(api, ctx, job)
         db.save(job,'verified','Archivimport mit Tonvergleich bestätigt' if intake is None else 'Einzelimport mit Tonvergleich bestätigt')
-        return dict(state='verified',command=job['command'],mid=mid,tid=t['id'],fid=f['id'],rec=z['rec'],
-                    pcm=after['pcm'],sha=proof['target40'],aid=a['id'],target=f['path'],timestamp=job['verified40'])
+        return result
     except Exception:
         if job.get('sent_at'):
             db.save(job,'uncertain','Archivübernahme erst nach Zielprüfung fortsetzen')
@@ -233,6 +216,95 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
         if not job.get('sent_at'):
             cleanup_failed(job)
 
+
+
+def _copy_proof71(job, cfg):
+    """Check durable preparation evidence before touching any media or recording success."""
+    archive = job.get('archive52') is True
+    method = 'archive52' if archive else 'queue60'
+    need(archive != ('queue60' in job), 'Herkunft der Arbeitskopie unklar')
+    try:
+        proof, = job['evidence']
+        action, = job['plan']['actions']
+        sent, = job['body']['files']
+        ref, tid = job['row'], positive(proof['track'])
+        link = job['receipt'][str(tid)]
+        key = digest([method, proof['original'], proof['recording40']])
+        name = proof['path']
+        source = _source_name(proof['source40'])
+        checks = (
+            job['id'] == job['manifest40'] == ref['downloadId'] == key
+            and all(isinstance(proof[k], str) and re.fullmatch('[0-9a-f]{64}', proof[k]) and proof[k] != '0'*64
+                    for k in ('pcm', 'original', 'copy'))
+            and len(proof['stream40']) == 5 and proof['stream40'][0] == proof['pcm']
+            and all(type(i) is int and i > 0 for i in proof['stream40'][1:])
+            and isinstance(proof['recording40'], str) and proof['recording40']
+            and positive(job['command']) and positive(link['id']) and len(job['receipt']) == 1
+            and tid == action['track'] and action['old_id'] is None
+            and action['file'] == name == str(tid) + source.suffix.lower()
+            and re.fullmatch('[0-9a-f]{32}', job['work'])
+            and job['prep']['files'][name]['hash'] == proof['copy']
+            and sent['trackIds'] == [tid] and sent['albumReleaseId'] == job['plan']['release']
+            and sent['albumId'] == ref['albumId'] and sent['artistId'] == ref['artistId']
+            and sent['path'] == str(PurePosixPath(cfg['stage']) / job['work'] / name)
+            and type(sent['disableReleaseSwitching']) is bool and 'downloadId' not in sent
+            and job['body']['replaceExistingFiles'] is False and job['body']['importMode'] == 'copy'
+            and job['body']['name'] == 'ManualImport' and isinstance(job['prior40'], dict)
+        )
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError):
+        checks = False
+    need(checks, 'Dateinachweis fehlt oder widerspricht dem Kopierauftrag. Arbeitskopie bleibt erhalten.')
+    return method, proof, sent, link
+
+
+def finalize71(api, ctx, job):
+    """One idempotent physical and index receipt for live and recovered copies."""
+    cfg = api.cfg
+    method, proof, sent, link = _copy_proof71(job, cfg)
+    music22.require_window(ctx)
+    imports.physical(api, job, lambda: music22.require_window(ctx))
+    ref, tid = job['row'], proof['track']
+    a, r, ts, fs = api.album(ref)
+    tracks = [v for v in ts if v['id'] == tid and v.get('trackFileId') == link['id']]
+    files = [v for v in fs if v['id'] == link['id'] and v['path'] == link['path']]
+    need(len(tracks) == len(files) == 1 and a['artistId'] == ref['artistId'] and a['id'] == ref['albumId']
+         and r['id'] == job['plan']['release'] and a.get('anyReleaseOk') is (not sent['disableReleaseSwitching'])
+         and tracks[0].get('foreignRecordingId') == proof['recording40'],
+         'Ausgabenwahl oder Aufnahme am Ziel geändert')
+    t, f = tracks[0], files[0]
+    artist = job.get('artist71') or (a.get('artist') or {}).get('artistName')
+    if not artist:
+        author = api.get('artist/' + str(positive(ref['artistId'])))
+        need(author.get('id') == ref['artistId'], 'Künstler geändert')
+        artist = author.get('artistName')
+    need(artist and a.get('title') and t.get('title'), 'Metadaten für den Medienindex unvollständig')
+    music22.require_window(ctx)
+    target = music22.LIBRARY / relative(link['path'], cfg['library'])
+    identity = stamp(target.stat())
+    need(target.resolve() == target and sha256_file(target) == proof['target40']
+         and stamp(target.stat()) == identity, 'Zieldatei seit dem Tonvergleich geändert')
+    item = '-'.join(map(str, (job['command'], tid, f['id'])))
+    source = 'Lidarr-Archiv' if method == 'archive52' else 'Lidarr-Einzelimport'
+    binding = library47_services.binding(a, r, t, f)
+    checks = dict(source=proof['source40'], sha256=proof['original'], pcm_equal=True, method=method)
+    confirmed = dict(command=job['command'], at=job['verified40'], mode='copy', path=f['path'])
+    prior = media48.get(ctx, 'music', source, item)
+    if prior and prior.get('confirmed'):
+        need(prior['mapping'] == binding and prior['checksum'] == proof['target40']
+             and prior['fingerprint'] == proof['pcm'] and prior['path'] == str(target)
+             and all(prior['checks'].get(k) == v for k, v in checks.items()), 'Abweichender früherer Medienbeleg')
+        checks = dict(prior['checks'])
+    mid = media48.record(ctx, 'music', source, item, path=str(target), stamp=identity,
+                         checksum=proof['target40'], fingerprint=proof['pcm'],
+                         metadata=dict(artist=artist, album=a['title'], title=t['title']),
+                         checks=checks, mapping=binding, present=True, confirmed=confirmed)
+    index = media48.get(ctx, 'music', source, item)
+    need(index and index['id'] == mid and index['confirmed'] and index['checks'] == checks
+         and index['mapping'] == binding and index['checksum'] == proof['target40']
+         and index['last_confirmed']['state'] == confirmed, 'Medienindex nicht vollständig bestätigt')
+    job.update(expires=job['verified40'] + cfg['retention_days'] * 86400, media52=positive(mid))
+    return dict(state='verified', command=job['command'], mid=mid, tid=tid, fid=f['id'], rec=proof['recording40'],
+                pcm=proof['pcm'], sha=proof['target40'], aid=a['id'], target=f['path'], timestamp=job['verified40'])
 
 
 def _pairs(args):

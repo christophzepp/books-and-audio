@@ -148,9 +148,27 @@ def render(book, config, override=None):
     return n.ROOT / target
 
 
-def binding(book):
-    # Re-use a human decision only for the same provider identity and work.
+def _legacy_binding(book):
     return digest([book.get(k) for k in ('id', 'asin', 'series', 'seriesAsin', 'title', 'seriesMemberships')])
+
+
+def binding(book):
+    # A decision belongs to an edition, not just its Listenarr id. The path
+    # itself is allowed to change to its confirmed target and is checked in plan.
+    old = _legacy_binding(book)
+    if not str(book.get('id', '')).isdigit():
+        return old
+    return digest([old, *[book.get(k) for k in ('edition', 'season', 'seasonNumber',
+                                                'seriesNumber', 'year', 'releaseYear', 'format', 'subtitle')]])
+
+
+def prior_decision(row):
+    # Upgrade only against the *stored* pre-refresh book, never the incoming one.
+    decision = row.get('decision')
+    book = row.get('book') or {}
+    if decision and book and decision.get('identity') == _legacy_binding(book):
+        return dict(decision, identity=binding(book))
+    return decision
 
 
 def _catalogue_titles(book, folder, position):
@@ -342,6 +360,12 @@ def plan(book, config, override=None, *, peers=None):
     if n.ROOT not in source.parents or len(source.parts) not in (4, 5):
         raise n.Defer('Pfad außerhalb der Hörspielvorlage')
     components(str(source.relative_to(n.ROOT)))
+    if override and (override.get('mode') not in ('keep', 'assign', 'special', 'unnumbered')
+                     or not override.get('source') or (override['mode'] == 'assign' and not override.get('number'))):
+        raise n.Defer('Unvollständige Ausnahme')
+    if (override and 'proof70' in override
+            and override['proof70'] != digest({k: v for k, v in override.items() if k != 'proof70'})):
+        raise n.Defer('Nachweis der Ausnahme geändert')
     if override and override.get('identity') != binding(book):
         raise n.Defer('Identität der Ausnahme geändert')
     if override and override['mode'] == 'keep':

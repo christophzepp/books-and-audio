@@ -408,7 +408,8 @@ def _index(db, ctx, row, files, evidence, tracks):
             _progress(ctx)
             rel = proof['source40']
             signature = files[rel]
-            t['input52'] = dict(rel=rel, stamp=signature, artist=_text(proof['old'].get('artist')))
+            t['input52'] = dict(rel=rel, stamp=signature, artist=_text(proof['old'].get('artist')),
+                                sha256=proof.get('original'), pcm=proof.get('pcm'))
             ident = digest([row['id'], rel])
             key = digest(proof['stream40'])
             if key in known:

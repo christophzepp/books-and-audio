@@ -96,6 +96,7 @@ def public(profile):
     fields = ('url', 'username', 'proxy_base', 'healthy', 'checked', 'error', 'last',
               'stats', 'bidirectional', 'differences')
     return dict({k: profile[k] for k in fields if k in profile},
+                uncertain71=len(profile.get('_uncertain', {})),
                 enabled=bool(profile.get('enabled')), configured=bool(profile.get('secret')),
                 has_secret=bool(profile.get('secret')), interval=profile.get('interval', 900))
 
@@ -119,7 +120,9 @@ def _settings(provider, saved, body):
     same_mode = same and p.get('bidirectional') == saved.get('bidirectional')
     _check(not saved.get('_uncertain') or same_mode,
            'Zuerst den ausstehenden Schreibvorgang mit dem bisherigen Zugang prüfen.')
-    if same_mode and (saved.get('enabled') or saved.get('_uncertain')):
+    _check(not saved.get('_incoming') or same_mode,
+           'Zuerst die ausstehenden Höraktionen im bisherigen Konto prüfen.')
+    if same_mode and (saved.get('enabled') or saved.get('_uncertain') or saved.get('_incoming')):
         p = {**saved, **p}
     p.pop('_preview', None)
     return dict(p, enabled=True)
@@ -283,6 +286,9 @@ def tick(store, bridge, report):
                     p.update(error='Verbindung oder Zuordnung prüfen. Der letzte bestätigte Stand bleibt erhalten.',
                              healthy=False, checked=now)
                 _save(store,k,p)
+                if k == 'rpodder':
+                    from services71 import podcasts
+                    podcasts(store, p)
         except Notice:
             continue
         except Exception:

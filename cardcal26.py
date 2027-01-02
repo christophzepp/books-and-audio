@@ -304,6 +304,7 @@ def _view(policy, now):
         revision=_revision(policy, profile),
         enabled=enabled,
         automatic=automatic,
+        autoStopped71=bool(policy.get("autoStopped71")),
         interval=policy.get("interval", _interval()),
         busy=bool(policy.get("busy")),
         queued=policy.get("queued", ""),
@@ -414,6 +415,8 @@ def handle(action, payload, ops):
                 return {"revision": payload["revision"], "items": items}
             if action == "settings":
                 _settings(policy, payload, profile, now)
+                if policy.get("automatic"):
+                    policy.pop("autoStopped71", None)
                 if not disable:
                     policy.update(minimumMaps=summary["mappings"], minimumLinks=summary["links"])
             else:
@@ -432,6 +435,9 @@ def handle(action, payload, ops):
                 _forget(ops, con, policy)
             policy["version"] = secrets.token_hex(16)
             ops.put(POLICY, policy, con)
+        if action == "settings" and policy.get("automatic"):
+            from services71 import tasks
+            tasks(ops, policy)
         return _view(policy, now)
     except Problem:
         raise
@@ -594,12 +600,16 @@ def _record(ops, previous, row, proof, items=()):
             elif not policy.get("observed"):
                 policy["observed"] = now
         else:
+            if policy.get("automatic"):
+                policy["autoStopped71"] = True
             _clear(policy)
         if row["action"] == "once":
             policy["minimumLinks"] = max(
                 0, policy.get("minimumLinks", 0) - 2 * row["counts"].get("deleted_tasks", 0)
             )
         ops.put(POLICY, policy, con)
+    from services71 import tasks
+    tasks(ops, policy)
     return row
 
 
@@ -672,6 +682,10 @@ def worker(ops):
         policy = ops.get(POLICY, {})
         if policy.get("busy"):
             _record(ops, policy, _failure(policy.get("action", "once"), "worker-interrupted"), "")
+        elif policy.get("enabled") and policy.get("runs"):
+            # Replay a durable result if the worker stopped after its commit.
+            from services71 import tasks
+            tasks(ops, policy)
         thread = threading.Thread(target=_heartbeat, args=(ops,), daemon=True)
         thread.start()
         while not STOP.is_set():

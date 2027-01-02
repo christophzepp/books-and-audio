@@ -283,7 +283,8 @@ class EbookCoordinator:
         b.event(key,'ebook_synced',dict(title=m['title'],source=source,location=index,status=goal['status']))
         return 'synced'
 
-    def cycle(self,apply,settle):
+    def cycle(self,apply,settle,*,run=None):
+        import sync70
         from ebook_discovery import refresh
         mappings, discovery = refresh(self.b, apply)
         r=dict(mapped=0,synced=0,unchanged=0,waiting=0,proposed=0,blocked=[])
@@ -291,6 +292,7 @@ class EbookCoordinator:
         confirmed_media=[]
         for m in mappings:
             r['mapped']+=1
+            action='waiting'
             try:
                 action=self.handle(m,apply,settle)
                 r[action]+=1
@@ -298,7 +300,8 @@ class EbookCoordinator:
                 if apply:self.b.save('_jellyfin_ebook_error:'+str(m['file_id']),{})
             except Exception as exc:
                 reason=str(exc) if isinstance(exc,(RuntimeError,ValueError)) or type(exc).__name__=='RequestError' else type(exc).__name__
-                issue=dict(title=m['title'],reason=reason)
+                action='blocked'
+                issue=dict(title=m['title'],reason=reason,file_id=m['file_id'])
                 if isinstance(exc, bookstart_review.InitialConflict):
                     issue.update(initial_review=True, file_id=m['file_id'])
                 r['blocked'].append(issue)
@@ -306,6 +309,8 @@ class EbookCoordinator:
                 if apply and self.b.load(error_key).get('reason')!=reason:
                     self.b.alert(error_key,'E-Book-Sync zurueckgestellt: '+m['title']+' — '+reason)
                     self.b.save(error_key,dict(reason=reason))
+            finally:
+                sync70.record(run, 'ebook', m, action)
         if apply and confirmed_media:
             try:
                 from media48 import observe

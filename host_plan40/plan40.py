@@ -246,10 +246,68 @@ def snapraid59(slot,now):
     return dict(status=g['status'],started=int(start),finished=int(end),equal=final['equal'],
                 changed=changed,restarted=len(resumed))
 
+def lidarr70(row,start,end):
+    # The privileged starter runs two workers in order. Either one can return
+    # zero for deferred work. Never publish journal entries or source paths.
+    inv=row.get('InvocationID','')
+    pid=row.get('ExecMainPID','')
+    if inv=='0'*32:
+        inv=''
+    need_pid=not inv
+    if inv:
+        require(re.fullmatch(r'[0-9a-f]{32}',inv),'invocation')
+    else:
+        # Inactive oneshot units sometimes lose InvocationID. Require the
+        # starter's PID and a single journal invocation within the exact run.
+        require(re.fullmatch(r'[1-9][0-9]{0,9}',pid) and int(pid)>1,'pid')
+    args=['/usr/bin/journalctl','--boot=0','--no-pager','--quiet','--output=json','--lines=40',
+          '--output-fields=MESSAGE,_SYSTEMD_UNIT,_SYSTEMD_INVOCATION_ID,_TRANSPORT,_PID',
+          '--since=@'+str(int(start)),'--until=@'+str(int(end)+1),'_SYSTEMD_UNIT='+LIDARR59,'_TRANSPORT=stdout']
+    if inv:
+        args.append('_SYSTEMD_INVOCATION_ID='+inv)
+    raw=subprocess.run(args,capture_output=True,stdin=subprocess.DEVNULL,check=True,timeout=4,env=SAFE_ENV).stdout
+    require(len(raw)<=131072 and 0<len(raw.splitlines())<40,'journal')
+    results=[]
+    for line in raw.splitlines():
+        record=decode(line)
+        stamp=int(record['__REALTIME_TIMESTAMP'])/1000000
+        if not start<=stamp<=end:
+            continue
+        tag=record['_SYSTEMD_INVOCATION_ID']
+        require(record['_SYSTEMD_UNIT']==LIDARR59 and record['_TRANSPORT']=='stdout'
+                and re.fullmatch('[a-f0-9]{32}',tag) and tag!='0'*32
+                and (not inv or tag==inv) and (not need_pid or record['_PID']==pid),'journal_scope')
+        inv=tag
+        body=decode(record['MESSAGE'].encode('utf-8'))
+        if body.get('action')=='snapshot_removed' and 'status' not in body:
+            continue
+        if body.get('status')=='deferred':
+            result=dict(status='deferred')
+            reason=body.get('reason') or body.get('cause')
+            if reason in ('busy','clients_unavailable','storage','backup','playback','timeout','snapraid','downloads'):
+                result['cause']=reason
+            return result
+        require(body.get('status')=='ok','worker')
+        results.append(body)
+    require(len(results)==2,'reports')
+    dedup,snapshots=results
+    require(dedup['mode']=='apply' and snapshots['worker']=='snapshots179' and snapshots['mode']=='--apply','mode')
+    for data,keys in ((dedup,('matched','verified','removed','excluded','eligible_paths')),
+                      (snapshots,('confirmed','removed','protected','stale'))):
+        require(all(type(data[k]) is int and 0<=data[k]<2**53 for k in keys),'counts')
+    require(dedup['removed']==dedup['verified']<=dedup['matched']<=dedup['eligible_paths']
+            and dedup['matched']-dedup['verified']<=dedup['excluded']
+            and snapshots['confirmed']==snapshots['removed'] and snapshots['stale']<=snapshots['protected'],'count')
+    return dict(status='verified',verified=dedup['verified'],removed=dedup['removed'],
+                confirmed=snapshots['confirmed'])
+
+
 def lidarr59(slot,now,cycle):
-    fields='Id,Type,LoadState,ActiveState,Result,ExecMainStatus,ExecMainStartTimestamp,ExecMainExitTimestamp'
+    fields='Id,Type,LoadState,ActiveState,Result,ExecMainStatus,ExecMainStartTimestamp,ExecMainExitTimestamp,InvocationID,ExecMainPID'
     lines=system('--timestamp=unix','show',LIDARR59,'--property='+fields).splitlines()
     row=dict(line.split('=',1) for line in lines)
+    if len(lines)==len(row) and row['Id']==LIDARR59 and row['LoadState'] in ('not-found','masked'):
+        return dict(status='disabled')
     require(len(lines)==len(row) and row['Id']==LIDARR59 and row['Type']=='oneshot' and
             row['LoadState']=='loaded','lidarr')
     def unix(value):
@@ -268,7 +326,12 @@ def lidarr59(slot,now,cycle):
         status='failed'
     else:
         require(row['ActiveState']=='inactive' and row['Result']=='success' and row['ExecMainStatus']=='0','exit')
-        status='exited'  # The starter may have deferred work with exit 0.
+        status='exited'
+        if cycle:
+            try:
+                return dict(started=int(start),finished=int(end),**lidarr70(row,start,end))
+            except (ValueError,TypeError,KeyError,AttributeError,OSError,subprocess.SubprocessError,OverflowError):
+                pass  # The starter may have deferred work with exit 0.
     return dict(status=status,started=int(start),finished=int(end))
 
 class Receipts59:
@@ -280,7 +343,12 @@ class Receipts59:
         except Exception: snap=None
         try: music=lidarr59(slot,now,snap)
         except Exception: music=None
-        self.latest=dict(slot=stamp(slot),checked=now,snapraid=snap,lidarr=music) if snap or music else None
+        expected=not (music and music.get('status')=='disabled')
+        if not expected: music=None
+        proof=dict(slot=stamp(slot),checked=now,snapraid=snap,lidarr=music) if snap or music else None
+        if proof and not expected:
+            proof['lidarr_expected']=False
+        self.latest=proof
     def attach(self,status):
         try:
             now=status['updated']
@@ -288,8 +356,14 @@ class Receipts59:
             jobs=status['jobs']
             if status['error'] or jobs[ARRAY]['last_slot']!=stamp(slot) or jobs[ARRAY]['status']!='done': return
             latest=self.latest
-            if latest and latest['slot']==stamp(slot) and 0<=now-latest['checked']<=180:
-                status['receipt59']=latest
+            if latest and latest['slot']==stamp(slot) and 0<=now-latest['checked']:
+                age=now-latest['checked']
+                if age<=180:
+                    status['receipt59']=latest
+                # During busy periods no new sample may be taken. Publish an
+                # independent, slot-bound historical receipt before expiry.
+                if age>105 and latest.get('snapraid'):
+                    status['completion71']=latest
             if any(row['status'] in ('pending','started','running') or
                    0<row['next']<=now+30 for row in jobs.values()): return
             tick=time.monotonic()

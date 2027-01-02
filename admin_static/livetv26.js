@@ -73,6 +73,7 @@
     title.append(el('p','LIVETV HD','eyebrow'),el('h2','Sender für Jellyfin'));
     top.append(title,badge(state,data.online && approved?'good':data.enabled?'warning':''));
     panel.append(top);
+    if(data.streamFailures71) panel.append(el('p','Wiederholte Abruffehler bei '+data.streamFailures71+' Sendern. Der nächste erfolgreiche Abruf des betroffenen Senders bestätigt die Behebung.','notice error'));
     const actions = el('div',undefined,'card-actions');
     actions.append(button('Aktualisieren', () => send('status')));
     if (data.ready) actions.append(button('Senderliste prüfen', () => send('preview'), !editable));

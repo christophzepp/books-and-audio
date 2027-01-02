@@ -428,7 +428,10 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 with ops.transaction(False) as c:
                     notices=[dict(r) for r in c.execute("SELECT stamp,level,message FROM notices ORDER BY seq DESC LIMIT 40")]
                     errors=[dict(r) for r in c.execute("SELECT channel,state,stamp FROM deliveries WHERE state!='sent' ORDER BY seq DESC LIMIT 10")]
-                return self.respond(200,{"timeline":ops.get("timeline",{}),"events":ops.journal(), "notices":notices,
+                import overview70
+                overview=overview70.dashboard(overview70.status(ops))
+                return self.respond(200,{"timeline":overview if overview["host"] else ops.get("timeline",{}),
+                                         "overview70":overview,"events":ops.journal(), "notices":notices,
                                          "errors":errors,"processes":ops.get("processes",{})})
             if delivery_route:
                 import admin_delivery

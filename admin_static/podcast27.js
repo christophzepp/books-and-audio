@@ -52,6 +52,7 @@
     const rows=data.differences;
     if(!Array.isArray(rows)) return;
     if(!rows.length) {
+      if(data.uncertain71 || data.stats?.conflicts) return;
       add(box,'p',data.stats?.identified>0?'Keine Abweichungen bei den zugeordneten Höraktionen.':
         'Wartet auf eine neue, eindeutig zugeordnete Höraktion.','help');
       return;
@@ -176,6 +177,8 @@
     if(data.error) add(box,'p',data.error,'notice error').setAttribute('role','alert');
     if(data.checked) add(box,'p','Erreichbarkeit geprüft · '+formatDate(data.checked),'help');
     if(data.last) add(box,'p','Letzter Abruf · '+formatDate(data.last),'help');
+    if(!minus && (data.uncertain71 || data.stats?.conflicts)) add(box,'p',data.uncertain71?
+      'Unbestätigte Übertragungen · '+data.uncertain71:'Offene Hörstandskonflikte · '+data.stats.conflicts,'notice error').setAttribute('role','alert');
     stats(box,provider,data.stats);
     if(!minus && data.enabled) differences(box,data);
     const message=add(box,'p',notice,'help');

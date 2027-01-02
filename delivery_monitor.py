@@ -73,30 +73,34 @@ def poll_window(db, cursor, enabled_since):
     return rows, enabled
 
 
-def make_case(episode, title, show, code, attempted, polls):
+def make_case(episode, title, show, code, attempted, polls, duration=None):
     reason, action = REASONS.get(code, REASONS['resolver_unavailable'])
-    return dict(episode_id=episode, title=title, show=show, code=code, reason=reason, action=action,
+    case = dict(episode_id=episode, title=title, show=show, code=code, reason=reason, action=action,
                 last_attempt_at=attempted, poll_count=len(polls))
+    if type(duration) in (float, int) and 0 < duration <= 31*86400:
+        case['duration'] = duration
+    return case
 
 
-def collect(relay, db, account, target, scope_key, pref, now):
+def collect(relay, db, account, target, scope_key, pref, now, verified=None):
     previous = db.execute('SELECT poll_id FROM floppy_monitor WHERE scope=?', (scope_key,)).fetchone()
     last_poll = relay.execute('SELECT COALESCE(MAX(id),0) FROM native_floppy_polls').fetchone()[0]
     checkpoint = previous[0] if previous else last_poll
     existing = dict(db.execute('SELECT event_id,episode_id FROM floppy_cases WHERE scope=?', (scope_key,)))
     enabled_since = pref.get('at', 0)
     cases = {}
-    for event, episode, title, show, code, attempted, first, offered in relay.execute("""
+    for event, episode, title, show, total, code, attempted, first, offered in relay.execute("""
             SELECT o.event_id,e.episode_id,
                    COALESCE(json_extract(s.snapshot,'$.title'),json_extract(e.snapshot,'$.title')),
                    COALESCE(json_extract(s.snapshot,'$.show'),json_extract(e.snapshot,'$.show')),
+                   COALESCE(json_extract(s.snapshot,'$.total'),json_extract(e.snapshot,'$.total')),
                    o.reason,o.last_attempt_at,o.first_attempt_cursor,r.offered_at
             FROM native_outbox o CROSS JOIN native_tracking_events e ON e.event_id=o.event_id
             LEFT JOIN native_tracking_episodes s ON s.id=e.episode_id
             LEFT JOIN native_delivery_receipts r ON r.event_id=o.event_id"""):
         polls, eligible = poll_window(relay, first, enabled_since)
         case = make_case(episode, title, show, code or ('offered' if offered else 'ready'),
-                         attempted or offered, polls)
+                         attempted or offered, polls, total)
         cases[event] = (case, len(eligible) == 2)
     if not target['floppy_user'] or not target['relay_url'] or not target['path']:
         return cases, last_poll
@@ -137,25 +141,28 @@ def collect(relay, db, account, target, scope_key, pref, now):
         proof = attach_floppy_evidence(record, **target, upstream=account['upstream'], username=account['username'],
                                       snapshot=snapshot, now=now)
         if proof['target']['state'] == 'verified':
+            # A vanished outbox item alone does not prove delivery to the target.
+            if verified is not None and event in existing:
+                verified.append(event)
             continue
         polls, eligible = poll_window(relay, cursor, enabled_since)
         src = record['source']
         observed = src.get('observed_at')
-        evidence_polls = eligible if len(eligible) == 2 else polls
         identity = record['delivery_match']['wire_hash']
         target_row = (snapshot.get('episodes') or {}).get(identity)
         interpretable = (isinstance(target_row,dict) and type(target_row.get('completed')) is bool
                          and type(target_row.get('seconds')) is int and number(target_row.get('updated_at')))
         absence_checked = (snapshot.get('truncated') is False and excluded is not None and identity not in excluded
                            and identity not in (snapshot.get('episodes') or {}))
-        current = bool((interpretable or absence_checked) and evidence_polls and snapshot['cursor'] >= evidence_polls[-1][0]
-                       and snapshot['synced_at'] >= max(record['event']['ready_at'], evidence_polls[-1][1] - 1)
-                       and number(observed) and now-MAX_AGE <= observed <= now
-                       and src['present_in_last_scan'] is True and record['delivery_match']['unique']
-                       and record['delivery_match']['wire_unique'])
-        code = 'target_unconfirmed' if current else 'proof_wait'
-        cases[event] = (make_case(episode, record['title'], record['show'], code, last_attempt, polls),
-                        current and len(eligible) == 2)
+        def current(window):
+            return bool((interpretable or absence_checked) and window and snapshot['cursor'] >= window[-1][0]
+                        and snapshot['synced_at'] >= max(record['event']['ready_at'], window[-1][1] - 1)
+                        and number(observed) and now-MAX_AGE <= observed <= now
+                        and src['present_in_last_scan'] is True and record['delivery_match']['unique']
+                        and record['delivery_match']['wire_unique'])
+        code = 'target_unconfirmed' if current(polls) else 'proof_wait'
+        cases[event] = (make_case(episode, record['title'], record['show'], code, last_attempt, polls, src.get('total')),
+                        len(eligible) == 2 and current(eligible))
     return cases, last_poll
 
 
@@ -175,10 +182,11 @@ def reconcile(store, env=None, now=None):
     guard = notification_guard(view)
     with _LOCK, store.db() as db:
         pref = preference(db)
+        verified = []
         def read(relay):
             scope_key = relay_scope_key(relay, view, target['floppy_user'], target['relay_url'])
             active = bool(guard and pref.get('guard') == guard and pref.get('scope') == scope_key)
-            cases, last_poll = collect(relay, db, account, target, scope_key, pref if active else {}, now)
+            cases, last_poll = collect(relay, db, account, target, scope_key, pref if active else {}, now, verified)
             return dict(state='ok', scope=scope_key, cases=cases, poll_id=last_poll,
                         guard=guard, notification_enabled=active)
         result = _read(path, account['upstream'], account['username'], account.get('user_id'), read)
@@ -200,8 +208,14 @@ def reconcile(store, env=None, now=None):
                 ON CONFLICT(scope,event_id) DO UPDATE SET report=excluded.report,eligible=excluded.eligible
                 WHERE report!=excluded.report OR eligible!=excluded.eligible''',
                 (key, event, row['episode_id'], json.dumps(row, ensure_ascii=False), int(eligible)))
-        # Only incidents eligible for a push need a worker heartbeat. Idle UI polling can be read-only.
-        heartbeat = now if any(eligible for _, eligible in cases.values()) else 0
+        db.execute('DELETE FROM floppy_verified69 WHERE scope!=? OR verified_at<? OR verified_at>?',
+                   (key, now-30*86400, now))
+        db.executemany('INSERT OR REPLACE INTO floppy_verified69 VALUES(?,?,?)',
+                       [(key, event, now) for event in verified if event in old])
+        db.execute('DELETE FROM floppy_verified69 WHERE scope=? AND event_id IN '
+                   '(SELECT event_id FROM floppy_cases WHERE scope=?)', (key, key))
+        # Track evidence readiness independently of push permissions. Idle polling stays read-only.
+        heartbeat = now if any(row['poll_count'] == 2 for row, _ in cases.values()) else 0
         db.execute('INSERT INTO floppy_monitor VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET '
                    'poll_id=excluded.poll_id,checked_at=excluded.checked_at '
                    'WHERE poll_id!=excluded.poll_id OR checked_at!=excluded.checked_at', (key, poll_id, heartbeat))

@@ -127,7 +127,7 @@ def status(db, payload):
         if state == 'conflict' or row.get('leftovers'):
             issues.append(info)
     from audio66_series import findings
-    numbering = list(findings(rows))
+    numbering = [dict(row, proof=digest(row)) for row in findings(rows, get(db, 'config', DEFAULTS))]
     kind = payload.get('view', 'issues')
     without_files = [item for item in summary if item['id'].isdigit() and item['fileCount'] == 0]
     result = {'numbering': numbering, 'issues': issues, 'preview': preview, 'all': summary,
@@ -163,12 +163,35 @@ def decision(payload, row):
             number(result.get('number'), 3)
         except n.Defer as error:
             raise ValueError(str(error)) from error
+    if str(row['book'].get('id', '')).isdigit():
+        result['proof70'] = digest(result)
     return result
 
 
 def handle(action, payload, ctx):
     if not isinstance(payload, dict):
         raise ValueError('Ungültige Eingabe.')
+    if action=='numbering69':
+        import diagnosis69, problems68
+        from audio66_series import findings
+        policy=problems68.policy(ctx['ops'])
+        if payload.get('confirmed') is not True or policy['library']=='off' or policy['ai'] not in ('review','auto'):
+            raise ValueError('Unter Probleme und Reparaturen die Bibliotheksprüfung und KI-Bewertung aktivieren.')
+        with database(ctx) as db:
+            rows=records(db)
+            config=get(db,'config',DEFAULTS)
+        hits=[row for row in findings(rows,config) if digest(row)==payload.get('proof')]
+        if len(hits)!=1:
+            raise ValueError('Hinweis ist mehrdeutig oder veraltet. Bitte die Liste aktualisieren.')
+        row=hits[0]
+        from media69 import SERIES
+        code=row.get('code')
+        if code not in SERIES:
+            raise ValueError('Unbekannte Katalogprüfung')
+        item=dict(key=payload['proof'],task='series.numbering',action='review',reason=row['reason'],
+                  proposal=SERIES[code][1],evidence=dict(code=code),
+                  metadata=dict(series=row['series'],title=row['title']))
+        return diagnosis69.advise(ctx,item,area='library')
     with database(ctx) as db:
         import catalog57
         if action == 'status':

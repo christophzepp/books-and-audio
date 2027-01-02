@@ -16,7 +16,7 @@ import costs46
 from ai22_providers import AIError
 
 AREAS = {'music': 'Musik', 'series': 'Hörspiele', 'books': 'Bücher', 'audiobooks': 'Hörbücher',
-         'podcasts': 'Podcasts', 'maintenance': 'Wartung', 'admin': 'Verwaltung'}
+         'podcasts': 'Podcasts', 'video': 'Video', 'maintenance': 'Wartung', 'admin': 'Verwaltung'}
 TASKS = {
     'music.match': 'Vergleiche Ausgabe, Tracks und Künstler. Begründe Widersprüche. „Überspringen“ ist zulässig, wenn nichts passt.',
     'music.second': 'Prüfe Ausgabe, Künstler und Aufnahmen unabhängig. Begründe Widersprüche und fehlende Belege.',
@@ -50,6 +50,29 @@ ARR_TASKS = {f'{base}.{service}':base for base in ('music.match','music.second',
              for service in ('sonarr','radarr','lidarr','readarr','whisparr')}
 TASKS.update({key:TASKS[base] for key,base in ARR_TASKS.items()})
 CASE_TASKS = frozenset(t for t in TASKS if t.startswith(('books.', 'audiobooks.', 'podcasts.', 'admin.')))
+# Keep the interactive page previews separate from server-generated incidents.
+# New entries never inherit a grant from another task, including their own area.
+INCIDENT_ONLY = {
+    'video.probe': 'Bewerte die Medienprüfung. Trenne unvollständige Messungen von belegten Defekten.',
+    'video.remux': 'Prüfe, ob die Belege für einen Containerfehler sprechen und welche Spuren verglichen werden müssen.',
+    'video.replace': 'Vergleiche Defektnachweis und Ersatzoption. Nenne fehlende Prüfungen vor einem Austausch.',
+    'video.catalog': 'Erkläre die Abweichung zwischen Videokatalog und Bibliothek. Berücksichtige alternative Fassungen.',
+    'video.subtitles': 'Prüfe Sprache, Untertitelspuren und Hinweise auf versetzte Zeitmarken.',
+    'music.quality': 'Trenne Codec-, Qualitäts- und Lesefehler. Nenne fehlende Audio- und Integritätsprüfungen.',
+    'music.import': 'Erkläre die Importsperre anhand von Aufnahme, Ausgabe und belegten Zielpositionen.',
+    'series.numbering': 'Erkläre Konflikte zwischen Reihenfolge, Staffel und Sonderfolgen. Benenne fehlende Belege.',
+    'books.catalog': 'Ordne Abweichungen zwischen Buchkatalogen ein. Prüfe Hinweise auf unerwartetes Wachstum.',
+    'maintenance.server': 'Ordne den Serverbefund ein. Trenne Ursache, Folgewirkung und fehlende Messwerte.',
+    'maintenance.snapraid': 'Prüfe SnapRAID-Status und Schutzsperren. Empfiehl keine Umgehung des Löschschutzes.',
+    'maintenance.kopia': 'Prüfe Aktualität und Umfang des Kopia-Nachweises. Ein gestarteter Auftrag ist kein Sicherungsbeleg.',
+    'maintenance.docker': 'Unterscheide geplanten Austausch, Neustart und Ausfall anhand der Containerereignisse.',
+    'maintenance.ntfy': 'Unterscheide Versand, Annahme durch ntfy und bestätigten Empfang. Zeige die fehlende Stufe.',
+    'maintenance.outcome': 'Vergleiche Befund vor und nach der Maßnahme. Unterscheide Erfolg, Rückfall und fehlenden Nachweis.',
+}
+TASKS.update(INCIDENT_ONLY)
+INCIDENT_TASKS = frozenset(INCIDENT_ONLY) | CASE_TASKS | {
+    'maintenance.repair', 'maintenance.schedule', 'maintenance.summary',
+}
 CASE_GUIDE = ('Erkläre den gewählten Fall knapp in deutscher Alltagssprache. Nenne zuerst den Befund, '
               'dann verbleibende Unsicherheiten und einen sicheren nächsten Schritt. '
               'Stütze dich ausschließlich auf die sichtbaren Fakten. Erfinde keine Messwerte oder Ursachen. '
@@ -120,8 +143,9 @@ def save(conn, name, data):
 
 
 def _profiles(conn):
+    # Keep indexed lookups even when config holds many historical receipts.
     return {row[0].split(':')[1]: json.loads(row[1]) for row in
-            conn.execute("SELECT name,data FROM config WHERE name LIKE 'profile:%'")}
+            conn.execute("SELECT name,data FROM config WHERE name >= 'profile:' AND name < 'profile;'")}
 
 
 def _str(v, maximum=100, *, empty=False):
@@ -197,7 +221,7 @@ def _profile(conn, data, ctx):
 def _task(conn, task):
     if task not in TASKS:
         raise AIError('task')
-    initial_fields = ['diagnosis'] if task in CASE_TASKS else DEFAULT['fields']
+    initial_fields = ['diagnosis'] if task in INCIDENT_TASKS else DEFAULT['fields']
     data = load(conn, 'task:' + task, {**DEFAULT, 'instruction': TASKS[task], 'fields': initial_fields})
     if task in ARR_TASKS and data.get('selection')=='inherit':
         return {**data,'effective':_task(conn,ARR_TASKS[task])['effective']}
@@ -224,7 +248,7 @@ def _save_task(conn, task, data, profiles, ctx):
                    target=_target(data.get('target'), profiles) if selection == 'own' else None,
                    fallback=[_target(f, profiles) for f in fallback],
                    second=_target(data['second'], profiles) if data.get('second') else None,
-                   fields=_fields(data.get('fields', ['metadata'])),
+                   fields=_fields(data.get('fields', current['fields'])),
                    instruction=_str(data.get('instruction', TASKS[task]), 2500),
                    temperature=_number(data.get('temperature', 0.1), 0, 2, False),
                    tokens=_number(data.get('tokens', 512), 64, 8192),
@@ -300,14 +324,18 @@ def _snapshot(data, fields, batch, depth=0):
     return result
 
 
-def _prepare(task, options, payload, ctx, *, case=False):
+def _prepare(task, options, payload, ctx, *, case=False, incident=False, check=False):
     fields, batch = options['fields'], options['batch']
-    if case:
-        if task not in CASE_TASKS or not isinstance(payload, dict) or 'candidates' in payload:
+    if case or incident:
+        allowed = INCIDENT_TASKS if incident else CASE_TASKS
+        if task not in allowed or not isinstance(payload, dict) or 'candidates' in payload:
             raise AIError('payload')
         if 'diagnosis' not in fields:
             raise AIError('diagnosis')
     clean = _snapshot(payload, fields, batch)
+    if incident and (not isinstance(clean.get('issue'), str)
+                     or not re.search(r'\w', clean['issue'].replace('[entfernt]', ''))):
+        raise AIError('no_data')
     if case and not any(FIELD_CLASS.get(key) == 'diagnosis' and v not in (None, '', []) for key, v in clean.items()):
         raise AIError('no_data')
     candidates = payload.get('candidates', [])
@@ -327,17 +355,21 @@ def _prepare(task, options, payload, ctx, *, case=False):
         clean['candidates'] = clean_candidates
     # A case describes a visible snapshot only, even if extra diagnostics were
     # enabled for tests of the same model. Do not query another service here.
-    if options['tools'] and not case:
+    if options['tools'] and not (case or incident or check):
         import mcp22
         clean['diagnostics'] = []
         for name in options['tools'][:options['rounds']]:
+            if name == 'night_status' and 'diagnosis' not in fields:
+                continue
             result = mcp22.diagnostic(name, ctx)
             clean['diagnostics'].append(_snapshot(result, fields, batch))
     if not clean:
         raise AIError('no_data')
     system = SYSTEM + '\n' + _clean(options['instruction'])
-    if case:
+    if case or incident:
         system += '\n' + CASE_GUIDE
+    elif check:
+        system += '\nFiktiver Verbindungstest. Erkläre kurz den Prüfschritt und setze candidate_id auf null.'
     return system, _json(clean), ids
 
 
@@ -367,7 +399,7 @@ ERRORS = {
     'model_id': 'Modell-ID prüfen.', 'cloud': 'Kein bestätigtes lokales Ollama-Modell.',
     'schema': 'Antwortformat unzulässig.', 'unknown_id': 'Vorgeschlagene ID fehlt in der Kandidatenliste.',
     'candidate': 'Kandidat ist unvollständig oder nicht eindeutig.',
-    'budget': 'Tageslimit erreicht.', 'price': 'Für ein Kostenlimit den Höchstpreis eintragen.',
+    'budget': 'Anfrage überschreitet das Profil-, Tages- oder Monatslimit.', 'price': 'Für ein Kostenlimit den Höchstpreis eintragen.',
     'denied': 'Datenfreigabe für diese Kombination fehlt.', 'catalog': 'Modellliste nicht verfügbar. ID manuell angeben.',
     'busy': 'Lokale Instanz ist belegt oder Speicher knapp.', 'context': 'Kontext zu klein.',
     'batch': 'Stapel zu groß.', 'stale': 'Einstellung hat sich geändert. Bitte neu laden.',
@@ -407,7 +439,7 @@ def _busy(ctx):
 
 
 def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=False, refresh=False,
-             preview_routes=None, identity=False):
+             preview_routes=None, identity=False, case_scope=None, check=False, requested=None):
     """Charge the conservative upper bound while the request is in flight, also across workers."""
     system, prompt, ids = prepared
     started, now = time.monotonic(), int(time.time())
@@ -415,7 +447,11 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
     row_id, lease, owner, cache_key = None, None, secrets.token_hex(10), None
     status, charge, units = 'failed', 0, 0
     input_tokens = output_tokens = None
-    basis = 'reserved'
+    basis, cached, p = 'blocked', None, None
+    if check or (preview_routes is not None and refresh and not identity):
+        # A manual preview run is also a test, never a live activity proof.
+        check = True
+        route = 'check69.' + route
     try:
         with database(ctx) as conn:
             conn.execute('BEGIN IMMEDIATE')
@@ -425,7 +461,9 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
             ref = _ref(p, model)
             if not testing:
                 current = _task(conn, task)
-                if identity and scoped_task(conn, 'music.match', 'lidarr') != task:
+                if identity:
+                    requested = 'music.match.lidarr'
+                if requested and _owner(conn, requested) != task:
                     raise AIError('stale')
                 if current != options:
                     raise AIError('stale')
@@ -438,12 +476,20 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
                     raise AIError('probe')
                 if options['stream'] and not caps.get('stream'):
                     raise AIError('stream')
-                cache_key = hashlib.sha256(_json([ref, task, options, system, prompt, ids]).encode()).hexdigest()
-                cached = None if refresh else conn.execute('SELECT data FROM answers WHERE key=?', (cache_key,)).fetchone()
-                if cached:
-                    result = json.loads(ctx['unseal'](cached[0]))
+                parts = [ref, task, options, system, prompt, ids]
+                if case_scope is not None:
+                    parts.append(case_scope)
+                if not check:
+                    cache_key = hashlib.sha256(_json(parts).encode()).hexdigest()
+                hit = None if refresh or not cache_key else conn.execute(
+                    'SELECT data FROM answers WHERE key=?', (cache_key,)).fetchone()
+                if hit:
+                    cached = json.loads(ctx['unseal'](hit[0]))
                     status = 'cache'
-                    return {**result, 'cached': True, 'cost': 0, 'tokens': 0, 'basis': 'cache'}
+                    basis = 'cache'
+                    return {**cached, 'cached': True, 'cost': 0, 'tokens': 0, 'basis': basis,
+                            'input_tokens': 0, 'output_tokens': 0,
+                            'route': route, 'provider': p['name'], **costs46.savings(cached)}
             key = ctx['unseal'](p['secret']) if p['secret'] else ''
             if p['secret'] and not key:
                 raise AIError('key')
@@ -469,6 +515,7 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
             row_id = conn.execute("""INSERT INTO ledger(at, task, profile, model, route, status, cost)
                     VALUES(?,?,?,?,?,'running',?)""", (now, task, profile_id, model, route, reserve)).lastrowid
             charge = reserve
+            basis = 'reserved' if reserve else 'unknown'
         if feature == 'json':
             response = providers.complete(p, key, model, system, prompt, options, deadline)
             text, input_tokens, output_tokens = response
@@ -480,7 +527,7 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
                 from music_identity52 import parse_identities
                 answer = parse_identities(text, ids)
             else:
-                if not testing and ARR_TASKS.get(task, task) in ('music.match','music.second'):
+                if not testing and not check and ARR_TASKS.get(task, task) in ('music.match','music.second'):
                     import replay25
                     replay25.capture(system, prompt, text, key, model, route)
                 answer = _parse(text, ids)
@@ -491,7 +538,9 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
         if time.monotonic() > deadline:
             raise AIError('timeout')
         result = {**answer, 'model': model, 'provider': p['name'], 'profile': profile_id,
-                  'mode': options['mode'], 'route': route, 'tokens': units, 'cost': charge, 'basis': basis}
+                  'mode': options['mode'], 'route': route, 'tokens': units, 'cost': charge,
+                  'input_tokens': costs46.token_count(input_tokens), 'output_tokens': costs46.token_count(output_tokens),
+                  'basis': basis, 'cached': False}
         with database(ctx) as conn:
             conn.execute('BEGIN IMMEDIATE')
             current = load(conn, 'profile:' + profile_id)
@@ -506,7 +555,7 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
                         cap['stream'] = True
                 save(conn, 'profile:' + profile_id, current)
             elif (_task(conn, task) != options or
-                  identity and scoped_task(conn, 'music.match', 'lidarr') != task):
+                  requested and _owner(conn, requested) != task):
                 raise AIError('stale')
             elif cache_key:
                 conn.execute('INSERT OR REPLACE INTO answers VALUES(?,?,?)',
@@ -516,7 +565,8 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
         return result
     except Exception as err:
         status = _error(err)
-        return _failed(status)
+        return {**_failed(status), 'basis': basis, 'cost': charge, 'tokens': units, 'cached': False,
+                'profile': profile_id, 'model': model, 'provider': (p or {}).get('name', ''), 'route': route}
     finally:
         elapsed = int((time.monotonic() - started) * 1000)
         with database(ctx) as conn:
@@ -525,12 +575,15 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
             if row_id:
                 if not conn.in_transaction:
                     conn.execute('BEGIN IMMEDIATE')
-                costs46.receipt(conn, row_id, basis, input_tokens, output_tokens)
                 conn.execute('UPDATE ledger SET status=?,latency=?,cost=?,tokens=? WHERE id=?',
                              (status, elapsed, charge, units, row_id))
             else:
-                conn.execute('INSERT INTO ledger(at,task,profile,model,route,status,latency) VALUES(?,?,?,?,?,?,?)',
-                             (now, task, profile_id, model, route, status, elapsed))
+                row_id = conn.execute('INSERT INTO ledger(at,task,profile,model,route,status,latency) VALUES(?,?,?,?,?,?,?)',
+                                      (now, task, profile_id, model, route, status, elapsed)).lastrowid
+            costs46.receipt(conn, row_id, basis, input_tokens, output_tokens,
+                            cache=cached, scope=case_scope, revision=options['revision'])
+            conn.execute("""DELETE FROM config WHERE name IN
+                            (SELECT 'receipt69:' || CAST(id AS TEXT) FROM ledger WHERE at<?)""", (now-90*86400,))
             conn.execute('DELETE FROM ledger WHERE at<?', (now-90*86400,))
 
 
@@ -550,7 +603,7 @@ def _matching_candidate(payload,result):
     return bool(shared) and all(norm(str(row[k]))==norm(str(payload[k])) for k in shared)
 
 
-def _classify(task,options,payload,prepared,result,ctx,*,test):
+def _classify(task,options,payload,prepared,result,ctx,*,test,requested=None):
     if result['mode']=='hint':
         return result
     if task=='music.discard' and result['mode']=='auto':
@@ -573,7 +626,7 @@ def _classify(task,options,payload,prepared,result,ctx,*,test):
               'second':result.get('second',{}).get('reason','')}
     with database(ctx) as conn:
         conn.execute('BEGIN IMMEDIATE')
-        if _task(conn,task)!=options:
+        if _task(conn,task)!=options or (requested and _owner(conn, requested) != task):
             return _failed('stale')
         now=int(time.time())
         conn.execute('INSERT OR IGNORE INTO proposals(id,at,task,rev,state,sealed) VALUES(?,?,?,?,?,?)',
@@ -620,11 +673,28 @@ def _preview_id(task, options, prepared, routes):
     return hashlib.sha256(_json([task, options, prepared, routes]).encode()).hexdigest()
 
 
-def scoped_task(conn, task, service):
-    key=task+'.'+str(service).lower().strip()
-    if key in ARR_TASKS and _task(conn,key)['selection']!='inherit':
-        return key
+def _owner(conn, task):
+    # Inheritance delegates the entire route (grants, fields, fallback and second opinion).
+    if task in ARR_TASKS and _task(conn, task)['selection'] == 'inherit':
+        return ARR_TASKS[task]
     return task
+
+
+def _requested(task, service):
+    key = task + '.' + str(service).lower().strip()
+    return key if key in ARR_TASKS else task
+
+
+def scoped_task(conn, task, service):
+    return _owner(conn, _requested(task, service))
+
+
+def service_ai(ctx, task, payload, service='lidarr'):
+    requested = _requested(task, service)
+    if requested != task and ctx.get('ai_scoped'):
+        return ctx['ai_scoped'](task, payload, service)
+    # Legacy adapters using invoke(task, payload, ctx) still see the service override.
+    return ctx['ai'](requested, payload)
 
 
 def _explanation_routes(conn, task, options):
@@ -660,17 +730,40 @@ def explanation_routes(ctx, service):
         return {key: pair[0] for key, pair in entries.items()}
 
 
-def invoke(task, payload, ctx, *, refresh=False, preview_id=None, case=False, service=None, explanation_route=''):
+def _check_data():
+    # Deliberately server-generated. Neither live task context nor MCP is read.
+    return {'title': 'Fiktives Beispiel', 'service': 'Testdienst',
+            'issue': 'Im Beispiel fehlt die Bestätigung eines Prüfschritts.', 'status': 'wartet'}
+
+
+def _check_signature(task, requested, options, prepared, routes, conn):
+    # A click approves a test for the displayed settings, rates and specific task only.
+    profiles = _profiles(conn)
+    limits = [
+        [p.get(k) for k in ('rate', 'daily', 'context', 'timeout')]
+        for item in (options['effective'], *options['fallback'], options['second'])
+        if item and (p := profiles.get(item['profile']))
+    ]
+    return hashlib.sha256(_json(['check69', requested, _preview_id(task, options, prepared, routes),
+                                 costs46.config(conn), limits]).encode()).hexdigest()
+
+
+def invoke(task, payload, ctx, *, refresh=False, preview_id=None, case=False, service=None, explanation_route='',
+           case_scope=None, check=False):
     """No mutation of caller resources, even on fallback, disagreement, or malformed output."""
     try:
+        incident = case_scope is not None
+        if incident and (case or check or not isinstance(case_scope, str)
+                         or not re.fullmatch('[a-f0-9]{64}', case_scope)):
+            return _failed('payload')
+        requested = _requested(task, service) if service else task
         with database(ctx) as conn:
-            if service:
-                task=scoped_task(conn,task,service)
+            task = _owner(conn, requested)
             options = _task(conn, task)
             routes = _destinations(options, _profiles(conn)) if preview_id else None
             targets = [options['effective'], *options['fallback']]
             if explanation_route:
-                if preview_id or case or ARR_TASKS.get(task, task) != 'music.cleanup':
+                if preview_id or case or incident or check or ARR_TASKS.get(task, task) != 'music.cleanup':
                     return _failed('denied')
                 selected = _explanation_routes(conn, task, options).get(explanation_route)
                 if selected is None:
@@ -678,29 +771,48 @@ def invoke(task, payload, ctx, *, refresh=False, preview_id=None, case=False, se
                 targets = [selected[1]]
         if not options['effective']:
             return _failed('off')
-        if case and not preview_id:
+        if (case or check) and not preview_id:
             return _failed('preview')
-        prepared = _prepare(task, options, payload, ctx, case=case)
-        if preview_id and _preview_id(task, options, prepared, routes) != preview_id:
-            return _failed('stale')
+        if check:
+            payload = _check_data()
+        prepared = _prepare(task, options, payload, ctx, case=case,
+                            incident=incident or task in INCIDENT_ONLY or (check and task in INCIDENT_TASKS),
+                            check=check)
+        if preview_id:
+            expected = _preview_id(task, options, prepared, routes)
+            if check:
+                with database(ctx) as conn:
+                    expected = _check_signature(task, requested, options, prepared, routes, conn)
+            if expected != preview_id:
+                return _failed('stale')
         deadline = time.monotonic() + options['wait']
         route = 'library' if explanation_route else 'primary'
         for entry in targets:
             result = _attempt(ctx, task, options, entry, route, deadline, prepared, refresh=refresh,
-                              preview_routes=routes)
+                              preview_routes=routes, case_scope=case_scope, check=check, requested=requested)
+            if result.get('code') == 'stale':
+                return result
             if result['ok']:
                 if options['second']:
                     if entry['model'].casefold() == options['second']['model'].casefold():
                         second = _failed('duplicate')
                     else:
                         second = _attempt(ctx, task, options, options['second'], 'second', deadline, prepared,
-                                          refresh=refresh, preview_routes=routes)
+                                          refresh=refresh, preview_routes=routes, case_scope=case_scope,
+                                          check=check, requested=requested)
+                    if second.get('code') == 'stale':
+                        return second
                     result['second'] = second
                     if not second['ok'] or second['candidate_id'] != result['candidate_id']:
                         result.update(mode='review', candidate_id=None, confidence=0, warning=ERRORS['review'])
                     else:
                         result['confidence'] = min(result['confidence'], second['confidence'])
-                return _classify(task,options,payload,prepared,result,ctx,test=refresh)
+                if incident or check or task in INCIDENT_ONLY:
+                    result.update(mode='hint', candidate_id=None)
+                    if 'second' in result:
+                        result['second'].update(mode='hint', candidate_id=None)
+                    return result
+                return _classify(task,options,payload,prepared,result,ctx,test=refresh,requested=requested)
             route = 'fallback:' + result['code']
             if time.monotonic() >= deadline:
                 break
@@ -709,20 +821,66 @@ def invoke(task, payload, ctx, *, refresh=False, preview_id=None, case=False, se
         return _failed(_error(err))
 
 
+def _readiness(task, tasks, profiles, budget, latest):
+    """Configuration only. A successful provider probe is not a successful live decision."""
+    inherit = task in ARR_TASKS and tasks[task]['selection'] == 'inherit'
+    owner = ARR_TASKS[task] if inherit else task
+    rule, routes = tasks[owner], []
+    primary = rule['effective']
+    needs_diagnosis = task in INCIDENT_TASKS and 'diagnosis' not in rule['fields']
+    if primary:
+        for role, targets in (('primary', [primary]), ('fallback', rule['fallback']),
+                              ('second', [rule['second']])):
+            for entry in targets:
+                if not entry:
+                    continue
+                p = profiles.get(entry['profile'])
+                model = entry['model']
+                caps = p['tested'].get(model, {}) if p else {}
+                priced = bool(p and all(costs46.prices(budget, p, model)))
+                limited = bool(p and (p['daily'] or budget['day'] or budget['month']))
+                if not p:
+                    code = 'profile'
+                elif needs_diagnosis:
+                    code = 'diagnosis'
+                elif not set(rule['fields']) <= set(p['fields']):
+                    code = 'fields'
+                elif _ref(p, model) not in rule['grants']:
+                    code = 'denied'
+                elif not caps.get('json'):
+                    code = 'probe'
+                elif rule['stream'] and not caps.get('stream'):
+                    code = 'stream'
+                elif not p['local'] and limited and not priced:
+                    code = 'price'
+                elif ((p['daily'] and p['spentDay'] >= p['daily'])
+                      or (budget['day'] and budget['spentDay'] >= budget['day'])
+                      or (budget['month'] and budget['spentMonth'] >= budget['month'])):
+                    code = 'budget'
+                else:
+                    code = 'ready'
+                routes.append(dict(**entry, role=role, code=code, priced=priced, limited=limited))
+    usable = any(r['code'] == 'ready' and r['role'] != 'second' for r in routes)
+    return dict(owner=owner, code=routes[0]['code'] if routes else 'off', usable=usable, routes=routes,
+                incident=task in INCIDENT_TASKS, incidentOnly=task in INCIDENT_ONLY, **latest.get(owner, {}))
+
+
 def _state(conn, ctx):
     import mcp22
     import discard24
     profiles = _profiles(conn)
+    now = int(time.time())
     for p in profiles.values():
         p['has_key'] = bool(p.pop('secret', ''))
-    return dict(budget46=costs46.state(conn), areas=AREAS, tasks={k: _task(conn, k) for k in TASKS}, profiles=profiles,
+        p['spentDay'] = costs46.spent(conn, costs46.periods(now)[0], now, p['id'])
+    tasks = {k: _task(conn, k) for k in TASKS}
+    dashboard = costs46.dashboard(conn)
+    latest = dashboard.pop('latest')
+    return dict(**dashboard, areas=AREAS, tasks=tasks, profiles=profiles,
+                health69={k: _readiness(k, tasks, profiles, dashboard['budget46'], latest) for k in TASKS},
                 defaults={k: load(conn, 'area:' + k) for k in AREAS}, presets=providers.PRESETS,
                 errors=ERRORS, mcp=mcp22.state(conn, ctx), sample=SAMPLE, discard=discard24.visible(conn),
-                reviews=_reviews(conn,ctx), pending=conn.execute("SELECT COUNT(*) FROM proposals WHERE state='pending'").fetchone()[0],
-                attempts=[dict(row) for row in conn.execute('SELECT * FROM ledger ORDER BY id DESC LIMIT 100')],
-                totals=[dict(row) for row in conn.execute("""SELECT task,profile,model, count(*) attempts,
-                    sum(status NOT IN ('ok','cache','running')) failures, sum(cost) cost,sum(tokens) tokens
-                    FROM ledger WHERE at>=? GROUP BY task,profile,model""", (int(time.time())-7*86400,))])
+                reviews=_reviews(conn,ctx), pending=conn.execute("SELECT COUNT(*) FROM proposals WHERE state='pending'").fetchone()[0])
 
 
 def _handle(action, data, ctx):
@@ -733,6 +891,10 @@ def _handle(action, data, ctx):
     if action.startswith('mcp.'):
         import mcp22
         return mcp22.handle(action[4:], data, ctx)
+    if action == 'check69.run':
+        if data.get('confirmed') is not True or not data.get('preview_id'):
+            return _failed('preview')
+        return invoke(task, None, ctx, check=True, preview_id=data['preview_id'])
     with database(ctx) as conn:
         if action == 'state':
             return _state(conn, ctx)
@@ -755,6 +917,13 @@ def _handle(action, data, ctx):
         if action == 'profile':
             return _profile(conn, data, ctx)
         profiles = _profiles(conn)
+        if action == 'check69.preview':
+            owner = _owner(conn, task)
+            options = _task(conn, owner)
+            prepared = _prepare(owner, options, _check_data(), ctx, incident=owner in INCIDENT_TASKS, check=True)
+            routes = _destinations(options, profiles)
+            return dict(owner=owner, system=prepared[0], data=json.loads(prepared[1]), routes=routes,
+                        preview_id=_check_signature(owner, task, options, prepared, routes, conn))
         if action == 'remove':
             pid = data['id']
             if pid not in profiles:
@@ -806,7 +975,8 @@ def _handle(action, data, ctx):
             if not p:
                 raise AIError('profile')
         elif action in ('preview', 'run', 'case.preview', 'case.advice'):
-            options = _task(conn, task)
+            owner = _owner(conn, task)
+            options = _task(conn, owner)
         else:
             raise AIError('task')
     if action in ('connect', 'models'):
@@ -837,11 +1007,13 @@ def _handle(action, data, ctx):
     if action in ('preview', 'case.preview'):
         if not payload:
             return {'empty': True}
-        prepared = _prepare(task, options, payload, ctx, case=case)
+        prepared = _prepare(owner, options, payload, ctx, case=case, incident=owner in INCIDENT_ONLY)
         routes = _destinations(options, profiles)
         return {'system': prepared[0], 'data': json.loads(prepared[1]),
                 'routes': routes, 'enabled': bool(options['effective']),
-                'preview_id': _preview_id(task, options, prepared, routes)}
+                'owner': owner, 'preview_id': _preview_id(owner, options, prepared, routes),
+                **({'limited71':True} if owner.startswith('maintenance.') and
+                   'diagnosis' not in options['fields'] else {})}
     if not data.get('preview_id'):
         return _failed('preview')
     return invoke(task, payload, ctx, refresh=not case, preview_id=data['preview_id'], case=case)

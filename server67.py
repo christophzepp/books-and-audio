@@ -52,22 +52,67 @@ def endpoints():
     return results
 
 
+def _fresh(watch, record, now):
+    last=record.get("last")
+    return (not record.get("pending") and not record.get("error")
+            and type(last) in (float,int) and 0<=now-last<=max(180,120*watch["minutes"]))
+
+
+def _history(reply,now):
+    rows, seen = [], set()
+    history=reply.get("history")
+    for record in [reply.get("last")]+(history[:32] if isinstance(history,list) else []):
+        if not isinstance(record,dict) or not record:
+            continue
+        state=record.get("state")
+        if state not in ("running","failed","uncertain","resolved"):
+            continue
+        stamp=record.get("at")
+        if type(stamp) not in (int,float) or not 0<stamp<=now:
+            if state=="resolved":
+                continue
+            stamp=0
+        message=str(record.get("message",""))[:240]
+        uid,kind,proof=record.get("id"),record.get("kind"),record.get("hash","")
+        if not (isinstance(uid,str) and re.fullmatch(r"[a-z0-9-]{1,48}",uid)
+                and kind in ("restore","update") and isinstance(proof,str)
+                and re.fullmatch(r"[a-f0-9]{64}",proof)):
+            # An old installation could report a failed job without an id.
+            # A different successful job must never clear this failure.
+            proof=digest(["legacy",stamp,message,state])
+            uid,kind="alt-"+proof[:12],"legacy"
+        key=digest(["host70",uid,kind,proof])
+        if key in seen:continue
+        seen.add(key)
+        rows.append(dict(id=uid,kind=kind,key=key,at=stamp,state=state,message=message))
+    return rows[:32]
+
+
 def overview(o,reply):
-    data=dict(connected=bool(reply),version=reply.get("version",""),components=reply.get("components",[]),
-              jobs=reply.get("jobs",[]),last=reply.get("last",{}),backups=[],checks=o.get("checks67",[]))
+    history=_history(reply,o.clock())
+    data=dict(connected=bool(reply),version=reply.get("version",""),
+              components=[dict(c) for c in reply.get("components",[])],
+              jobs=reply.get("jobs",[]),last=history[0] if history else {},history=history,
+              backups=[],checks=o.get("checks67",[]))
     try:
         import ntfy35
-        snap=ntfy35.snapshot(o)
-        for w in snap["config"]["watches"]:
-            if w["kind"]!="kopia":continue
-            observation=snap["status"].get(w["id"],{})
-            for entry in observation.get("backups",[]):
-                valid=bool(observation.get("available") and not observation.get("error")
-                           and entry.get("last") and not entry.get("overdue"))
+        with o.transaction(False) as con:
+            cfg,_=ntfy35.load(o,con)
+            runtime=ntfy35.runtime(o,con)
+        now=o.clock()
+        for w in cfg["watches"]:
+            if w["kind"]!="kopia" or not ntfy35.active(cfg,w):continue
+            # A manual preview can mask a failed scheduled poll in the GUI snapshot.
+            observation=runtime["status"].get(w["id"],{})
+            for entry in observation.get("backups",[])[:500-len(data["backups"])]:
                 stamp=entry.get("last")
-                when=time.strftime("%d.%m.%Y %H:%M UTC",time.gmtime(stamp)) if isinstance(stamp,(float,int)) else "unbekannt"
-                data["backups"].append(dict(name=entry["name"],verified=valid,
-                    detail=("Sicherungsbeleg aktuell" if valid else "Sicherungsbeleg prüfen")+" · "+when+" · Einzeldatei separat prüfen"))
+                seen=type(stamp) in (float,int) and 0<stamp<=now
+                valid=bool(seen and _fresh(w,observation,now) and observation.get("available")
+                           and entry.get("overdue") is False and now-stamp<=3600*w["minimum"])
+                when=time.strftime("%d.%m.%Y %H:%M UTC",time.gmtime(stamp)) if seen else "unbekannt"
+                data["backups"].append(dict(name=entry["name"],watch=w["id"],verified=valid,limit=w["minimum"],
+                    pending=bool(observation.get("pending")),
+                    detail=f"Prüfung {w['id']} · Frist {w['minimum']} h · "+("Sicherungsbeleg aktuell" if valid else "Sicherungsbeleg prüfen")+" · "+when+" · Einzeldatei separat prüfen"))
     except (KeyError,ValueError,OSError,TypeError,AttributeError):
         data["backups"]=[]
     try:
@@ -93,30 +138,130 @@ def submit(ctx,p):
     if not _media_idle(ctx["host"]({"op":"status"}),ctx["ops"].clock()):
         raise ValueError("Host belegt oder Wartungssperre aktiv")
     answer=host(dict(op="apply",id=p["id"],hash=p["hash"]))
-    if not answer.get("accepted"):
+    if (answer.get("accepted") is not True or answer.get("id",p["id"])!=p["id"]
+            or answer.get("hash",p["hash"])!=p["hash"]):
         raise ValueError("Keine bestätigte Übergabe. Vor erneutem Versuch den Hoststatus prüfen.")
-    return {"ok":True,"message":"Auftrag angenommen. Abschluss im Hostbericht prüfen."}
+    return {"ok":True,"id":p["id"],"message":"Auftrag angenommen. Abschluss im Hostbericht prüfen."}
+
+
+def _monitoring(db,add):
+    """Only committed observations. No probes, test messages or raw logs."""
+    import ntfy35
+    with db.transaction(False) as con:
+        cfg,_=ntfy35.load(db,con)
+        if cfg["mode"]=="off":
+            return
+        runtime=ntfy35.runtime(db,con)
+        now=db.clock()
+        for watch in cfg["watches"][:256]:
+            if not ntfy35.active(cfg,watch):
+                continue
+            wid,kind=watch["id"],watch["kind"]
+            status=runtime["status"].get(wid)
+            if not status or status.get("pending"):
+                continue
+            fresh=_fresh(watch,status,now)
+            scope={"docker":"docker","inventory":"docker","image":"docker","kopia":"kopia"}.get(kind,"ntfy")
+            add(digest(["poll",wid]),"Überwachung · "+ntfy35.KINDS[kind],
+                "Keine aktuelle, erfolgreiche Prüfung.","Letzte automatische Prüfung in ntfy öffnen.",fresh,
+                dict(kind=kind,status="ok" if fresh else "error" if status.get("error") else "stale"),scope)
+            if not fresh or kind not in ("docker","kopia"):
+                continue
+            source=db.get("ntfy35.source."+wid,{},con)
+            if kind=="kopia":
+                if source.get("empty") or status.get("backups"):
+                    add(digest(["inventory",wid]),"Kopia-Bestand","Kein Sicherungsbestand nachweisbar.",
+                        "Quellen und Belegsammler prüfen.",bool(status.get("backups")) and not source.get("empty"),
+                        dict(count=len(status.get("backups",[]))),"kopia")
+                continue
+            stamp=source.get("verified_at")
+            current=(type(stamp) in (float,int) and stamp==source.get("since")
+                     and 0<=now-stamp<=max(180,watch["minutes"]*120))
+            containers=source.get("containers",{})
+            if len(containers)>2000:
+                add(digest(["docker",wid]),"Docker und Compose","Die Auswertung überschreitet die Prüfgrenze.",
+                    "Überwachte Gruppen und Bestandsgröße prüfen.",False,
+                    dict(status="incomplete",count=len(containers)),"docker")
+                continue
+            metrics=dict(errors=len(source.get("issues",{})),down=0,oom=0,restarts=0,planned=0,missing=0)
+            for row in containers.values():
+                metrics["oom"]+=bool(row.get("oom"))
+                metrics["restarts"]+=bool(row.get("just_restarted"))
+                metrics["planned"]+=bool(row.get("planned"))
+                metrics["down"]+=bool((row.get("down") and not row.get("planned")) or row.get("seen_error"))
+                metrics["missing"]+=bool(row.get("missing"))
+            bad=any(metrics[k] for k in ("errors","down","oom","restarts"))
+            if bad or current and containers and not metrics["planned"] and not metrics["missing"]:
+                add(digest(["docker",wid]),"Docker und Compose",
+                    "Ungeplanter Neustart, Ausfall oder Lücke im Ereignisverlauf.",
+                    "Containerstatus und Docker-Ereignisse in ntfy prüfen.",not bad,metrics,"docker")
+        if cfg["mode"] not in ("live","selective"):
+            return
+        # A retry is resolved only by a matching receipt. Discarding an item,
+        # a successful test or an unrelated delivery cannot close the case.
+        outstanding={r["id"] for r in runtime["queue"]}
+        for row in runtime["queue"][:256]:
+            if row["state"] in ("failed","unknown"):
+                add(digest(["delivery",row["id"]]),"ntfy-Versand","Zustellung fehlgeschlagen oder ungeklärt.",
+                    "Versandverlauf prüfen und Doppelversand vermeiden.",False,
+                    dict(status=row["state"],attempts=row["attempts"]),"ntfy")
+        for row in runtime["history"][:100]:
+            key=row.get("delivery_id")
+            if key and key not in outstanding and row["state"]=="sent":
+                add(digest(["delivery",key]),"ntfy-Versand","","Annahme durch ntfy bestätigt.",True,
+                    dict(status="accepted",device_confirmed=bool(row.get("receipt",{}).get("device_at"))),"ntfy")
 
 
 def scan(db,ctx,opts):
     db.put("checks67",endpoints())
     s=status(db)
     rows=[]
-    def add(key,title,reason,proposal,ok,details):
-        rows.append(dict(key=key,title=title,reason=reason if not ok else "Erfolg bestätigt",
+    def add(key,title,reason,proposal,ok,details,task="server"):
+        rows.append(dict(key=key,task="maintenance."+task,title=title,reason=reason if not ok else "Erfolg bestätigt",
                          proposal=proposal,details={},action="review",risk="read",cost="lokal",duration="Sekunden",
                          state="resolved" if ok else "open",evidence=details))
     if os.getenv("BA_SERVER67_SOCKET"):
         add(digest(["host67"]),"Verbindung zur Hostbrücke","Keine gültige Antwort vom Host",
-            "Socket und Systemdienst prüfen",s["connected"],{})
+            "Socket und Systemdienst prüfen",s["connected"],dict(check="bridge",connected=s["connected"]))
     for label,group in (("Hostversion",s["components"]),("Zugriff",s["checks"]),("Kopia",s["backups"])):
-        for r in group:
-            add(digest([label,r["name"]]),label+" · "+r["name"],r.get("detail","Version oder Prüfsumme abweichend"),
-                "Hostfreigabe prüfen" if label=="Hostversion" else "Dienst und letzten Erfolgsbeleg prüfen",
-                r.get("ok",r.get("verified",False)),{k:r[k] for k in ("detail","version") if k in r})
-    with db.transaction(False) as con:
-        for key,active,stamp,message in con.execute("SELECT k,active,stamp,message FROM incidents ORDER BY stamp DESC LIMIT 300"):
-            if key.startswith(("repair68.","found68.","repaired68.")):continue
-            add(digest(["monitor",key]),"Dienstmeldung",message,"Quelle unter Handlungsbedarf und ntfy prüfen",not active,
-                {"at":int(stamp)})
+        for r in group[:500]:
+            if label=="Kopia" and r.get("pending"):
+                continue
+            check,reason={"Hostversion":("component","Version oder Prüfsumme abweichend."),
+                          "Zugriff":("access","Dienst nicht erfolgreich erreichbar."),
+                          "Kopia":("backup","Aktueller Sicherungsbeleg fehlt.")}[label]
+            facts=dict(check=check)
+            if check=="access" and re.fullmatch(r"HTTP [1-5][0-9]{2}",r.get("detail","")):
+                facts["code"]=int(r["detail"][-3:])
+            if check=="backup" and "limit" in r:
+                facts["max_hours"]=r["limit"]
+            identity=[label,r["name"]]
+            title=label+" · "+r["name"]
+            if check=="backup" and r.get("watch"):
+                # Different watches may require different freshness for the same source.
+                identity=[label,r["watch"],r["name"]]
+                title+=f" · {r['watch']} ({r['limit']} h)"
+            add(digest(identity),title,reason,
+                "Hostfreigabe prüfen" if check=="component" else "Dienst und letzten Erfolgsbeleg prüfen",
+                r.get("ok",r.get("verified",False)) is True,facts,"kopia" if check=="backup" else "server")
+    history=s.get("history",[]) or _history(s,db.clock())
+    previous=db.get("problems68.ledger",{}).get("items",{}) if history else {}
+    for item in history:
+        state=item["state"]
+        if state=="running":continue
+        prior=previous.get(digest(["server",item["key"]]),{})
+        original=prior.get("item",{}).get("evidence",{}).get("at",0)
+        if item["at"]<original:continue
+        add(item["key"],"Hostauftrag · "+item["id"],
+            "Auftrag fehlgeschlagen." if state=="failed" else "Abschluss des Auftrags unklar.",
+            "Ergebnis im Verlauf der Hostaufträge prüfen.",state=="resolved",
+            dict(check="host_job",kind=item["kind"],status=state,at=item["at"]))
+        rows[-1].update(category="host",job=item["id"])
+    _monitoring(db,add)
+    import overview70
+    rows.extend(overview70.delivery_findings(db))
+    import links71, problems68
+    known = {r["item"]["key"] for r in problems68.read(db)["items"].values()
+             if r["area"]=="server" and r["item"].get("evidence",{}).get("check")=="incident"}
+    rows.extend(item for _,item in links71.incident_rows(db, night=opts.get("night")=="observe", known=known))
     return rows

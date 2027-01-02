@@ -90,6 +90,28 @@ PENDING = ('sending', 'sent', 'uncertain')
 FINAL = ('closed', 'held', 'verified', 'quarantine', 'stopped', 'gone', 'finished')
 
 
+def target_token70(ident, config, sent_at, work):
+    # Command IDs may only become known after a timeout. Use the immutable local
+    # submission instead. Normalize timestamps across SQLite and PostgreSQL JSON.
+    return digest([ident, config, str(sent_at), work])
+
+
+def target_profile71(cfg):
+    """Only scheduling may differ. Do not extend write, trial or cleanup grants."""
+    return digest({k: v for k, v in cfg.items()
+                   if k not in ('interval', 'quiet', 'retries', 'search_delay', 'stalled')})
+
+
+def same_target71(db, config):
+    return bool(config) and (config == digest(db.config) or
+        db.get('music71.scope.' + config) == target_profile71(db.config))
+
+
+def missing_index71(job):
+    return (job.get('status') == 'verified' and not job.get('purged') and not job.get('media52')
+            and (job.get('archive52') is True or 'queue60' in job))
+
+
 class Store:
     def __init__(self, db):
         self.db = db
@@ -110,8 +132,11 @@ class Store:
     def put(self, k, v):
         if k in ('config', 'tested'):
             music_activation53.revoke(self)
-        # A pause or profile/filter reset revokes a prior one-shot, even when
-        # the previous profile is later restored byte for byte.
+        if k == 'config' and self.config != v:
+            # One immutable proof per former profile, including pre-71 jobs.
+            # No credentials or per-job rewrites are needed.
+            self.put('music71.scope.' + digest(self.config), target_profile71(self.config))
+        # A pause revokes a prior one-shot even after profile restoration.
         if k == 'auto' and v is False:
             # A manual trial confirmed before a pause cannot reactivate it later.
             self.put('pause50', secrets.token_hex(16))
@@ -132,14 +157,37 @@ class Store:
 
     def save(self, job, status, reason):
         stamp = int(time.time())
-        changed = (job.get('status'), job.get('reason')) != (status, reason)
-        job.update(status=status, reason=reason, updated=stamp)
+        previous = job.get('status')
+        changed = (previous, job.get('reason')) != (status, reason)
+        # Pre-70 jobs may have no pipeline case or saved marker. Keep a compact
+        # receipt for each acknowledged transition, atomic with the job itself.
+        terminal = ((status == 'verified' and job.get('receipt')) or
+                    (status == 'closed' and (job.get('resolution') or {}).get('outcome') == 'closed'))
+        hold = 'held:' + str((job.get('row') or {}).get('albumId'))
         with (contextlib.nullcontext() if self.db.in_transaction else self.db):
+            if not self.db.in_transaction:
+                self.db.execute('BEGIN IMMEDIATE')
+            owner = self.get(hold) if terminal or status == 'held' else None
+            if status == 'held' and job.get('sent_at') and job.get('body'):
+                if owner not in (None, job['id']):
+                    raise Review('Andere Übertragung für dieses Album offen')
+                self.put(hold, job['id'])
+            elif terminal and owner == job['id']:
+                self.put(hold, None)
+            acknowledged = terminal and (previous in ('uncertain', 'held') or owner == job['id'])
+            saved = dict(job, status=status, reason=reason, updated=stamp)
             self.db.execute(
-                'INSERT OR REPLACE INTO jobs VALUES (?,?,?,?)', (job['id'], status, stamp, json.dumps(job))
+                'INSERT OR REPLACE INTO jobs VALUES (?,?,?,?)', (job['id'], status, stamp, json.dumps(saved))
             )
+            if previous == 'verified' and status == 'verified' and job.get('index_recovered71') and job.get('media52'):
+                ident = target_token70(job['id'], job.get('config'), job.get('sent_at'), job.get('work'))
+                self.put('music70.receipt.' + digest(['index71', ident]), status)
+            if acknowledged:
+                token = target_token70(job['id'], job.get('config'), job.get('sent_at'), job.get('work'))
+                self.put('music70.receipt.' + token, status)
             if changed:
                 self.db.execute('INSERT INTO journal VALUES (?,?,?,?)', (job['id'], stamp, status, reason))
+        job.update(status=status, reason=reason, updated=stamp)
 
     def pending(self):
         return self.db.execute(
@@ -218,7 +266,7 @@ def configure(db, payload, ctx):
     if cfg['enabled'] and not (cfg['url'] and cfg.get('secret')):
         raise Review('Lidarr-Adresse und API-Schlüssel fehlen')
     if cfg != old:
-        if db.pending() and (cfg | {'enabled': True}) != (old | {'enabled': True}):
+        if db.pending() and target_profile71(cfg | {'enabled': True}) != target_profile71(old | {'enabled': True}):
             raise Review('Übermittelte Aufträge zuerst abgleichen')
         from imports23 import profile_change
 
@@ -610,25 +658,36 @@ def process(db, api, ctx, job):
 def reconcile(db, api, ctx, job, now):
     from imports24 import options, rescan_after_import
     settings = options(db)
+    if not same_target71(db, job.get('config')):
+        raise Review('Geändertes Lidarr-Zielprofil. Ursprüngliches Profil prüfen und wiederherstellen.')
+    reindex = missing_index71(job)
+    if reindex and not job.get('command'):
+        raise Review('Ursprünglicher Kopierauftrag nicht belegt')
     if not job.get('command'):
-        job['command'] = api.recover(job['body'])
+        job['command'] = api.recover(job['body'], job.get('sent_at'), job=job)
         if not job['command']:
             return db.save(job, 'uncertain', 'Keine eindeutige Antwort, keine doppelte Übermittlung')
     if api.verify(job):
         if job.get(music_auto45.KEY):
             music_auto45.physical(job, ctx, db.config)
-        if job.get('manifest40') or job.get('monitor45'):
+        if job.get('archive52') or 'queue60' in job:
+            from music_import52 import finalize71
+
+            finalize71(api, ctx, job)
+            if reindex:
+                job['index_recovered71'] = True
+        elif job.get('manifest40') or job.get('monitor45'):
             from music_orphan_apply40 import physical
 
             physical(api, job, lambda: require_window(ctx))
-        job['expires'] = now + db.config['retention_days'] * 86400
+        job['expires'] = max(now, job.get('verified40', 0)) + db.config['retention_days'] * 86400
         # A crash between the target receipt and downstream bookkeeping must
         # not lose the work, or cause a second Lidarr command.
         with (contextlib.nullcontext() if db.db.in_transaction else db.db):
             if not db.db.in_transaction:
                 db.db.execute('BEGIN IMMEDIATE')
             db.save(job, 'verified', 'Trackdateien und Importhistorie bestätigt')
-            if db.get('pipeline46') or db.get('recovery50'):
+            if not reindex and (db.get('pipeline46') or db.get('recovery50')):
                 receipts = db.get('receipt50', {})
                 receipts[job['id']] = [now,['recovery','pipeline']]
                 db.put('receipt50', receipts)
@@ -643,6 +702,9 @@ def reconcile(db, api, ctx, job, now):
                 if activate:
                     for (key,) in db.db.execute("SELECT id FROM jobs WHERE status='ready'").fetchall():
                         db.save(db.job(key), 'new', 'Testimport bestätigt, erneute Prüfung vor Übermittlung')
+        # A legacy index patch is local bookkeeping only, not a second import.
+        if reindex:
+            return
         # Auxiliary receipts must never turn a proven external import into a resend.
         import safety50
         safety50.record(db, ctx, job, now)
@@ -663,7 +725,9 @@ def reconcile(db, api, ctx, job, now):
         for prefix in ('music-check-', 'music-environment-'):
             ctx['notify'](prefix + job['id'], 'Zielbeleg des Musikimports bestätigt.', 'recovered')
         ctx['notify']('music-' + job['id'], 'Musikimport bestätigt · ' + job['row']['title'])
-    elif settings['immediate_review'] or (
+    elif reindex:
+        raise Review('Kein eindeutiger Zielbeleg für den Medienindex')
+    elif job.get('status') == 'uncertain' or settings['immediate_review'] or (
         settings['receipt_timeout'] and now - job['sent_at'] > settings['receipt_timeout']
     ):
         db.save(job, 'uncertain', 'Zielbeleg unvollständig, weitere Importe gestoppt')
@@ -853,7 +917,9 @@ def overview(db, payload):
             dict(
                 id=job['id'],
                 status=job['status'],
-                title=job['row']['title'],
+                missing_index71=missing_index71(job),
+                time71=job.get('time71'),
+                title=job['row'].get('title', ''),
                 client=job['row']['downloadClient'],
                 download=job['row']['downloadId'],
                 reason=job['reason'],
@@ -916,8 +982,9 @@ def ask(db, api, ctx, job, task, payload):
                 raise Review('Geschützter Eingang')
             blocks.check(db, job['row'], api=api)
             return direct(db, api, ctx, sources, additional['tracks'])
-    return ctx['ai'](
-        task,
+    from ai22 import service_ai
+    return service_ai(
+        ctx, task,
         dict(
             title=job['row']['title'],
             artist=plan.get('artist', ''),

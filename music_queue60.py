@@ -137,6 +137,8 @@ def _choice(entry, hint, candidates, exclude, tolerance, shift=0):
         return "conflict", None
     local = hint.get("local66", {})
     fix = local.get("fix") or {}
+    if fix:
+        labels.append(fix.get("title"))
     artists = _artists(fix.get("artist") or tags.get("artist") or tags.get("albumartist"))
     if not fix:
         artists.update(normalize(v) for v in local.get("aliases", ()))
@@ -497,7 +499,7 @@ def analyze(db, api, ctx, job, *, openai_only=False):
             root=music.DOWNLOADS,
             rel=Path(e["path"]),
             signature=e["stamp"],
-            filename=e["path"],
+            filename=e["path"], sha256=e["sha256"], pcm=e["pcm"],
             folder=folder.name,
         )
         for i, e in enumerate(valid)
@@ -683,8 +685,12 @@ def execute(db, api, ctx, job, *, apply=False, openai_only=False, inspect_plan=N
         record = pipeline._new(
             db, job["id"], "queue", job["row"]["title"], int(time.time())
         )
+        proofs = [item["recognition"] for item in result if item.get("recognition")]
         record.update(
-            artist=result[0]["artist"], title=result[0]["title"], issue=summary
+            artist=result[0]["artist"], title=result[0]["title"], issue=summary, tracks=len(result),
+            recognition=dict(requested=len(proofs), processed=sum(
+                x.get("status") in ("ok", "unknown") for x in proofs
+            ), identified=sum(x.get("status") == "ok" for x in proofs), examples=proofs[:10]),
         )
         pipeline._store(
             db,

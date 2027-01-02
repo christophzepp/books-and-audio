@@ -1,8 +1,8 @@
 /* One queue for the local control plane. Selections expire on every change of page. */
 window.BAattention49=async function(root,call){
   'use strict';
-  const pageNames={music22:'Musik',books:'E-Books',audiobooks:'Hörbücher',podcasts:'Podcasts',series22:'Hörspiele',
-    ai22:'KI',maintenance22:'Wartung',ntfy35:'Meldungen',deliveries:'Zustellung'};
+  const pageNames={cardcal26:'Aufgaben und DAV',livetv26:'LiveTV-HD',music22:'Musik',books:'E-Books',audiobooks:'Hörbücher',podcasts:'Podcasts',series22:'Hörspiele',
+    ai22:'KI',maintenance22:'Wartung',ntfy35:'Meldungen',problems68:'Probleme und Reparaturen',deliveries:'Podcastzustellung'};
   const names={critical:'Kritisch',decision:'Prüfen',retry:'Erneuter Versuch',window:'Medienfenster',running:'In Arbeit',fixed:'Erledigt'};
   const elem=(p,t,text='',cls='')=>{
     const n=document.createElement(t);n.textContent=text;n.className=cls;p.append(n);return n;
@@ -132,6 +132,12 @@ window.BAattention49=async function(root,call){
         };
       }
       const link=elem(buttons,'a',pageNames[item.page]+' öffnen →');link.href='#'+item.page;
+      if(item.page==='music22'&&item.job&&['uncertain','held'].includes(item.state))
+        link.onclick=()=>{window.BAfocusMusic70=item.job;};
+      if(item.dav71)link.onclick=()=>{window.BAdavFocus71=item.dav71;};
+      if(item.notices71?.length)elem(info,'small','Letzte Meldung · '+time(item.notices71[0].at));
+      if(item.reports70)link.onclick=()=>{window.BAreports70=true;};
+      if(item.page==='problems68'&&item.case70)link.onclick=()=>{window.BAcase70=item.case70;};
     }
     if(offset)action(nav,'Zurück',()=>refresh(Math.max(0,offset-40)));
     if(data.total)elem(nav,'span',(offset+1)+'–'+(offset+data.items.length)+' von '+data.total,'help');

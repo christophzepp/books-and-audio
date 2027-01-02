@@ -112,5 +112,51 @@ async function call(action,data){
   await button('Wächter entfernen').onclick();
   await button('Ordnerwächter speichern').onclick();
   assert.deepEqual(wire(calls.at(-1)),['monitor45_save',{revision:'v2',confirmed:true,profiles:[expectedSab]}]);
-  console.log('Musikansicht und abgebrochene Freigabe ohne Schreibzugriff geprüft');
+  // A central problem can point at an order on a different results page.
+  ui.window.BAfocusMusic70='outside';
+  let outcome='waiting';
+  const actions=[];
+  await ui.window.BAmusic22(root,async(action,data)=>{
+    actions.push([action,data]);
+    if(action==='status')return call('status');
+    if(action==='resolution_preview')return {title:'Album',status:'unbekannt',outcome,tracks:[],events:0,revision:'r70'};
+    if(action==='resolution')return {outcome};
+    throw Error('Unexpected '+action);
+  });
+  assert.equal(ui.window.BAfocusMusic70,undefined);
+  assert.deepEqual(actions.map(a=>a[0]),['status']);
+  const compare='Auftrag und Ziel erneut vergleichen',accept='Import mit vollständigen Belegen bestätigen';
+  await button(compare).onclick();
+  assert.deepEqual(wire(actions.at(-1)),['resolution_preview',{id:'outside',observe70:true}]);
+  assert.equal(button(accept),undefined);
+  outcome='verified';
+  await button(compare).onclick();
+  ui.confirm=()=>false;
+  await button(accept).onclick();
+  assert.equal(actions.length,3);
+  ui.confirm=()=>true;
+  await button(accept).onclick();
+  assert.deepEqual(wire(actions.at(-2)),['resolution',{id:'outside',revision:'r70',confirm:true}]);
+  assert.deepEqual(actions.map(a=>a[0]),['status','resolution_preview','resolution_preview','resolution','status']);
+  ui.window.BAfocusMusic70='one';
+  const checks=[];
+  await ui.window.BAmusic22(root,async(action,data)=>{
+    checks.push([action,data]);
+    if(action==='status'){
+      const d=await call('status');
+      d.jobs[0].status='verified';
+      d.jobs[0].missing_index71=true;
+      return d;
+    }
+    if(action==='resolution_preview')return {title:'Album',status:'completed',outcome:'verified',
+        reindex71:true,time71:'partial',tracks:[],events:1,revision:'r71'};
+    throw Error('Unexpected '+action);
+  });
+  assert.equal(root.nodes().filter(n=>n.tagName==='button'&&n.textContent===compare).length,1);
+  await button(compare).onclick();
+  assert.ok(root.nodes().some(n=>n.textContent.includes('Zeitstempel unvollständig')));
+  assert.ok(button('Ton prüfen und Medienindex ergänzen'));
+  assert.equal(button(accept),undefined);
+  assert.deepEqual(wire(checks.at(-1)),['resolution_preview',{id:'one',observe70:true}]);
+  console.log('Musikansicht, Zielprüfung und abgebrochene Freigabe ohne erneuten Import geprüft');
 })().catch(err=>{console.error(err);process.exitCode=1;});

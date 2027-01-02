@@ -401,11 +401,19 @@ window.BAseries22 = async function (root, call) {
     }
     const list=block(section,'review-list');
     if(view==='numbering'){
-      hint(section,'Kataloghinweise aus dem letzten Abgleich. Eine Lücke kann durch abweichende Zählung oder eine Sammelausgabe entstehen.');
+      hint(section,'Kataloghinweise aus dem letzten Abgleich. Bestätigte Ausnahmen gelten für die geprüfte Ausgabe und werden bei Änderungen erneut geprüft. Eine Lücke kann durch abweichende Zählung oder eine Sammelausgabe entstehen.');
       for(const row of data.entries){
         const line=block(list,'review-card');
         el(line,'strong',row.series+' · '+row.title);
         hint(line,row.reason);
+        if(row.proof&&row.code){
+          const result=block(line,'help');
+          button(line,'Folgenhinweis mit KI prüfen',async()=>{
+            if(!window.confirm('Diesen Hinweis mit den für die Folgenprüfung freigegebenen Daten bewerten lassen?'))return;
+            const r=await call('numbering69',{proof:row.proof,confirmed:true});
+            result.textContent=[r.model,r.text,r.cached?'Cachetreffer':''].filter(Boolean).join(' · ');
+          });
+        }
         button(line,'Reihe im Bestand öffnen',async()=>{view='all';page=0;query=row.series.split(' · ')[0];await refresh();});
       }
     }else for(const row of data.entries)item(list,row);

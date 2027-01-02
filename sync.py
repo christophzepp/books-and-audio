@@ -30,6 +30,7 @@ from discovery import discover
 import native_discovery
 import bookorbit_scope
 import bookstart_review
+import sync70
 
 UTC = dt.timezone.utc
 
@@ -154,6 +155,8 @@ class Bridge:
         io_settings(config)
         self.root, self.config, self.clock = Path(directory), config, clock
         self.abs = ABSClient(config['abs_url'], credentials['abs_token'])
+        # The ABS connection carries an opaque user token, never include its value in a report.
+        self.account70 = sync70.digest(credentials.get('bo_username'), credentials.get('abs_token'))
         self.provider = config.get('mapping_provider', 'bookorbit')
         if self.provider not in ('bookorbit', 'bookbridge'):
             raise ValueError('Unknown mapping provider')
@@ -1004,10 +1007,13 @@ class Bridge:
             from jellyfin_audio import AudioCoordinator
             jf_audio = AudioCoordinator(self, self.jellyfin)
             result['jellyfin_audio'] = {'matched':0,'awaiting_index':[]}
+        run = sync70.start(self, result)
         confirmed_media=[]
         for mapping in mappings:
             if getattr(self,"serve_preview",None):self.serve_preview()
             id=mapping['abs_id']; stored=self.load(id)
+            title_result = 'waiting'
+            indexed = True
             try:
                 self.require_active_mapping(id,observe=True)
                 if id in self._new_native_pairs:
@@ -1039,16 +1045,19 @@ class Bridge:
                     jf_action = jf_audio.handle(mapping,pair,raw,apply,settle)
                     if jf_action:
                         result['jellyfin_audio']['matched'] += 1
+                        title_result = jf_action
                         if jf_action == 'proposed': result['proposed'].append({'title':mapping['title'],'direction':'jellyfin_three_way'})
                         else: result[jf_action] += 1
                         if jf_action in ('synced','unchanged'):confirmed_media.append((mapping,None))
                         continue
+                    indexed = False
                     result['jellyfin_audio']['awaiting_index'].append(mapping['title'])
                 previous = stored.get('baseline')
                 chosen, first_agreement = bookstart_review.source(
                     self,'audio:'+id,pair,previous,equal,lambda: bookstart_review.audio_decision(pair, previous))
                 action = {None:'baseline','bo':'bo_to_abs','abs':'abs_to_bo'}[chosen]
                 if action=='baseline':
+                    title_result = 'unchanged' if indexed else 'waiting'
                     result['unchanged']+=1
                     if apply:
                         self.save(id, {'baseline':pair})
@@ -1068,18 +1077,21 @@ class Bridge:
                     result['waiting']+=1;continue
                 final=self.apply(mapping,pair,raw,action,stored.get('baseline'))
                 self.save(id,{'baseline':final});result['synced']+=1
+                title_result = 'synced' if indexed else 'waiting'
                 confirmed_media.append((mapping,None))
             except native_discovery.NativeEnrollmentPending as exc:
                 result['waiting'] += 1
-                result.setdefault('native_readalong', []).append({'title': mapping['title'], 'reason': str(exc)})
+                result.setdefault('native_readalong', []).append({'abs_id': id, 'title': mapping['title'], 'reason': str(exc)})
             except MappingPaused as exc:
                 # Preserve the entire baseline/candidate/journal, including a
                 # partial operation. A pause neither reconciles nor discards it.
+                title_result = 'paused'
                 result['paused'].append(self.paused_result(mapping, exc.reason))
             except Exception as exc:
                 # Client exceptions contain only sanitized method/path/status; no body or credentials.
                 error=str(exc) if isinstance(exc,(RuntimeError,ValueError)) or type(exc).__name__=='RequestError' else type(exc).__name__
-                issue={'title':mapping['title'],'reason':error}
+                title_result = 'blocked'
+                issue={'title':mapping['title'],'reason':error,'abs_id':id}
                 if isinstance(exc, bookstart_review.InitialConflict):
                     issue.update(initial_review=True, abs_id=id)
                 result['blocked'].append(issue)
@@ -1087,6 +1099,8 @@ class Bridge:
                     stored['last_error']=error;self.save(id,stored)
                     self.event(id,'blocked',issue)
                     self.alert(id,'Hoerbuch-Sync zurueckgestellt: '+mapping['title']+' — '+error)
+            finally:
+                sync70.record(run, 'audiobook', mapping, title_result)
         if apply and confirmed_media and os.getenv('BA22_ROOT'):
             try:
                 from media48 import observe
@@ -1096,10 +1110,10 @@ class Bridge:
                 observe('audiobook',confirmed_media)
         if self.jellyfin and (self.config['jellyfin'].get('ebooks') or self.config['jellyfin'].get('auto_ebooks')):
             from jellyfin_ebook import EbookCoordinator
-            result['ebooks']=EbookCoordinator(self).cycle(apply,settle)
+            result['ebooks']=EbookCoordinator(self).cycle(apply,settle,run=run)
         (self.root/'last-run.json.tmp').write_text(dump(result))
         os.replace(self.root/'last-run.json.tmp',self.root/'last-run.json')
-        print(dump({k:v for k,v in result.items() if k not in ('proposed',)}),flush=True)
+        print(dump({k:v for k,v in result.items() if k not in ('proposed','sync70')}),flush=True)
         if apply:self.deliver_notifications()
         return result
 

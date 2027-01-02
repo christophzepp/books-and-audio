@@ -2,6 +2,7 @@
 and its settings export, using sqlite backup instead of copying a live WAL."""
 
 import pgmodules31
+import settings70
 import datetime as dt
 import fcntl
 import hashlib
@@ -57,9 +58,26 @@ def files(ops, kind):
     )
 
 
-def status(ops):
+EXTERNAL71 = (
+    "Installation und Dockge · Compose, Umgebungsdateien, Konfiguration und Zugangsdaten",
+    "Schlüssel und Secrets · Webschlüssel, Datenbankzugang, Dienst- und Webhook-Schlüssel",
+    "Verwaltung · Webzustand, Benutzer und Anmeldung außerhalb der aufgeführten Datenbanken",
+    "Fortschritt · maintenance-schedule.json, Serienregeln, Anbieter- und Kontoidentitäten",
+    "Steuerung · control/folders.json, control/connections.enc und weitere Steuerdateien",
+    "Tracking · Konfiguration, state/relay.sqlite, Freigaben, Adresszuordnungen und Nachweise",
+    "Private Aufgaben · sync.json, Secrets und Datenordner mit state.sqlite",
+    "LiveTV · Senderliste und externe Quellen",
+    "Hostbrücke und Wartung · Dienstdateien, Zeitsteuerung, Hostdatenbanken und Freigaben",
+    "Kopia und SnapRAID · Repository, Schlüssel, Zeitpläne, Konfiguration und Paritätsdaten",
+    "Musik und Hörspiele · Eingangsordner, Arbeitskopien, Beets-Profile und Quarantäne",
+    "Medien, externe Bibliotheken, Dienstedaten und Sicherungen auf separatem Datenträger",
+    "PostgreSQL bei Nutzung · Rollen, Serverkonfiguration und vollständiger Cluster",
+)
+
+
+def status(ops, *, details=True):
     cfg = ops.get(KEY, DEFAULT)
-    result = {"config": cfg, "files": {}, "stale": {}}
+    result = {"config": cfg, "files": {}, "stale": {}, "coverage": list(settings70.COVERAGE), "guide": settings70.GUIDE}
     for kind in ("database", "settings"):
         rows = files(ops, kind)
         last = rows[0].stat().st_mtime if rows else 0
@@ -67,13 +85,23 @@ def status(ops):
             dict(name=p.name, size=p.stat().st_size, modified=int(p.stat().st_mtime)) for p in rows[:200]
         ]
         result["stale"][kind] = bool(cfg[kind] and (not last or ops.clock() - last > cfg[kind] * 7200))
+        if details and kind=="database":
+            result["database71"] = coverage71(ops,rows[0] if rows else None)
     return result
 
 
 def paths(ops):
     for name in ("operations.sqlite", "ai22.sqlite", "music.sqlite", "series22.sqlite", "care22.sqlite"):
         yield name, ops.root / name
-    state = Path(os.environ.get("BA22_STATE", ops.root.parent))
+    state = settings70.state71(ops)
+    yield "intake46.sqlite", ops.root / "intake46.sqlite"
+    for prefix,base in settings70.controls71(ops):
+        for name in ("admin.sqlite","media-activity.sqlite","media-kernel-activity.sqlite"):
+            yield prefix+"/"+name,base/name
+    series = Path(os.getenv("SERIES_STATE") or state/"series-status")
+    if series.is_symlink():
+        raise ValueError("Hörspielzustand prüfen.")
+    yield "series-status/imports.sqlite",series/"imports.sqlite"
     yield "state.sqlite", state / "state.sqlite"
     index = ops.root / "media48"
     if index.is_symlink():
@@ -99,37 +127,104 @@ def paths(ops):
         for path in folder.glob("*.sqlite"):
             if re.fullmatch("[a-f0-9]{64}.sqlite", path.name):
                 yield "bookorbit-scopes/" + path.name, path
-    for folder in ("beets25", "control"):
-        base = (ops.root if folder == "beets25" else state) / folder
-        if base.is_symlink():
-            raise ValueError
-        if folder == "beets25" and base.is_dir():
-            import care25_library as lib
-
-            for profile in base.iterdir():
-                if profile.is_symlink():
-                    raise ValueError("Profilordner prüfen.")
-                if profile.is_dir() and re.fullmatch(lib.PART, profile.name):
-                    for db in profile.iterdir():
-                        if re.fullmatch(lib.PART, db.name) and db.suffix in (
-                            ".sqlite",
-                            ".db",
-                            ".sqlite3",
-                            ".blb",
-                        ):
-                            yield db.relative_to(ops.root).as_posix(), db
-        for name in (
-            ("library.db", "library.sqlite", "beets.db")
-            if folder == "beets25"
-            else ("media-activity.sqlite",)
-        ):
-            yield folder + "/" + name, base / name
+    folder = "beets25"
+    base = ops.root / folder
+    if base.is_symlink():
+        raise ValueError
+    if base.is_dir():
+        import care25_library as lib
+        for profile in base.iterdir():
+            if profile.is_symlink():
+                raise ValueError("Profilordner prüfen.")
+            if profile.is_dir() and re.fullmatch(lib.PART, profile.name):
+                for db in profile.iterdir():
+                    if re.fullmatch(lib.PART, db.name) and db.suffix in (
+                        ".sqlite",
+                        ".db",
+                        ".sqlite3",
+                        ".blb",
+                    ):
+                        yield db.relative_to(ops.root).as_posix(), db
+    for name in ("library.db", "library.sqlite", "beets.db"):
+        yield folder + "/" + name, base / name
 
 
 def readonly(file):
     if file.is_symlink() or not pgmodules31.present(file):
         raise ValueError("Datenbankpfad prüfen.")
     return closing(pgmodules31.open_db(file, read=True, timeout=4))
+
+
+def _manifest71(archive):
+    if archive.getinfo("manifest.json").file_size > 8*1024**2:
+        raise ValueError("Sicherungsverzeichnis zu groß.")
+    doc = json.loads(archive.read("manifest.json"))
+    names = archive.namelist()
+    hashes = doc.get("databases") if isinstance(doc,dict) else None
+    if (not isinstance(hashes,dict) or doc.get("version")!=1 or "operations.sqlite" not in hashes
+            or len(names)!=len(hashes)+1 or set(names)!=set(hashes)|{"manifest.json"}
+            or any(not isinstance(v,str) or not re.fullmatch("[0-9a-f]{64}",v)
+                   or k.startswith("/") or "\\" in k or any(p in ("",".","..") for p in k.split("/"))
+                   for k,v in hashes.items())):
+        raise ValueError("Sicherungsverzeichnis prüfen.")
+    return doc
+
+
+def coverage71(ops,latest):
+    report = dict(archive=latest.name if latest else "",verified=False,external=list(EXTERNAL71),
+                  databases=[],error="")
+    included = set()
+    if latest:
+        try:
+            with zipfile.ZipFile(latest) as archive:
+                manifest = _manifest71(archive)
+            included.update(manifest["databases"])
+            report["verified"] = manifest.get("restore_check")=="sqlite-isolated-71"
+        except (OSError,ValueError,TypeError,KeyError,zipfile.BadZipFile,RuntimeError,NotImplementedError):
+            report["error"]="Das Verzeichnis des letzten Archivs lässt sich nicht prüfen."
+    live = set()
+    try:
+        for name,src in paths(ops):
+            if src.is_symlink():
+                raise ValueError
+            if (name=="operations.sqlite" and getattr(ops,"pg_id",None)) or pgmodules31.present(src):
+                live.add(name)
+    except (OSError,ValueError,TypeError):
+        report["error"]="Die aktuelle Datenbankliste ist unvollständig. Speicherpfade und Zugänge prüfen."
+    # Only logical names are displayed. Profile names and scope hashes stay private.
+    labels = {}
+    for name in sorted(included|live):
+        label = name
+        for prefix,group in (("beets25/","Beets"),("bookorbit-scopes/","BookOrbit-Konto")):
+            if name.startswith(prefix):
+                labels[group] = labels.get(group,0)+1
+                label = group+" · "+str(labels[group])
+        report["databases"].append(dict(name=label,included=name in included,current=name in live))
+    return report
+
+
+def verify71(dest, expected):
+    """Reconstruct every ZIP member in a fresh private directory; never load it in the application."""
+    with zipfile.ZipFile(dest) as archive, tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        doc = _manifest71(archive)
+        if doc!=expected:
+            raise ValueError("Abweichendes Sicherungsverzeichnis.")
+        path = Path(temp)/"restored.sqlite"
+        for name,expected_hash in doc["databases"].items():
+            digest = hashlib.sha256()
+            with archive.open(name) as packed, path.open("xb") as restored:
+                while block := packed.read(1024*1024):
+                    restored.write(block)
+                    digest.update(block)
+            if digest.hexdigest()!=expected_hash or path.stat().st_size<100:
+                raise ValueError("Prüfsumme der wiederhergestellten Datenbank stimmt nicht.")
+            url = path.resolve().as_uri()+"?mode=ro&immutable=1"
+            with closing(sqlite3.connect(url,uri=True)) as db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA query_only=ON")
+                if db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
+                    raise ValueError("Lokale Wiederherstellungsprüfung fehlgeschlagen.")
+            path.unlink()
 
 
 def database(ops, dest):
@@ -153,8 +248,12 @@ def database(ops, dest):
                     target = Path(temp) / name
                     pgmodules31.export(src, target)
                     src = target
+                if src.is_symlink():
+                    raise ValueError("Datenbankpfad prüfen.")
                 if not src.exists():
                     continue
+                if name in hashes:
+                    raise ValueError("Doppelter Datenbankname.")
                 with readonly(src) as db, closing(sqlite3.connect(path)) as other:
                     db.backup(other, pages=512, progress=progress, sleep=0.1)
                     if other.execute("pragma quick_check").fetchone() != ("ok",):
@@ -165,34 +264,14 @@ def database(ops, dest):
                 path.unlink()
         if "operations.sqlite" not in hashes:
             raise ValueError
-        z.writestr("manifest.json", dump({"version": 1, "databases": hashes}))
-    with zipfile.ZipFile(dest) as z:
-        if z.testzip() is not None:
-            raise ValueError("Fehler im Sicherungsarchiv.")
+        manifest = dict(version=1, databases=hashes, external=list(EXTERNAL71),
+                        restore_check="sqlite-isolated-71")
+        z.writestr("manifest.json", dump(manifest))
+    verify71(dest,manifest)
 
 
 def export(ops):
-    result = {}
-    with ops.transaction(False) as con:
-        for name, blob in con.execute(
-            "SELECT k,v FROM kv WHERE k IN ('backup25','schedule','arr23.config','identity25','media.api24','lidarr29.config','lidarr29.tuning','book30.config')"
-        ):
-            result["system/" + name] = ops.decode(blob)
-    for name, query in (
-        ("ai22", "SELECT name,data FROM config"),
-        (
-            "music",
-            "SELECT k,v FROM meta WHERE k='config' OR k LIKE '%.config' OR k LIKE '%.profiles' OR k LIKE '%.rules'",
-        ),
-        ("series22", "SELECT key,value FROM meta WHERE key='config'"),
-    ):
-        path = ops.root / (name + ".sqlite")
-        if not pgmodules31.present(path):
-            continue
-        with readonly(path) as con:
-            for k, v in con.execute(query):
-                result[name + "/" + k] = json.loads(v)
-    return result
+    return settings70.snapshot(ops, readonly)["settings"]
 
 
 def simulate(ops, name):
@@ -207,19 +286,7 @@ def simulate(ops, name):
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 24 * 1024**2:
         raise ValueError
     doc = ops.decode(path.read_bytes())
-    if doc.get("version") != 1 or not isinstance(doc.get("settings"), dict):
-        raise ValueError
-    old = export(ops)
-    new = doc["settings"]
-
-    def change(k):
-        if k not in new:
-            return "nur im laufenden System"
-        if k not in old:
-            return "neu"
-        return "unverändert" if old[k] == new[k] else "geändert"
-
-    return {"diff": [dict(name=k, state=change(k)) for k in sorted(old.keys() | new.keys())]}
+    return settings70.compare(ops, readonly, doc)
 
 
 def run(ops, kind, scheduled=False):
@@ -248,7 +315,7 @@ def run(ops, kind, scheduled=False):
             if kind == "database":
                 database(ops, temp)
             else:
-                data = {"version": 1, "settings": export(ops)}
+                data = settings70.snapshot(ops, readonly)
                 if len(dump(data)) > 16 * 1024**2:
                     raise ValueError
                 temp.write_bytes(ops.encode(data))
@@ -273,7 +340,7 @@ def tick(ops):
             continue
         key = "backup25." + kind
         try:
-            if status(ops)["stale"][kind] and ops.get("backup25.started." + kind):
+            if status(ops, details=False)["stale"][kind] and ops.get("backup25.started." + kind):
                 ops.notify(key, "Sicherungsintervall überschritten · " + kind, "critical")
             run(ops, kind, True)
             if not ops.get("backup25.started." + kind):

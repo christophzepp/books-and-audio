@@ -1,5 +1,17 @@
 # Books & Audio
 
+**[v0.1.0-beta.71 · Sichere Übergaben zwischen den Modulen](BETA71.md)**
+
+Podcast-Sperren, Importnachweise und Wartungsbelege bleiben über Modulgrenzen hinweg nachvollziehbar. Hinweise zur getrennten Aktualisierung der Hostkomponenten und zur isolierten Sicherungsprüfung stehen im [Versionsbericht](BETA71.md).
+
+**[v0.1.0-beta.70 · Modulübergreifende Prüfungen](BETA70.md)**
+
+Dienstbezogene KI-Freigaben, bestätigte Abgleiche je Titel und eine gemeinsame Übersicht für Wartung und Zustellungen. Beim Einsatz der Hostbrücken bitte die Hinweise zum Wechsel beachten.
+
+**[v0.1.0-beta.69 · KI-Diagnose und Ergebnisprüfung](BETA69.md)**
+
+Unter **Probleme und Reparaturen** lassen sich nun auch die Berichte des Nachtlaufs und der Bibliotheken auswerten. Für jeden Befund sind eigene KI-Aufgaben, Messwerte, Entscheidungen und Ergebnisnachweise verknüpft. Unter **KI → Funktionsprüfung** siehst du die verfügbaren Aufgaben und ihre Freigaben. Neue Aufgaben sind zunächst ohne Datenfreigabe eingerichtet.
+
 **[v0.1.0-beta.68 · Probleme und Reparaturen](BETA68.md)**
 
 Prüfe [Videodateien](BETA63.md) und [Katalogabweichungen](BETA64.md), bevor du einzelne Reparaturen freigibst. Die neue Übersicht zeigt Nachweise, Verlauf und auf Wunsch eine KI-Bewertung. Unter [Server und Sicherungen](BETA67.md) findest du den Versionsvergleich und freigegebene Hostaufträge. Außerdem kannst du [Laufzeiten und Abhängigkeiten des Nachtlaufs](BETA65.md) prüfen und [Musiktitel einzeln importieren, Erkennungen korrigieren und Hörspiellücken sehen](BETA66.md).

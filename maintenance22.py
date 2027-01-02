@@ -718,6 +718,9 @@ def handle(action,payload,ctx):
     if action=="status":
         import notify24
         import night36
+        import night65
+        import night69
+        import overview70
         try:
             observed=ctx.get("host",host)({"op":"night36"}) if snap.get("night36") is True else {}
         except (OSError,ValueError,KeyError):
@@ -741,18 +744,22 @@ def handle(action,payload,ctx):
         report=dict(cfg["reports"],channels=[notify24.public(ch) for ch in cfg["reports"]["channels"]],
                     schema=notify24.schema())
         view=dict(cfg,reports=report)
+        forecast=night65.view(ctx,cfg,snap,status40)
+        advice=night69.display(ops,ctx,cfg,snap,status40,forecast,decisions)
         return {"config":view,"revision":digest(cfg),"plan":signature(cfg),"templates":TEMPLATES,
+                "channels70":[{k:v for k,v in r.items() if k!="key"} for r in overview70.channels(ops)][:40],
                 "fingerprints":{t["id"]:digest(template(t)) for t in cfg["tasks"]},
                 "host":{k:snap.get(k) for k in ("timestamp","approved","approved_tasks","containers","owner","timer_active","last_ok",
                          "free_gib","backup","snapraid","storage","busy","heavy_busy","all_drives_running",
                          "downloads40","compare_only40","night62")},
-                "night36":data,"managed40":status40,"night65":__import__("night65").view(ctx,cfg,snap,status40),"media62":music_limit62.view(ops),
+                "night36":data,"managed40":status40,"night65":forecast,"night69":advice,"media62":music_limit62.view(ops),
                 "execution38":None if status40 else execution_status(cfg,snap,runs,checks,ops),
                 "protected":{"backup":protected["backup_time"],"snapraid":protected["snapraid_time"],
                              "storage":protected["retry_start"]},"today":str(night(now)),"decisions":decisions,"runs":runs,
                 "comparison":checks,"preview":preview(cfg,now),"previous":bool(ops.get("previous"))}
-    if action=="suggest":
-        return ctx["ai"]("maintenance.schedule",{"title":"Nachtlauf","context":str(decisions)[:1500]})
+    if action in ("suggest","summary69"):
+        import night69
+        return night69.manual(ctx,cfg,snap,decisions,payload,action=="summary69")
     if payload.get("revision")!=digest(cfg):
         raise ValueError("Zeitplan hat sich geändert. Bitte neu laden.")
     if action=="dependencies65":
