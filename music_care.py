@@ -53,14 +53,19 @@ def database(ctx):
         yield db
 
 
-def _profile(ctx,service):
+def _profile(ctx,service, *, resolve_links=True):
     if service not in SERVICES:
         raise Review('Unbekannter Dienst')
     with database(ctx) as db:
         row=db.execute('SELECT payload FROM profiles WHERE service=?',(service,)).fetchone()
         if not row:
             raise Review('Dienstprofil nicht eingerichtet')
-        return json.loads(ctx['unseal'](row[0])),digest(row[0])
+        profile = json.loads(ctx['unseal'](row[0]))
+    if resolve_links and isinstance(profile.get('key'), dict):
+        from music_lidarr import bound_secret
+        profile['key'] = bound_secret(ctx, profile['key']['ref74'], 'care', service, profile['url'],
+                                      scope=profile.get('scope', ''))
+    return profile,digest(row[0])
 
 
 def profile_scopes(ctx):
@@ -76,7 +81,7 @@ def profile_names(ctx):
 def public(ctx):
     saved={}
     for name in profile_names(ctx):
-        profile,revision=_profile(ctx,name)
+        profile,revision=_profile(ctx,name,resolve_links=False)
         saved[name]={k:v for k,v in profile.items() if k!='key'}
         saved[name]['revision']=revision
     with database(ctx) as db:
@@ -107,7 +112,10 @@ def configure(ctx,p):
         old=json.loads(ctx['unseal'](row[0])) if row else {}
         endpoint=origin(p['url'])
         key=p.get('key') or (old.get('key') if old.get('url')==endpoint else None)
-        if not isinstance(key,str) or not key or not key.isascii() or not key.isprintable() or len(key)>4096:
+        if isinstance(key,dict):
+            if p.get('key') or old.get('scope') != p.get('scope',''):
+                raise Review('Für einen anderen Bereich die Verknüpfung erneut freigeben.')
+        elif not isinstance(key,str) or not key or not key.isascii() or not key.isprintable() or len(key)>4096:
             raise Review('Beim Einrichten oder Adresswechsel ist ein gültiger Schlüssel erforderlich')
         scope=p.get('scope','')
         if service=='plex' and not re.fullmatch('[0-9]{1,10}',scope):

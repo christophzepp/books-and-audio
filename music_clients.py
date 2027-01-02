@@ -53,6 +53,9 @@ def configure(db, ctx, p):
                 raise Review('Client-Zugang ungültig')
             cfg['secret'] = ctx['seal'](p['key'])
         elif all(exists.get(k) == cfg[k] for k in ('url', 'kind', 'user')):
+            if (str(exists['secret']).startswith('ref74:') and
+                    exists.get('category', '') != cfg['category']):
+                raise Review('Für eine andere Kategorie die Verknüpfung erneut freigeben.')
             cfg['secret'] = exists['secret']
         else:
             raise Review('Bei neuen oder geänderten Zugängen den Schlüssel neu eingeben')
@@ -79,8 +82,13 @@ def summary(db):
 class Session:
     def __init__(self, cfg, ctx):
         self.base = origin(cfg['url'])
-        self.key = ctx['unseal'](cfg['secret'])
+        from music_lidarr import bound_secret
+        self.key = bound_secret(ctx, cfg['secret'], 'client', cfg.get('kind'), self.base,
+                                user=cfg.get('user', ''))
         self.user = cfg['user']
+        self._reference = None
+        if isinstance(cfg['secret'], str) and cfg['secret'].startswith('ref74:'):
+            self._reference = (ctx, cfg['secret'], 'client', cfg['kind'])
         self.http = requests.Session()
         self.http.trust_env = False
         self.http.headers['Referer'] = self.base + '/'
@@ -90,6 +98,10 @@ class Session:
 
     def fetch(self, route, *, raw=False, **kw):
         import care25_transport
+        if self._reference:
+            from music_lidarr import bound_secret
+            if bound_secret(*self._reference, self.base, user=self.user) != self.key:
+                raise Review('Clientzugang geändert. Sitzung neu öffnen.')
         method = 'POST' if ('data' in kw or 'json' in kw) else 'GET'
         with care25_transport.request(self.http,method,self.base+route,route,kw) as r:
             if r.status_code == 409 and route == '/transmission/rpc' and 'headers' not in kw:

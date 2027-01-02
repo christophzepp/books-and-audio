@@ -111,6 +111,15 @@ def origin(value):
     return value.rstrip('/')
 
 
+def bound_secret(ctx, token, area, kind, url, *, user='', scope=''):
+    """Also check the address and account of the request, including in-memory snapshots."""
+    if isinstance(token, str) and token.startswith('ref74:'):
+        from profile_links74 import unseal
+        return unseal(ctx['ops'], token, expected=dict(area=area, kind=kind, url=origin(url),
+                                                       user=user, scope=scope))
+    return ctx['unseal'](token)
+
+
 class MissingResource(RuntimeError):
     pass
 
@@ -171,7 +180,7 @@ class Lidarr:
                 return request(
                     origin(cfg['url']) + '/api/v1/' + route,
                     params,
-                    {'X-Api-Key': self.ctx['unseal'](cfg['secret'])},
+                    {'X-Api-Key': bound_secret(self.ctx, cfg['secret'], 'music', 'lidarr', cfg['url'])},
                     data,
                     **({'read_timeout': timeout} if timeout!=20 else {}),
                 )
@@ -202,7 +211,7 @@ class Lidarr:
                 'mode': mode,
                 'nzo_ids': ident,
                 'output': 'json',
-                'apikey': self.ctx['unseal'](cfg['sab_secret']),
+                'apikey': bound_secret(self.ctx, cfg['sab_secret'], 'sab', 'sabnzbd', cfg['sab_url']),
             }
             slots = request(origin(cfg['sab_url']) + '/api', params, {})[mode]['slots']
             if not isinstance(slots, list):

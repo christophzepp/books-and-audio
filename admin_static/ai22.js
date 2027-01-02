@@ -173,6 +173,11 @@ window.BAai22 = async function (root, call, focusTask) {
       const preset=state.presets[provider.value];
       url.value=preset[1]; local.checked=preset[2]; name.value=provider.value; key.value='';
     };
+    const draft=window.BAhub74?.take('ai',provider);
+    if(draft&&!v.id&&Object.hasOwn(state.presets,draft.name)){
+      provider.value=draft.name;provider.onchange();
+      if(draft.url){url.value=draft.url;local.checked=['docker','lan'].includes(draft.network);}
+    }
     help(box,'Bei unverändertem Ziel das Schlüsselfeld leer lassen, um den bisherigen Zugang zu behalten. Für Azure, Vertex und Bedrock Platzhalter in der URL ersetzen. Vertex verwendet ein Zugriffstoken. Private Anbieter nur in einem vertrauenswürdigen Netz betreiben.');
     const limits=grid(box);
     const wait=field(limits,'Zeitlimit je Versuch (s)',v.timeout??30,'number');
@@ -607,6 +612,7 @@ window.BAai22 = async function (root, call, focusTask) {
     area=focusTask.split('.')[0];
   }
   if(!Object.keys(state.profiles).length&&!selected) tab='profiles';
-  if(window.BAopenMediaTools23)tab='mcp';
+  if(window.BAhub74?.wants('ai')){tab='profiles';editing='';}
+  else if(window.BAopenMediaTools23||window.BAhub74?.wants('mcp'))tab='mcp';
   draw();
 };

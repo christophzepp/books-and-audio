@@ -22,6 +22,10 @@ async function page(t,respond=()=>initial) {
   w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event('close'));};
   d.cookie='sync_admin_csrf=fixture';
   const fixtures={
+    '/api/connections74/state':{profiles:[],edges:[],conflicts:[],companions:[]},
+    '/api/connections74/inventory':{sources:[],candidates:[],total:0},
+    '/api/connections74/profiles':{links:[],sources:[]},
+    '/api/minusabs74/state':{configured:false,paused:false,dedicated:false},
     '/api/session':{initialized:true,authenticated:true},'/api/modules':{events:[],notices:[],errors:[],timeline:{}},
     '/api/status':{published_at:1690000000,summary:{mapped:1,healthy:true,blocked:0,waiting:0},admin:{},books:[],
       podcasts:{enabled:true,episodes:[]},schedule:{revision:1,values:{interval_seconds:60,podcast_start_hour:22,podcast_end_hour:2}}},

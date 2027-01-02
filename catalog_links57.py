@@ -5,7 +5,7 @@ import os
 import re
 import time
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -211,7 +211,14 @@ def discover(ctx, db):
     for name in LINKABLE | {'audiobookshelf'}:
         try:
             if name in saved:
-                links[name] = custom_link(name, **ctx['unseal'](saved[name]))
+                raw = ctx['unseal'](saved[name])
+                if isinstance(raw.get('key'), dict):
+                    ref = raw['key']['ref74']
+                    from music_lidarr import bound_secret
+                    link = custom_link(name, raw['url'], bound_secret(ctx, ref, 'catalog', name, raw['url']))
+                    links[name] = replace(link, profile=digest(ref))
+                else:
+                    links[name] = custom_link(name, **raw)
             else:
                 link = _native(name)
                 if link:

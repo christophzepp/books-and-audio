@@ -26,6 +26,7 @@ test_*.py
 !admin_static/attention49.js
 !admin_static/recovery50.js
 !admin_static/*27.js
+!admin_static/*74.js
 !cardcal26_engine/
 !cardcal26_engine/*.py
 !cardcal26_engine/LICENSE*

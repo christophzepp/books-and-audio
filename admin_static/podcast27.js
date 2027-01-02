@@ -161,6 +161,15 @@
     form.onsubmit=event=>{event.preventDefault();return submit('save');};
     form.oninput=edit;
     edit();
+    if(!data.configured||window.BAhub74?.wants?.('companion'))queueMicrotask(()=>{
+      if(!form.isConnected || !state.authenticated || state.page!=='podcasts')return;
+      const draft=window.BAhub74?.take('companion',form,provider);
+      if(data.configured||!draft?.url)return;
+      url.value=draft.url;
+      details.open=true;
+      edit();
+      url.focus();
+    });
     return details;
   }
   function render(box,provider,data,id,notice='') {
@@ -173,10 +182,14 @@
     add(title,'p',minus?'ORIGINALFEEDS':'gPodder','eyebrow');
     add(title,'h2',name);
     const probe=!data.configured && !!data.url;
-    const failed=data.error || data.healthy===false || (minus && (data.review72 || data.stats?.conflicts));
-    const flag=failed?'Prüfung nötig':data.enabled?(minus?'Aktiv':data.bidirectional?'Beidseitig':'Nur lesen'):data.configured?'Inaktiv':
-      probe && data.healthy?'Erreichbar · Zugang fehlt':'Nicht eingerichtet';
-    head.append(badge(flag,failed?'warning':data.enabled?'good':''));
+    const failed=data.error || (data.configured && data.healthy===false) || data.reachable74===false ||
+      (data.enabled && data.authenticated74===false) ||
+      (minus && (data.review72 || data.stats?.conflicts || data.stats?.matched===0));
+    const flag=probe?(data.reachable74||data.healthy?'Erreichbar · Zugang fehlt':'Zugang fehlt'):
+      failed?'Prüfung nötig':data.enabled?(minus?'Aktiv':data.bidirectional?'Beidseitig':'Nur lesen'):data.configured?'Inaktiv':'Nicht eingerichtet';
+    head.append(badge(flag,failed||probe?'warning':data.enabled&&data.configured?'good':''));
+    if(probe) add(box,'p','Die öffentliche Erreichbarkeitsprüfung bestätigt keine Anmeldung. Zugang einrichten und testen.','help');
+    if(minus && data.stats?.matched===0) add(box,'p','Kein passender Feed. RSS-Basis, Podcastbibliothek und persönliche PinePods-Abos prüfen.','warning');
     add(box,'p',minus?'Gefilterte Feeds in Audiobookshelf ihren Originalen in PinePods zuordnen.':
       both?'Neue Hörstände zwischen PinePods und rPodder abgleichen. Gleichzeitige Änderungen und unklare Zuordnungen warten auf Prüfung.':
       'Abos mit PinePods vergleichen und neue Höraktionen prüfen. In den Einstellungen kannst du den beidseitigen Abgleich aktivieren.','muted');
@@ -214,7 +227,9 @@
         if(op==='test') {
           if(!result.tested||result.error) throw new Error(result.error||'Verbindung konnte nicht bestätigt werden.');
           message.hidden=true;
-          add(testResult,'p','Verbindung bestätigt. Die Eingaben sind noch nicht gespeichert.','help');
+          add(testResult,'p',minus && result.stats?.matched===0?
+            'Anmeldung bestätigt, aber kein passender Feed. Eingaben noch nicht gespeichert.':
+            'Verbindung bestätigt. Die Eingaben sind noch nicht gespeichert.','help');
           stats(testResult,provider,result.stats);
           return;
         }

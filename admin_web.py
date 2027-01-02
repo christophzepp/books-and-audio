@@ -403,7 +403,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 result["csrf"] = nonce
             return self.respond(200, result, cookies=[self.set_cookie(CSRF_COOKIE, nonce, max_age=self.server.auth.seconds25 if session else CSRF_SECONDS)])
         static = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
-        for name in ("problems68","night65","audio66","attention49","pipeline46","library47","recovery50","ntfy35","catalogue33","ownmedia31","mcp31","arr31","beets31","providers31","bookgui30","lidarr29","podcast27","services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
+        for name in ("connection_hub74","roles74","minusabs74","problems68","night65","audio66","attention49","pipeline46","library47","recovery50","ntfy35","catalogue33","ownmedia31","mcp31","arr31","beets31","providers31","bookgui30","lidarr29","podcast27","services26","livetv26","dav26","callback25","account25","imports25","account24","series22","music22","cleanup22","music_discovery","maintenance22","ai22","modules22",
                      "media_context22","admin_context22","context22","arr23","care23","imports23","discovery23","helpers23"):
             static["/"+name+".js"]=(name+".js","text/javascript; charset=utf-8")
         if self.command == "GET" and path in static:
@@ -502,6 +502,23 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             seconds=self.server.auth.seconds25
             return self.respond(200, {"ok": True}, cookies=[self.set_cookie(COOKIE,token,http_only=True,max_age=seconds),self.set_cookie(CSRF_COOKIE,csrf,max_age=seconds)])
         self.require_session(session)
+        hub = re.fullmatch(r"/api/(connections74|minusabs74)/([a-z]{3,16})", path)
+        if hub:
+            if not ops:
+                raise WebError(503, "Bitte den gemeinsamen Books & Audio-Stack verwenden.")
+            import connection_hub74, minusabs74
+            try:
+                if hub[1] == "minusabs74":
+                    if hub[2] not in ("state","test","preview","apply","refresh","sync"):
+                        raise WebError(404, "Unbekannte Aktion.")
+                    result = minusabs74.handle(hub[2], payload, self.server.store)
+                else:
+                    result = connection_hub74.handle(hub[2], payload, self.server.store, ops)
+            except minusabs74.Notice as exc:
+                raise WebError(409, str(exc)) from None
+            except ValueError:
+                raise WebError(409, "Auswahl, Freigabe und Profilstand prüfen. Bitte die Verbindungen neu laden.") from None
+            return self.respond(200, result)
         companion = re.fullmatch(r"/api/podcast27/(state|test|save|disable|preview|approve|refresh)",path)
         if companion:
             if not ops:

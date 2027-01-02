@@ -1,5 +1,9 @@
 # Books & Audio
 
+**[v0.1.0-beta.74 · Verbindungen und Podcast-Übergaben](BETA74.md)**
+
+Unter **Verbindungen** findet ihr die Dienstsuche, die unterstützten Anmeldungen, Freigaben pro Aufgabe und die Prüfbelege. Unter **Podcasts** steuert ihr die native Übergabe von MinusPod an Audiobookshelf und legt pro Feed den Downloadweg fest.
+
 **[v0.1.0-beta.73 · Importrechte, Benachrichtigungen und Abgleich](BETA73.md)**
 
 Die [31 Korrekturen](BETA73.md) betreffen unter anderem die Freigabe von Musikimporten, die Zustellung an mehrere Themen und die Behandlung offener Konflikte. Wer den geschützten NeutArr-Nachlauf nutzt, sollte auch die Hostprüfung aktualisieren.

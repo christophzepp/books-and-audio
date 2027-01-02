@@ -76,6 +76,9 @@ def configure(db, ctx, p):
         if not secret and not previous.get('secret') and key not in ('deezer','listenbrainz','qdrant','web',*lists.SOURCES):
             raise Review('Schlüssel oder Zugriffstoken fehlt')
         scope = text(p.get('scope', ''), 128, True)
+        if (key in ('plex', 'jellyfin') and not secret and scope != previous.get('scope')
+                and str(previous.get('secret', '')).startswith('ref74:')):
+            raise Review('Für einen anderen Bereich die Verknüpfung erneut freigeben.')
         if scope_label and (not SAFE.fullmatch(scope) or key in ('plex','tautulli') and not scope.isdigit()):
             raise Review('Gültige Kennung für „'+scope_label+'“ angeben')
         from music_discovery24 import settings
@@ -136,7 +139,9 @@ def feed(key, cfg, ctx, query, limit, mode='default', period='overall'):
         raise Review('Unbekannter Abfragetyp für diese Quelle')
     _, fixed, _, _ = SOURCES[key]
     base = fixed or origin(cfg['url'])
-    token = ctx['unseal'](cfg['secret']) if cfg.get('secret') else ''
+    from music_lidarr import bound_secret
+    token = bound_secret(ctx, cfg['secret'], 'discovery', key, base,
+                         scope=cfg.get('scope', '') if key in ('plex', 'jellyfin') else '') if cfg.get('secret') else ''
     scope = cfg['scope']
     headers = {'Accept':'application/json','User-Agent':'Books-and-Audio/0.1'}
     if key in metadata.CATALOGUES:

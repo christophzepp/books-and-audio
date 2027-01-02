@@ -302,7 +302,10 @@ window.BAarr23=function(root,call,reload,mcp){
         if(window.confirm('Den vorhandenen Zugang für Leseabfragen über die Medienwerkzeuge verwenden?'))await change('connect',{source,signature:item.signature});
       });
     }
-    profile(form);
+    const draft=window.BAhub74?.take('tools',form);
+    if(draft&&Object.hasOwn(state.surface.services,draft.kind))
+      profile(form,{kind:draft.kind,url:draft.url,suggestion:true});
+    else profile(form);
     const inventory=el(box,'details');
     el(inventory,'summary','Dienste im Host-Inventar finden');
     note(inventory,'Container aus der Host-Freigabe oder eine eigene Liste auswerten. Pro Zeile Dienstname und Adresse mit Komma trennen, etwa jellyfin,http://192.168.1.5:8096. Keine Zugangsdaten eintragen. Erst der Verbindungstest ruft einen Dienst auf.');

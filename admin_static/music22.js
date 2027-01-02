@@ -55,6 +55,8 @@ window.BAmusic22 = async function(root, call) {
         category=field(f,'Kategorie','music'),prefix=field(f,'Downloadpfad im Client','/downloads'),
         ratio=field(f,'Seedverhältnis',1,'number'),hours=field(f,'Seedstunden',24,'number');
       key.autocomplete='new-password';
+      const draft=window.BAhub74?.take('download',kind);
+      if(draft&&data.types.includes(draft.kind)){kind.value=draft.kind;url.value=draft.url;}
       button(contents,'Clientprofil speichern',async()=>show(await call('profile',{name:name.value,kind:kind.value,url:url.value,
         user:user.value,key:key.value,category:category.value,prefix:prefix.value,seed_ratio:Number(ratio.value),seed_hours:Number(hours.value)})));
       for(const item of data.profiles){
@@ -75,7 +77,8 @@ window.BAmusic22 = async function(root, call) {
         });
       }
     }
-    button(box,'Profile öffnen',async()=>show(await call('profiles')));
+    const opener=button(box,'Profile öffnen',async()=>show(await call('profiles')));
+    if(window.BAhub74?.wants('download')){box.open=true;opener.click();}
   }
   function monitor45(parent){
     const box=fold(parent,'Ordnerwächter für Musikimporte','panel podcast-settings');
@@ -694,6 +697,9 @@ window.BAmusic22 = async function(root, call) {
         }else section.scrollIntoView?.({block:'start'});
       };
       if(mount!==window.BAoriginals23)destinations.set(label,open);
+      if((label===sources&&window.BAhub74?.wants('source'))||
+         (mount===window.BAcare23&&window.BAhub74?.take('care',section))||
+         (label==='Warteschlange und Bereinigung'&&window.BAhub74?.take('queue',section)))open();
       if(d.workflow){
         if(mount===window.BAimports23)jump('Aktive Eingänge',d.workflow.sources,open);
         if(mount===window.BAcare23)jump('Geprüfte Kopien',d.workflow.staged,open);

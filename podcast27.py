@@ -112,6 +112,16 @@ def public(profile):
     fields = ('url', 'username', 'proxy_base', 'healthy', 'checked', 'error', 'last',
               'stats', 'bidirectional', 'differences')
     view = {k: profile[k] for k in fields if k in profile}
+    # A host prefill can reach /health without authenticating. Old stored
+    # profiles also marked these checks healthy. Never promote them to login.
+    configured = bool(profile.get('secret'))
+    if not configured:
+        view['reachable74'] = view.get('healthy')
+        view['healthy'] = False
+        view.pop('stats', None)
+        view.pop('last', None)
+    view['authenticated74'] = bool(configured and profile.get('healthy') is True
+                                   and profile.get('checked') and not profile.get('error'))
     if 'proxy_base' in profile and profile.get('enabled') and (
             not profile.get('_checked73') or not profile.get('healthy')):
         # A previous build counted pins even when the original feed had changed.
@@ -122,7 +132,7 @@ def public(profile):
                 observations72=len(profile.get('_observed72') or
                                    (profile.get('_incoming') if profile.get('bidirectional') is False else {}) or {}),
                 baseline72=bool(profile.get('_resume72')),
-                enabled=bool(profile.get('enabled')), configured=bool(profile.get('secret')),
+                enabled=bool(profile.get('enabled') and configured), configured=configured,
                 has_secret=bool(profile.get('secret')), interval=profile.get('interval', 900))
 
 
@@ -180,7 +190,8 @@ def prefill(store, provider, url, proxy_base=None):
             p['proxy_base'] = _base(proxy_base)
         _health(provider, p)
         _save(store, provider, p, 'prefill')
-        return public(p)
+        # Host provisioning callers still use this key for the /health result.
+        return dict(public(p), healthy=p['healthy'])
 
 
 def _inspect(store, p):

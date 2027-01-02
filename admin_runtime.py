@@ -47,6 +47,8 @@ def options(kind, cfg, credentials):
 
 def probe(kind, settings, secrets):
     """Only the ntfy test publishes a clearly identified test notification."""
+    from connection_hub74 import step
+    step('address')
     client = None
     try:
         if kind == 'pinepods':
@@ -55,6 +57,12 @@ def probe(kind, settings, secrets):
                 device_id=settings['device_id'], completion_margin_seconds=settings.get('completion_margin_seconds', 60),
                 api_key=secrets.get('api_key'), server_version=settings.get('server_version', 'unverified'))
             value = client.probe()
+            step('transport')
+            step('login')
+            if value.get('device_exists') is True:
+                step('scope')
+                if value.get('progress_sync_supported') is True:
+                    step('operation')
             return dict(ok=True, username=value['username'], device_id=value['device_id'],
                         device_exists=value.get('device_exists') is True, protocol=value['protocol'],
                         progress_sync_supported=value.get('progress_sync_supported') is True,
@@ -63,36 +71,51 @@ def probe(kind, settings, secrets):
             from bookbridge_client import BookBridgeClient
             client = BookBridgeClient(settings['url'], settings['username'], secrets['password'], expected_version=settings['version'])
             value = client.probe()
+            for phase in ('transport','login','scope','operation'):
+                step(phase)
             return {'ok': True, 'username': value['username'], 'version': value['version'],
                     'writers_disabled': value.get('abs_enabled') is False and value.get('bookorbit_enabled') is False}
         if kind == 'audiobookshelf':
             client = ABSClient(settings['url'], secrets['token'])
             version = client.version()
+            step('transport')
             if version != settings['version']: return {'ok': False}
             user = client._request('GET', '/api/me', '/api/me')
             # /api/me includes a token. Never return, log or persist that object.
             ident, username = user.get('id'), user.get('username')
             if not isinstance(ident, str) or not ident or not isinstance(username, str): return {'ok': False}
+            step('login')
             ids = [row['id'] for row in client.libraries()]
-            if settings['library_id'] not in ids: return {'ok': False}
+            if settings.get('library_id') not in ids: return {'ok': False}
+            step('scope')
+            step('operation')
             return {'ok': True, 'user_id': ident, 'username': username, 'version': version,
                     'library_ids': [settings['library_id']]}
         if kind == 'bookorbit':
             client = BOClient(settings['url'], settings['username'], secrets['password'])
             client._login()
+            step('transport')
             user = client.user
             if not isinstance(user, dict) or not user.get('id'): return {'ok': False}
-            for ident in settings['library_ids']:
+            step('login')
+            for ident in settings.get('library_ids', []):
                 if client.library(ident).get('id') != ident: return {'ok': False}
+            if settings.get('library_ids'):
+                step('scope')
+                step('operation')
             return {'ok': True, 'user_id': str(user['id']),
-                    'username': user.get('username', settings['username']), 'library_ids': settings['library_ids']}
+                    'username': user.get('username', settings['username']), 'library_ids': settings.get('library_ids', [])}
         if kind == 'jellyfin':
             client = JellyfinClient(settings['url'], secrets['token'], settings['user_id'], settings['username'], settings['version'])
             client.guard()
+            step('transport')
+            step('login')
             info = client.request('GET', '/System/Info/Public')
             if not isinstance(info.get('Id'), str) or not info['Id']: return {'ok': False}
             # Exact library scope is validated again against every existing mapping.
             client.items(parent=settings['audio_library_id'])
+            step('scope')
+            step('operation')
             return {'ok': True, 'server_id': info['Id'], 'user_id': settings['user_id'],
                     'username': settings['username'], 'version': settings['version']}
         if kind == 'ntfy':
@@ -646,7 +669,11 @@ class Administration:
                     row = next((p for p in profiles if p['id'] == payload.get('id')), {})
                     if row.get('kind') in {'audiobookshelf', 'jellyfin', 'pinepods'}:
                         raise ValueError('podcast_pending')
-                result = self.manager.mutate(kind.split('.')[1], payload, probe, self.compatible)
+                if kind == 'connection.test':
+                    from connection_hub74 import run_test
+                    result = run_test(self.manager, self.store, payload, probe, self.compatible)
+                else:
+                    result = self.manager.mutate(kind.split('.')[1], payload, probe, self.compatible)
                 if not result.get('ok'): self.store.finish(ident, result=result, error=connection_error(result.get('code')))
                 else: self.store.finish(ident, result=result)
             elif kind.startswith('folder.'):
@@ -894,6 +921,7 @@ def connection_error(code):
         'probe_failed': 'Verbindungstest fehlgeschlagen. Adresse, Zugang und Bibliothek prüfen.',
         'incompatible_connection': 'Konto oder Bibliothek passen nicht zu den bestehenden Zuordnungen.',
         'incomplete_profile': 'Für diese Verbindung fehlen erforderliche Angaben.',
+        'renew_credentials': 'Für eine andere Adresse oder ein anderes Konto den Zugang erneut eingeben.',
         'invalid_url': 'Die Adresse ist ungültig oder nicht als Dienstadresse erlaubt.',
         'address_unavailable': 'Die Dienstadresse kann nicht sicher aufgelöst werden.',
         'required_connection_disabled': 'Bitte zuerst Audiobookshelf und den gewählten Zuordnungsdienst verbinden und aktivieren.',

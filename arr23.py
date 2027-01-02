@@ -73,6 +73,19 @@ def _instances(services):
             yield kind + ('/' + item['name'] if 'name' in item else ''), item
 
 
+def _profile_versions(old, cfg):
+    """Recreating a deleted account must not revive another module's previous grant."""
+    earlier = dict(_instances(old['services']))
+    versions = old.get('profile_versions74', {})
+    return {
+        ident: (versions.get(ident, 0) if earlier.get(ident) == item
+                and old.get('sources24', {}).get(ident) == cfg.get('sources24', {}).get(ident)
+                and old.get('links', {}).get(ident) == cfg.get('links', {}).get(ident)
+                else cfg['revision'])
+        for ident, item in _instances(cfg['services'])
+    }
+
+
 def _redact(value, services):
     hidden = [p[k] for _, p in _instances(services) for k in ('api_key', 'password') if p.get(k)]
 
@@ -95,9 +108,10 @@ def _redact(value, services):
 
 
 def _sources(ctx):
-    """Reuse only unscoped API-key profiles. No key is sent to the browser or duplicated in config."""
+    """Reuse only unscoped profiles. No key is sent to the browser or duplicated in config."""
     import music22
     import music_care
+    import profile_links74
     from music_audio import digest
 
     root = Path(ctx['root'])
@@ -106,22 +120,27 @@ def _sources(ctx):
         with music22.database(ctx, write=False) as db:
             c = db.config
             for key,source in db.get('care24.profiles',{}).items():
-                if source.get('enabled') and source.get('service') in ('lidarr','radarr','sonarr','readarr'):
+                if (source.get('enabled') and source.get('service') in ('lidarr','radarr','sonarr')
+                        and not source.get('tags') and not profile_links74.linked(source.get('secret'))):
                     choices['queue/'+key]=dict(kind=source['service'],url=source['url'],
                         title='Warteschlangenprüfung · '+source['name'],signature=digest(source))
-            if c.get('enabled') and c.get('url') and c.get('secret'):
+            if (c.get('enabled') and c.get('url') and c.get('secret') and not c.get('protected_tags')
+                    and not profile_links74.linked(c['secret'])):
                 choices['music'] = dict(
                     kind='lidarr',
                     url=c['url'],
                     title='Musikimport',
                     signature=digest([c['url'], c['secret']]),
                 )
+            for name, row in profile_links74.tool_sources(db).items():
+                choices[name] = dict(kind=row['kind'], url=row['url'], title=row['title'],
+                                     signature=row['signature'])
     if pgmodules31.present(root / 'care22.sqlite'):
         for kind, revision in music_care.profile_scopes(ctx).items():
             if kind not in ('radarr', 'sonarr', 'lidarr', 'bazarr', 'seerr'):
                 continue
-            row, _ = music_care._profile(ctx, kind)
-            if not row.get('key') or any(row.get(k) for k in ('users', 'tags', 'scope')):
+            row, _ = music_care._profile(ctx, kind, resolve_links=False)
+            if not isinstance(row.get('key'), str) or not row.get('key') or any(row.get(k) for k in ('users', 'tags', 'scope')):
                 continue
             choices[kind] = dict(kind=kind, url=row['url'], title='Medienpflege', signature=revision)
     return choices
@@ -162,6 +181,15 @@ def _resolve(ctx, cfg):
                 if not profile or digest(profile)!=link['signature']:
                     raise ValueError(message)
                 key=ctx['unseal'](profile['secret'])
+        elif source == 'sab' or source.startswith(('client/', 'discovery/')):
+            from profile_links74 import tool_sources
+            with music22.database(ctx, write=False) as db:
+                row = tool_sources(db).get(source)
+                if not row or row['signature'] != link['signature'] or row['kind'] != kind:
+                    raise ValueError(message)
+                key = ctx['unseal'](row['secret'])
+                if row.get('user') and 'username' in SURFACE['services'][kind]['fields']:
+                    services[kind] = dict(services[kind], username=row['user'])
         else:
             profile, revision = music_care._profile(ctx, kind)
             if revision != link['signature']:
@@ -169,7 +197,8 @@ def _resolve(ctx, cfg):
             key = profile['key']
         if not isinstance(key, str) or not key or key.startswith('${'):
             raise ValueError(message)
-        services[kind] = dict(services[kind], api_key=key)
+        field = 'api_key' if 'api_key' in SURFACE['services'][kind]['fields'] else 'password'
+        services[kind] = dict(services[kind], **{field: key})
     return dict(cfg, services=services)
 
 
@@ -684,8 +713,10 @@ def handle(action, data, ctx):
                 cfg['catalog'] = result if cfg['enabled'] else {}
             cfg['revision'] += 1
             with ops.transaction() as con:
-                if ops.get(CONFIG, DEFAULT, con)['revision'] != cfg['revision'] - 1:
+                previous = ops.get(CONFIG, DEFAULT, con)
+                if previous['revision'] != cfg['revision'] - 1:
                     raise ValueError('Profil in der Zwischenzeit geändert.')
+                cfg['profile_versions74'] = _profile_versions(previous, cfg)
                 ops.put(CONFIG, cfg, con)
                 ops.put(PENDING, {}, con)
             return _public(ctx, cfg)

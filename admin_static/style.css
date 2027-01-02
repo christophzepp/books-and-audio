@@ -233,3 +233,25 @@ dialog.beets-mobile-player .beets-player button,.beets-player:fullscreen button 
   .problems68 button{min-height:44px;flex:auto}
   .problems68 .case68 .bar68:last-child button{flex-basis:100%}
 }
+/* Connections */
+#hub74 {overflow-wrap:anywhere; margin-bottom:1.2rem; min-width:0}
+#hub74 h2,#hub74 h3 {margin:.4rem 0}
+#hub74 h2 {margin-right:auto}
+#hub74 .h74bar {display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin:.6rem 0}
+#hub74 .h74bar label {flex:1 1 14rem;margin:0}
+#hub74 .h74row {padding:.8rem 0;border-top:1px solid var(--line)}
+#hub74 .h74row p {margin:.35rem 0}
+#hub74 .h74grid {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:1.4rem}
+#hub74 .h74list {max-height:28rem;overflow:auto;overscroll-behavior:contain}
+#hub74 .h74list button[aria-pressed] {display:block;width:100%;text-align:left}
+#hub74 button[aria-pressed=true] {background:var(--accent-soft);color:var(--accent)}
+#hub74 .h74status,#hub74 .h74good {padding:.1rem .5rem;border-radius:.5rem;background:var(--bg);font-weight:600}
+#hub74 .h74good {color:var(--green)}
+#hub74 summary {cursor:pointer;font-weight:600}
+#hub74 label,#hub74 select,#hub74 input {display:block;min-width:0;width:100%;max-width:100%}
+#hub74 label {margin:.6rem 0}
+@media(max-width:780px){
+  #hub74 .h74grid {display:block}
+  #hub74 .h74grid .h74list {max-height:12rem;border-bottom:1px solid var(--line)}
+  #hub74 button {font-size:.92rem;padding:.45rem .65rem}
+}

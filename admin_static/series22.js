@@ -77,7 +77,7 @@ window.BAseries22 = async function (root, call) {
       }
     }
     const settings=details(body,'Führenden Katalog, Sync-Ziele und Schutz festlegen');
-    settings.open=Boolean(services.length&&!active.length);
+    settings.open=Boolean(services.length&&!active.length)||Boolean(window.BAhub74?.take('rules',settings));
     const grid=block(settings,'schedule-fields');
     const leader=field(grid,'Führender Katalog',cfg.leader,{'':'Keiner',...titles});
     const numbers=[];
@@ -162,6 +162,11 @@ window.BAseries22 = async function (root, call) {
       disconnect.hidden=!services.some(s=>s.id===service.value&&s.custom);
     }
     service.onchange=()=>{url.value=key.value='';linkState();};
+    const draft=window.BAhub74?.take('catalog',service);
+    if(draft){
+      service.value=draft.kind;service.onchange();
+      if(!url.disabled)url.value=draft.url;
+    }
     const unsaved=hint(body,'Speichere oder verwirf deine Änderungen, um die anderen Katalogaktionen zu verwenden.');
     if(active.length)hint(body,'Lade eine Vorschau und bestätige den Referenzbestand für jeden Dienst einzeln innerhalb einer Stunde. Danach läuft die Prüfung alle '+cfg.interval+' Minuten. Änderungen sind nur im freigegebenen Medienfenster möglich.');
     const controls=buttons(body),actions=[];

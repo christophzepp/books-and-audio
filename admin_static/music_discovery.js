@@ -944,5 +944,11 @@ window.BAmusicDiscovery=async function(root, call, toolsOnly, openAccounts){
       results(out,await call('fetch',{source:key,...Object.fromEntries(Object.entries(checks).map(([k,f])=>[k,Number(f.value)])),query:query.value,mode:mode?.value||'default',period:period?.value||'overall',limit:Number(limit.value)}),key);
     },'primary');
   }
+  const draft74=window.BAhub74?.take('source',source);
+  if(draft74&&Object.hasOwn(data.sources,draft74.kind))source.value=draft74.kind;
   source.onchange=editor;editor();
+  if(draft74?.url&&source.value===draft74.kind){
+    const cfg=data.sources[source.value];
+    if(!cfg.fixed&&!cfg.secret&&!cfg.url)box.querySelector('input').value=draft74.url;
+  }
 };

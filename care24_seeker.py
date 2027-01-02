@@ -32,12 +32,18 @@ class Api:
         self.service = cfg["service"]
         api, self.kind, self.base = APPS[self.service]
         self.address = origin(cfg["url"])
-        self.key = ctx["unseal"](cfg["secret"])
+        from music_lidarr import bound_secret
+        self.key = bound_secret(ctx, cfg['secret'], 'queue', self.service, self.address)
+        self._reference = cfg['secret'] if str(cfg['secret']).startswith('ref74:') else None
         self.prefix = "/api/" + (api if cfg["api"] == "auto" else cfg["api"]) + "/"
 
     def call(self, route, params=None, data=None, method=None):
         if not self.ctx["media_allowed"]():
             raise Review("Medienfenster geschlossen")
+        if self._reference:
+            from music_lidarr import bound_secret
+            if bound_secret(self.ctx, self._reference, 'queue', self.service, self.address) != self.key:
+                raise Review('Zugang der Warteschlangenprüfung geändert.')
         if self.cfg["dry"] and (data is not None or method):
             raise Review("Testmodus")
         path = route if route.startswith("/api/") else self.prefix + route

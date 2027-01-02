@@ -76,8 +76,13 @@ def local_context(ops,task):
 
 
 def context(ops):
+    def unseal(text):
+        if isinstance(text, str) and text.startswith('ref74:'):
+            from profile_links74 import unseal as reference
+            return reference(ops, text)
+        return ops.decode(text.encode('ascii'))
     ctx={"root":ops.root,"ops":ops,"notify":ops.notify,
-         "seal":lambda text:ops.encode(text).decode("ascii"),"unseal":lambda text:ops.decode(text.encode("ascii")),
+         "seal":lambda text:ops.encode(text).decode("ascii"),"unseal":unseal,
          "ai_context":lambda task:local_context(ops,task),"ai_busy":lambda:pressure()["busy"],
          "mcp_tools":{"module_status":("Lokale Prozessübersicht",lambda:ops.get("processes",{})),
                       "night_status":("Wartungsentscheidungen",lambda:night_summary(ops))}}

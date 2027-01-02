@@ -582,6 +582,11 @@ class ConnectionManager:
                     settings, secrets = payload.get('settings', {}), payload.get('secrets', {})
                     if not isinstance(settings, dict) or not isinstance(secrets, dict):
                         _fail('invalid_field')
+                    # Never forward an existing secret to a different service, account or base path.
+                    if any(k in settings and settings[k] != profile['settings'].get(k)
+                           for k in ('url', 'username', 'user_id')):
+                        if any(v and not secrets.get(k) for k,v in profile['secrets'].items()):
+                            _fail('renew_credentials')
                     for key, value in secrets.items():
                         if value != '':
                             profile['secrets'][key] = value
@@ -597,12 +602,15 @@ class ConnectionManager:
                         if profile['kind'] == 'pinepods':
                             result.update(device_exists=proof.get('device_exists') is True,
                                           progress_sync_supported=proof.get('progress_sync_supported') is True)
+                            result['nextcloud_sync_enabled'] = proof.get('nextcloud_sync_enabled') is True
                             if not result['device_exists']:
                                 result['message'] = 'GPodder-Zugang geprüft. Bitte die angegebene Geräte-ID zuerst in PinePods anlegen.'
                             elif not result['progress_sync_supported']:
                                 result['message'] = 'GPodder-Zugang geprüft. Für den aktiven Abgleich fehlen der geprüfte Abschlussstatus, ein persönlicher API-Schlüssel oder eine unterstützte Version.'
                             elif proof.get('nextcloud_sync_enabled'):
                                 result['message'] = 'GPodder geprüft. Der parallele Nextcloud-Abgleich ist in PinePods eingerichtet.'
+                        if profile['kind'] == 'bookbridge':
+                            result['writers_disabled'] = proof.get('writers_disabled') is True
                         return result
                     if profile['kind'] == 'pinepods':
                         if proof.get('device_exists') is not True: _fail('pinepods_device_missing')

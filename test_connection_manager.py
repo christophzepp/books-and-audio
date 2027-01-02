@@ -138,7 +138,7 @@ class ConnectionTests(unittest.TestCase):
         def failed(*_):
             raise ValueError('private response contains SECRET')
         result = self.manager.mutate('update', dict(expected_revision=0, id='bookorbit-default',
-            settings={'url': 'http://other'}), self.probe, failed)
+            settings={'url': 'http://other'}, secrets={'password':'NEW'}), self.probe, failed)
         self.assertEqual(result['code'], 'incompatible_connection')
         self.assertEqual(self.manager.path.read_bytes(), raw)
         for callback in (None, lambda *_: {'ok': True}, lambda *_: 1):
