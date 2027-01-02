@@ -9,6 +9,8 @@ test_*.py
 !admin_static/*22.js
 !admin_static/music_discovery.js
 !VERSION
+!delivery75/
+!delivery75/gateway.cjs
 !admin_static/*23.js
 !admin_static/*24.js
 !admin_static/*25.js

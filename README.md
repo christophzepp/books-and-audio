@@ -1,5 +1,7 @@
 # Books & Audio
 
+**[v0.1.0-beta.75 · Geschützte Podcast-Zustellung und Profilarr](BETA75.md)**
+
 **[v0.1.0-beta.74 · Verbindungen und Podcast-Übergaben](BETA74.md)**
 
 Unter **Verbindungen** findet ihr die Dienstsuche, die unterstützten Anmeldungen, Freigaben pro Aufgabe und die Prüfbelege. Unter **Podcasts** steuert ihr die native Übergabe von MinusPod an Audiobookshelf und legt pro Feed den Downloadweg fest.

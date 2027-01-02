@@ -62,6 +62,7 @@ test('Native Übergabe öffnet lokal und erfordert Freigabe mit Risikoquittung',
   assert.deepEqual(calls.map(c=>c.action),['state']);
   await click('Downloads vergleichen');
   assert.match(root.textContent,/Doppelte Automatik/);
+  assert.match(root.textContent,/Ein doppelter Download ist damit nicht belegt/);
   assert.match(root.textContent,/Erste Folge · Audio im Katalog/);
   assert.match(root.textContent,/Zuordnung fehlt/);
   const policy=[...root.querySelectorAll('select')].find(sel=>sel.options[0]?.value==='keep');
@@ -77,6 +78,38 @@ test('Native Übergabe öffnet lokal und erfordert Freigabe mit Risikoquittung',
   assert.equal(approval.token,'one-use');
   assert.equal(approval.confirm,true);
   assert.equal(approval.acceptRisk,true);
+});
+
+test('ABS-Abruf bleibt ohne MinusPod-Anmeldung lesbar und trennt Hinweise vom Nachweis',async t=>{
+  const {w,root,click}=make(t);
+  const requests=[];
+  w.api=async(url,payload)=>{
+    requests.push({url,payload:structuredClone(payload)});
+    if(url.endsWith('/state'))return {configured:false};
+    return {configured:false,absReport:{total:3,automatic:1,possible:1,duplicate:1,unknown:1,partial:1,
+      rows:[{title:'Aktuell',auto:true,feed:true,possible:true,episodes:2,duplicate:0},
+            {title:'Archiv',auto:false,feed:false,possible:false,episodes:1,duplicate:1},
+            {title:'Unklar',auto:null,possible:false,duplicate:0,partial:true}]}};
+  };
+  await w.initMinusAbs74(root);
+  await click('ABS-Autodownload prüfen');
+  assert.match(root.textContent,/Teilprüfung/);
+  assert.match(root.textContent,/keinen doppelten Download/);
+  const list=root.querySelector('ul');
+  assert.match(list.textContent,/Aktuell · ABS-Autodownload an · MinusPod-Feed/);
+  assert.match(list.textContent,/Doppelabruf möglich/);
+  assert.doesNotMatch(list.textContent,/Archiv|Unklar/);
+  const filter=root.querySelector('select');
+  filter.value='duplicate';
+  filter.onchange();
+  assert.match(list.textContent,/Archiv · ABS-Autodownload aus/);
+  assert.doesNotMatch(list.textContent,/Doppelabruf möglich/);
+  filter.value='partial';
+  filter.onchange();
+  assert.match(list.textContent,/Unklar · ABS-Autodownload ungeprüft/);
+  assert.doesNotMatch(root.textContent,/Regeln für diesen Feed prüfen|Einmaligen Lauf prüfen/);
+  assert.deepEqual(requests,[{url:'/api/minusabs74/state',payload:{}},
+    {url:'/api/minusabs74/refresh',payload:{absOnly:true}}]);
 });
 
 test('Änderungen verwerfen Vorschau, Sync läuft nie beim Test oder Abbruch',async t=>{

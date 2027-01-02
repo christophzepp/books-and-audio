@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 import secrets
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from abs_client import ABSClient, RequestError
 from admin_store import stamp
@@ -247,7 +247,8 @@ def personal(store, cfg, missing):
         p['feed_routes'] = host.get('feed_routes', [])
         pod.merge_approved(store, settings)
         p['feed_routes'] = p.get('feed_routes', [])
-        lib = ident(cfg['libraryId'])
+        # An ABS-only check is always scoped to the saved personal library.
+        lib = ident(p['abs_library_id'] if cfg is None else cfg['libraryId'])
         need(p.get('abs_library_id') == lib and p.get('expected_abs_username'), missing)
         token = creds['abs_token']
         endpoint = settings['abs_url']
@@ -281,6 +282,90 @@ def feed_base(url):
         if value.scheme in ('http', 'https') and value.hostname and '@' not in value.netloc:
             return value.scheme, value.netloc.lower(), value.path.rstrip('/')
     return None
+
+
+def minus_source(url, proxy, *, enclosure=False):
+    """Local hints only. Never fetch the URL or authorize changes from an alias."""
+    try:
+        base = feed_base(url)
+        if not base:
+            return None
+        path = base[2]
+        if proxy and base[:2] == proxy[:2] and path.startswith(proxy[2] + '/'):
+            path = path[len(proxy[2]):]
+        elif urlsplit(url).hostname.split('.')[0] != 'minuspod-rss':
+            return None
+        if enclosure:
+            return audio_key(url)
+        return bool(re.fullmatch(r'/[A-Za-z0-9_-]{1,200}', path))
+    except ValueError:
+        return None
+
+
+def abs_row(item, key, library, proxy, fallback):
+    need(item['id'] == key and item['libraryId'] == library and item['mediaType'] == 'podcast'
+         and not item.get('isInvalid') and not item.get('isMissing'))
+    media = item['media']
+    meta = media['metadata']
+    url = meta.get('feedUrl')
+    auto = media.get('autoDownloadEpisodes')
+    need(type(auto) is bool)
+    private = set()
+
+    def hide_credentials(address):
+        if address:
+            parsed = urlsplit(address)
+            private.update(value for _, value in parse_qsl(parsed.query))
+            private.update([parsed.username, parsed.password])
+
+    hide_credentials(url)
+    feed = bool(minus_source(url, proxy))
+    episodes = Counter()
+    complete = isinstance(media.get('episodes'), list) and 'feedUrl' in meta
+    for episode in media.get('episodes') or []:
+        address = (episode.get('enclosure') or {}).get('url')
+        identity = minus_source(address, proxy, enclosure=True)
+        if identity:
+            hide_credentials(address)
+            episodes[identity] += 1
+    return dict(title=label(meta.get('title'), fallback, private), auto=auto, feed=feed,
+                episodes=len(episodes), duplicate=sum(n > 1 for n in episodes.values()),
+                possible=auto and bool(feed or episodes), partial=not complete)
+
+
+def inspect_abs(store):
+    """Observe ABS only. ABS cannot attest which service initiated a download."""
+    missing = 'Persönliche ABS-Verbindung, Version, Konto und Podcastbibliothek prüfen.'
+    proxy = feed_base(pod._read(store, 'minuspod').get('proxy_base'))
+    with personal(store, None, missing) as (client, podcast, _, _):
+        library = podcast['abs_library_id']
+        items = client.inventory(library)
+        need(len(items) <= 10000, 'Die Podcastbibliothek ist zu groß für den Abgleich.')
+        rows = []
+        started = time.monotonic()
+        requests = 0
+        for i, item in enumerate(items, 1):
+            fallback = 'Podcast ' + str(i)
+            try:
+                key = ident(item['id'])
+                need(item.get('libraryId', library) == library and item.get('mediaType', 'podcast') == 'podcast')
+                media = item.get('media') or {}
+                incomplete = (not item.get('libraryId') or not item.get('mediaType') or 'episodes' not in media
+                              or 'feedUrl' not in (media.get('metadata') or {}) or 'autoDownloadEpisodes' not in media)
+                if incomplete and requests < 200 and time.monotonic() - started <= 90:
+                    requests += 1
+                    try:
+                        item = client._request('GET', '/api/items/' + key, '/api/items/{id}', params={'expanded': 1})
+                    except RequestError:
+                        pass  # Keep a scoped inventory flag even when episode detail is unavailable.
+                rows.append(abs_row(item, key, library, proxy, fallback))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                rows.append(dict(title=fallback, auto=None, possible=False, duplicate=0, partial=True))
+        rows.sort(key=lambda r: (not r['possible'], not r['duplicate'], r['auto'] is False, r['title'].casefold()))
+        return dict(total=len(rows), automatic=sum(r['auto'] is True for r in rows),
+                    partial=sum(r['partial'] for r in rows),
+                    unknown=sum(r['auto'] is None for r in rows), possible=sum(r['possible'] for r in rows),
+                    duplicate=sum(r['duplicate'] for r in rows), rows=rows)
 
 
 def detail(client, key, library, feed):
@@ -673,6 +758,8 @@ def _handle(action, payload, store):
         exact(payload)
         return local(store, current)
     if action == 'refresh':
+        if set(payload) == {'absOnly'} and payload['absOnly'] is True:
+            return dict(local(store, current), absReport=inspect_abs(store))
         need(not payload or set(payload) == {'compare'} and type(payload['compare']) is bool)
     elif action in ('preview', 'test'):
         exact(payload, 'proposal')

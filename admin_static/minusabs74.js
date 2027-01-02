@@ -251,6 +251,34 @@
           folderId:folder.value,address:address.value,maxEpisodesToKeep:+keep.value}});
       });
     }
+    function absOnly(parent,report) {
+      add(parent,'h3','RSS-Abruf in Audiobookshelf');
+      cards(parent,[['Podcasts',report.total],['ABS-Autodownload an',report.automatic],
+        ['Mögliche Doppelabrufe',report.possible],['Mehrfache Episoden im Katalog',report.duplicate],
+        ['Ungeprüft',report.unknown]]);
+      if(report.partial)add(parent,'p','Teilprüfung. Einzelne Podcasts konnten nicht vollständig gelesen werden.','warning');
+      add(parent,'p','Ein MinusPod-Feed oder eine frühere Folge von MinusPod kann mit dem automatischen RSS-Abruf zusammenfallen. ABS zeigt weder die aktuelle Direktübergabe noch den Auslöser eines Downloads. Auch mehrere Katalogeinträge belegen keinen doppelten Download.','help');
+      if(report.possible)add(parent,'p','Prüfe zuerst in MinusPod, ob dieser Podcast direkt an diese ABS-Bibliothek übergeben wird. Nur dann den ABS-Autodownload für diesen Podcast ausschalten.','warning');
+      const filter=select(parent,'Podcasts anzeigen',{all:'Alle',possible:'Mögliche Doppelabrufe',
+        duplicate:'Mehrfache Episoden im Katalog',partial:'Unvollständig geprüft'},report.possible?'possible':'all');
+      const list=add(parent,'ul','','service26-review');
+      function show() {
+        list.replaceChildren();
+        for(const row of report.rows) {
+          if(filter.value!=='all'&&!row[filter.value])continue;
+          const parts=[row.title,'ABS-Autodownload '+(row.auto===null?'ungeprüft':row.auto?'an':'aus')];
+          if(row.feed)parts.push('MinusPod-Feed');
+          if(row.episodes)parts.push(row.episodes+' Folgen mit MinusPod-Adresse');
+          if(row.possible)parts.push('Doppelabruf möglich');
+          if(row.duplicate)parts.push(row.duplicate+' Episoden mehrfach im Katalog');
+          if(row.partial&&row.auto!==null)parts.push('Feed oder Folgenliste unvollständig');
+          add(list,'li',parts.join(' · '));
+        }
+        if(!list.children.length)add(list,'li','Keine Podcasts in dieser Auswahl.','muted');
+      }
+      filter.onchange=show;
+      show();
+    }
     function comparison(parent,data) {
       const report=data.report;
       add(parent,'h3','Downloadkontrolle');
@@ -258,6 +286,7 @@
         ['Ohne feste Zuordnung',report.noPin],['Ohne ABS-Limit',report.unlimited],['Audio im Katalog',report.audio],
         ['In der Warteschlange',report.queued],['Ohne Audionachweis',report.unverified],['Mehrfache Episoden',report.duplicate]]);
       if(report.partial)add(parent,'p','Teilprüfung. Einzelne Feeds oder Episoden konnten nicht ausgewertet werden.','warning');
+      if(report.overlap)add(parent,'p','MinusPod-Übergabe und ABS-Autodownload sind für dieselben Feeds eingestellt. Ein doppelter Download ist damit nicht belegt. Bei funktionierender Direktübergabe „Nur MinusPod übergibt“ prüfen.','warning');
       add(parent,'p',report.missing+' Feeds ohne zugehöriges ABS-Abo · '+report.ambiguous+
         ' uneindeutige Adressen · '+report.unmatched+' weitere ABS-Feeds ohne MinusPod-Treffer.','help');
       add(parent,'p','Verglichen werden verarbeitete Folgen über Feed- und Episodenkennung mit einer positiven Dateigröße im ABS-Katalog. MinusPod liefert kein Einzeljournal. Alte, entfernte oder noch nicht übergebene Folgen und abweichende Culvert-Kennungen können ohne Nachweis bleiben.','help');
@@ -313,9 +342,12 @@
       body.replaceChildren();
       lastData=data;
       const s=data.status,cfg=data.settings;
-      status(data.pending?'Bestätigung offen':!data.configured?'Zugang fehlt':!s?'Noch nicht geprüft':
+      const check=data.absReport;
+      status(data.pending?'Bestätigung offen':check?(check.partial?'ABS teilweise geprüft':'ABS geprüft'):
+        !data.configured?'MinusPod-Zugang fehlt':!s?'Noch nicht geprüft':
         data.libraryIssue||s.issue||data.comparisonIssue?'Prüfung nötig':states[s.state],
-        data.pending||!data.configured||data.libraryIssue||s?.issue||data.comparisonIssue?'warning':'');
+        data.pending||(check?check.partial||check.possible||check.duplicate:
+          !data.configured||data.libraryIssue||s?.issue||data.comparisonIssue||data.report?.overlap)?'warning':'');
       if(data.pending) {
         add(body,'p',names[data.pending.kind]+' nicht bestätigt. Bitte beide Dienste prüfen. Es erfolgt keine automatische Wiederholung.','warning');
         for(const line of data.pending.lines||[])add(body,'p',line,'help');
@@ -329,11 +361,18 @@
         if(r.kind==='sync')add(body,'p','Lauf '+(r.ran?'gestartet':'nicht gestartet')+' · '+r.created+' neu · '+r.pushed+
           ' übergeben · '+r.updated+' geändert · '+r.removed+' entfernt · '+r.trimmed+' Folgen gelöscht.','help');
       }
+      const actions=add(body,'div','','card-actions');
+      button(actions,'ABS-Autodownload prüfen',()=>perform(async()=>{
+        clear();
+        const result=await api(base+'refresh',{absOnly:true});
+        if(live()){render(result);text('Nur Audiobookshelf gelesen. Keine Einstellungen geändert.');}
+      }),!data.configured);
       if(data.configured) {
-        const actions=add(body,'div','','card-actions');
         button(actions,'Status abrufen',()=>perform(()=>load()),true);
         button(actions,'Downloads vergleichen',()=>perform(()=>load(true)));
       }
+      add(body,'p','Die ABS-Prüfung liest nur deine persönliche Podcastbibliothek. Dafür ist kein MinusPod-Zugang erforderlich.','help');
+      if(check)absOnly(body,check);
       if(s) {
         if(s.issue)add(body,'p',s.issue,'warning');
         if(data.libraryIssue)add(body,'p',data.libraryIssue,'warning');

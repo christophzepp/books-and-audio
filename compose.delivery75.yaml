@@ -1,0 +1,42 @@
+# Optional Books & Audio worker. Merge with the existing Compose project.
+# Set all addresses to the local installation. No host port or storage needed.
+services:
+  delivery75:
+    image: ${BOOKS_AUDIO_IMAGE:-ghcr.io/christophzepp/books-and-audio:beta}
+    command: ["node", "/app/delivery75/gateway.cjs"]
+    restart: unless-stopped
+    stop_grace_period: 20s
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 160m
+    environment:
+      BA_DELIVERY_BIND: ${BA_DELIVERY_BIND:?private worker IP}
+      BA_DELIVERY_PROXY: ${BA_DELIVERY_PROXY:?Traefik IP}
+      BA_DELIVERY_CLIENT: ${BA_DELIVERY_CLIENT:?Audiobookshelf IP}
+      BA_DELIVERY_RSS: ${BA_DELIVERY_RSS:?private feed hostname}
+      BA_DELIVERY_WEB: ${BA_DELIVERY_WEB:?MinusPod canonical host then optional aliases}
+      BA_DELIVERY_PROFILE: ${BA_DELIVERY_PROFILE:?Profilarr canonical host then optional aliases}
+      BA_DELIVERY_LAN: ${BA_DELIVERY_LAN:-}
+      BA_DELIVERY_MINUS_TO: ${BA_DELIVERY_MINUS_TO:-minuspod:8000}
+      BA_DELIVERY_PROFILE_TO: ${BA_DELIVERY_PROFILE_TO:-profilarr:6868}
+    networks:
+      delivery_pods:
+        ipv4_address: ${BA_DELIVERY_BIND:?private worker IP}
+      delivery_profiles: {}
+    healthcheck:
+      test: ["CMD", "node", "/app/delivery75/gateway.cjs", "--health"]
+      interval: 30s
+      timeout: 4s
+      start_period: 12s
+      start_interval: 2s
+      retries: 3
+networks:
+  delivery_pods:
+    external: true
+    name: ${BA_DELIVERY_PODS_NETWORK:?MinusPod network shared with Traefik}
+  delivery_profiles:
+    external: true
+    name: ${BA_DELIVERY_PROFILE_NETWORK:?Profilarr network}

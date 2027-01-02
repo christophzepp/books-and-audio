@@ -153,6 +153,69 @@ class NativeTests(unittest.TestCase):
         self.assertFalse(self.send('state')['configured'])
         self.assertFalse(self.requests)
 
+    def test_abs_only_with_inactive_profiles_reads_no_minus_and_distinguishes_evidence(self):
+        stored = dict(url=BASE, proxy_base='https://rss.example.org', enabled=False)
+        pod._put(self.store, 'podcast27.minuspod', stored)
+        self.items = []
+        for i in range(20):
+            entry = copy.deepcopy(self.item)
+            entry['id'] = 'item' + str(i)
+            media = entry['media']
+            media['metadata']['title'] = 'Podcast Nr. ' + str(i)
+            media['autoDownloadEpisodes'] = i < 8
+            media['episodes'] = []
+            if i:
+                media['metadata']['feedUrl'] = f'https://minuspod-rss.example.org/feed{i}?auth=' + PRIVATE
+            self.items.append(entry)
+        self.items[1]['media']['metadata']['title'] = PRIVATE
+        # A previous MinusPod episode on a publisher feed does not establish current delivery.
+        self.items[2]['media'].update(metadata=dict(title='Archiv', feedUrl=SOURCE),
+                                      episodes=[dict(enclosure=dict(url=URL.replace('rss.', 'minuspod-rss.'))),
+                                                dict(enclosure=dict(url=URL.replace('v3', 'v4')))])
+        response = self.send('refresh', absOnly=True)
+        self.assertFalse(response['configured'])
+        report = response['absReport']
+        self.assertEqual([report[k] for k in ('total', 'automatic', 'possible', 'duplicate', 'unknown')],
+                         [20, 8, 8, 1, 0])
+        first = report['rows'][0]
+        self.assertEqual((first['title'], first['feed'], first['episodes']), ('Archiv', False, 1))
+        self.assertFalse(any('push' in r or 'editable' in r for r in report['rows']))
+        self.assertTrue(all(method == 'GET' and url.startswith(ABS+'/') for method, url, _ in self.requests))
+        self.assertEqual(pod._get(self.store, 'podcast27.minuspod'), stored)
+        self.assertFalse(pod._get(self.store, native.STORE))
+
+    def test_abs_only_ignores_lookalikes_and_rejects_bad_requests(self):
+        self.media['metadata'] = dict(title=FEED, feedUrl='https://other.example.org/minuspod-rss')
+        self.media['episodes'][0]['enclosure']['url'] = URL.replace('rss.', 'minuspod-rss-other.')
+        report = self.send('refresh', absOnly=True)['absReport']
+        self.assertEqual((report['automatic'], report['possible']), (1, 0))
+        self.requests.clear()
+        for payload in (dict(absOnly=1), dict(absOnly=False), dict(absOnly=True, compare=True),
+                        dict(absOnly=True, libraryId='foreign')):
+            with self.assertRaises(native.Notice):
+                self.send('refresh', **payload)
+        self.assertFalse(self.requests)
+
+    def test_abs_only_rechecks_library_and_preserves_unknowns(self):
+        self.items = [dict(id='item')]
+        self.media['metadata']['feedUrl'] = 'https://minuspod-rss.example.org/show'
+        report = self.send('refresh', absOnly=True)['absReport']
+        self.assertEqual((report['automatic'], report['possible']), (1, 1))
+        self.assertEqual(self.requests[-1][1], ABS+'/api/items/item')
+        with patch.dict(self.item, media=dict(self.media, episodes=None)):
+            report = self.send('refresh', absOnly=True)['absReport']
+            self.assertEqual((report['automatic'], report['possible'], report['partial']), (1, 1, 1))
+        for invalid in [dict(libraryId='foreign'), dict(isMissing=True),
+                        dict(media=dict(self.media, autoDownloadEpisodes=1))]:
+            with patch.dict(self.item, invalid):
+                report = self.send('refresh', absOnly=True)['absReport']
+                self.assertEqual((report['automatic'], report['possible'], report['unknown']), (0, 0, 1))
+                self.assertIsNone(report['rows'][0]['auto'])
+        self.user['id'] = 'other'
+        with self.assertRaises(native.Notice):
+            self.send('refresh', absOnly=True)
+        self.assertFalse(self.writes)
+
     def test_standalone_access_no_pinepods_no_credential_storage_before_approval(self):
         pod._put(self.store, 'podcast27.minuspod', {})
         self.assertTrue(self.send('test', proposal=ACCESS)['tested'])
