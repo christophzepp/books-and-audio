@@ -76,6 +76,22 @@ def binding(library, key, pin, personal):
     return digest([library, key, pin, personal])
 
 
+def live_sources(reviewed, library, routes):
+    """Read all approved GUI routes together. Never export signed proxy URLs."""
+    from podcast27 import _read
+    store = reviewed.store() if hasattr(reviewed, 'store') else None
+    profile = _read(store, 'minuspod') if store else {}
+    if not profile.get('enabled') or not profile.get('secret'):
+        raise MinusPodError('Die MinusPod-Verbindung ist nicht aktiv.')
+    with MinusPodClient(profile['url'], profile['secret']) as client:
+        feeds = client.feeds()
+    urls = {hashlib.sha256(url.encode()).hexdigest():url for item in feeds
+            for url in (item.get('feedUrl'), item.get('remoteFeedUrl')) if url}
+    addresses = {key:urls.get(routes[key][0]) for key in reviewed if key in routes}
+    result = route_candidates(feeds, profile['proxy_base'], library, addresses)
+    return {entry['podcast_id']:(entry['proxy_sha256'],entry['original_feed']) for entry in result['routes']}
+
+
 def _plan(feeds, base, library, pins, subscriptions, addresses, names, scope, token, reviewed):
     proposals = route_candidates(feeds, base, library, addresses)
     issues = {entry['podcast_id']: entry['reason'] for entry in proposals['issues']}
@@ -96,7 +112,11 @@ def _plan(feeds, base, library, pins, subscriptions, addresses, names, scope, to
             name = 'Podcast'
         if key in pins:
             pin = pins[key]
-            if pin[0] != hashlib.sha256(url.encode()).hexdigest():
+            if key in reviewed and key not in proposed:
+                reason = issues.get(key, 'Die freigegebene MinusPod-Quelle ist nicht mehr verfügbar.')
+            elif key in reviewed and (proposed[key]['original_feed'] != pin[1] or pin[1] in direct):
+                reason = 'Die MinusPod-Quelle hat sich geändert oder ist bereits direkt zugeordnet.'
+            elif pin[0] != hashlib.sha256(url.encode()).hexdigest():
                 reason = 'Die Adresse eines freigegebenen Feeds hat sich geändert.'
             elif pin[1] not in subscriptions:
                 reason = 'Der freigegebene Feed fehlt im persönlichen PinePods-Konto oder ist nicht eindeutig.'
@@ -106,13 +126,17 @@ def _plan(feeds, base, library, pins, subscriptions, addresses, names, scope, to
                 continue
             else:
                 reason = 'Das persönliche Konto oder Abo muss erneut bestätigt werden.'
-                if key in proposed and proposed[key]['original_feed'] == pin[1] and pin[1] not in direct:
-                    row = proposed[key]
-                    if not ((secret and secret in pin[1]) or (token and token in pin[1])):
-                        bindings[key] = binding(library,key,pin,subscriptions[pin[1]])
-                        routes[key] = row
-                        stale.append(key)
-                        candidates.append(dict(id=key, title=name, host=urlsplit(pin[1]).hostname, renew=True))
+            if key in reviewed and key in proposed:
+                row = proposed[key]
+                source = row['original_feed']
+                pair = row['proxy_sha256'], source
+                if (source in subscriptions and source not in direct and (source == pin[1] or source not in targets)
+                        and (pair[0] == pin[0] or pair[0] not in digests)
+                        and not ((secret and secret in source) or (token and token in source))):
+                    bindings[key] = binding(library,key,pair,subscriptions[source])
+                    routes[key] = row
+                    stale.append(key)
+                    candidates.append(dict(id=key, title=name, host=urlsplit(source).hostname, renew=True))
         elif key in issues:
             reason = issues[key]
         else:

@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import time
+import weakref
 
 from minuspod27 import MinusPodClient, MinusPodError, _base
 from operations22 import digest
@@ -63,6 +64,13 @@ def approved(store, cfg):
     return _get(store, ROUTES).get(scope_key(cfg), [])
 
 
+class _Reviewed(dict):
+    """Keep the live inventory capability out of serialized configs and profiles."""
+    def __init__(self, proofs, store):
+        super().__init__(proofs)
+        self.store = weakref.ref(store)
+
+
 def merge_approved(store, cfg):
     """Host pins are authoritative. GUI additions cannot replace their IDs or targets."""
     pod = cfg.get('podcasts') or {}
@@ -88,7 +96,7 @@ def merge_approved(store, cfg):
         # Retain it encrypted and keep its proxy blocked until reviewed, never
         # send the raw, signed proxy address as a fallback.
         proofs = _get(store, BINDINGS).get(scope_key(cfg), {})
-        pod['_reviewed72'] = {r['podcast_id']:proofs.get(r['podcast_id']) for r in additional}
+        pod['_reviewed72'] = _Reviewed({r['podcast_id']:proofs.get(r['podcast_id']) for r in additional}, store)
 
 
 def _read(store, provider):
@@ -105,8 +113,8 @@ def public(profile):
               'stats', 'bidirectional', 'differences')
     view = {k: profile[k] for k in fields if k in profile}
     if 'proxy_base' in profile and profile.get('enabled') and (
-            not profile.get('_checked72') or not profile.get('healthy')):
-        # A previous build counted pins even when the subscription had gone.
+            not profile.get('_checked73') or not profile.get('healthy')):
+        # A previous build counted pins even when the original feed had changed.
         view.pop('stats', None)
         view['review72'] = True
     return dict(view,
@@ -178,7 +186,7 @@ def prefill(store, provider, url, proxy_base=None):
 def _inspect(store, p):
     from minuspod_routes27 import inspect_routes
     result = inspect_routes(store, p)
-    p.update(stats=result['stats'], last=int(time.time()), error='', healthy=True, _checked72=True,
+    p.update(stats=result['stats'], last=int(time.time()), error='', healthy=True, _checked73=True,
              checked=int(time.time()))
     return result
 
@@ -302,6 +310,10 @@ def handle(action, payload, store):
 def tick(store, bridge, report):
     """Runs only in the applying worker after its regular podcast cycle."""
     for k in PROVIDERS:
+        # A lost last mapping must still refresh the read-only MinusPod preview.
+        # rPodder continues to require a local participant before exchanging progress.
+        if k == 'rpodder' and report.get('mapped') == 0:
+            continue
         try:
             with _exclusive(store,k):
                 p = _read(store,k)

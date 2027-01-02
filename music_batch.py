@@ -504,7 +504,16 @@ def work(db, api, ctx, task):
     return row
 
 
+def automatic_allowed(db):
+    from music_pipeline46 import allowed
+
+    return allowed(db, 'import')
+
+
 def run_auto(db, api, ctx, row):
+    # Keep inspected files available for manual review and later re-enablement.
+    if not automatic_allowed(db):
+        return
     # Mark before the first network call. Ambiguous results never cause automatic replay.
     row['auto_check'] = int(time.time())
     meta.store(db, row)
@@ -523,7 +532,7 @@ def run_auto(db, api, ctx, row):
 
 
 def staged_before_trial(db, api, ctx):
-    if not db.get('auto') or db.get('tested') != digest(db.config):
+    if not db.get('auto') or db.get('tested') != digest(db.config) or not automatic_allowed(db):
         return False
     profiles = db.get('inputs', {})
     if not any(item.get('enabled') and item.get('auto') for item in profiles.values()):
@@ -572,6 +581,8 @@ def resolve_automatic(db, api, ctx, row):
     """Only import exact album-release and track IDs through Lidarr, never a score alone."""
     from imports23 import partial_allowed
 
+    if not automatic_allowed(db):
+        raise Review('Automatische Übernahme nicht freigegeben')
     tags = row['proof']['tags']
     if (db.config.get('imports24',{}).get('takeout_flac')
             and all(tags.get(k) for k in ('musicbrainz_albumid','musicbrainz_trackid','musicbrainz_releasetrackid'))):
@@ -597,7 +608,7 @@ def resolve_automatic(db, api, ctx, row):
             row['preview'] = p['revision'] = plan['revision']
             meta.store(db,row)
             check_window(ctx)
-            meta.submit(db,api,ctx,row,p)
+            meta.submit(db,api,ctx,row,p,automatic=True)
         else:
             _review52(db, api, ctx, row)
         return
@@ -627,7 +638,7 @@ def resolve_automatic(db, api, ctx, row):
         return _review52(db, api, ctx, row)
     row['preview'] = p['revision'] = plan['revision']
     meta.store(db, row)
-    meta.submit(db, api, ctx, row, p)
+    meta.submit(db, api, ctx, row, p, automatic=True)
 
 
 def tick(db, api, ctx, now):

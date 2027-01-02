@@ -429,6 +429,8 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                     notices=[dict(r) for r in c.execute("SELECT stamp,level,message FROM notices ORDER BY seq DESC LIMIT 40")]
                     errors=[dict(r) for r in c.execute("SELECT channel,state,stamp FROM deliveries WHERE state!='sent' ORDER BY seq DESC LIMIT 10")]
                 import overview70
+                for error in errors:
+                    error["channel"]=overview70.channel_label(error["channel"])
                 overview=overview70.dashboard(overview70.status(ops))
                 return self.respond(200,{"timeline":overview if overview["host"] else ops.get("timeline",{}),
                                          "overview70":overview,"events":ops.journal(), "notices":notices,

@@ -22,7 +22,7 @@ INTEGRATION33.html INTEGRATION33.csv PARITY33-INVENTAR.md PARITY33-BEETS.md
 PARITY33-BIBLIOTHEK.md TESTBETRIEB33.md ENTWICKLUNG34.md NTFY35.md RELEASES35.md HOST-NTFY35.md
 PARITY31-ARR.md PARITY31-BEETS.md PARITY31-MCP.md PARITY31-KATALOG.md PARITY31-DATENBANK.md
 INTEGRATION31.csv INTEGRATION31.html ORIGINALMODULE.md INTEGRATION24.md
-BETA36.md NACHTLAUF37.md BETA38.md BETA39.md BETA40.md BETA41.md BETA42.md BETA43.md BETA44.md BETA45.md BETA46.md BETA47.md BETA48.md BETA49.md BETA50.md BETA51.md BETA52.md BETA53.md BETA54.md BETA55.md BETA56.md BETA57.md BETA58.md BETA59.md BETA60.md BETA61.md BETA62.md BETA63.md BETA64.md BETA65.md BETA66.md BETA67.md BETA68.md BETA69.md BETA70.md BETA71.md BETA72.md host_plan40/runtime65.patch host_plan40/books-audio-ops67.socket host_plan40/books-audio-ops67@.service compose.catalog54.yaml Sicherheit50.md compose.recovery50.yaml
+BETA36.md NACHTLAUF37.md BETA38.md BETA39.md BETA40.md BETA41.md BETA42.md BETA43.md BETA44.md BETA45.md BETA46.md BETA47.md BETA48.md BETA49.md BETA50.md BETA51.md BETA52.md BETA53.md BETA54.md BETA55.md BETA56.md BETA57.md BETA58.md BETA59.md BETA60.md BETA61.md BETA62.md BETA63.md BETA64.md BETA65.md BETA66.md BETA67.md BETA68.md BETA69.md BETA70.md BETA71.md BETA72.md BETA73.md host_plan40/runtime65.patch host_plan40/books-audio-ops67.socket host_plan40/books-audio-ops67@.service compose.catalog54.yaml Sicherheit50.md compose.recovery50.yaml
 DOCKGE.md BETRIEB.md DIENSTE26.md HOST22.md MIGRATION22.md RESTORE.md
 host_plan40/README.md host_plan40/runtime62.patch host_plan40/plan40.py host_plan40/books_audio_roll60.py host_plan40/dedup_guard59.py host_plan40/library59.py host_plan40/lidarr-dubletten-59.conf host_plan40/books-audio-plan40.service
 AI22.md BETA30.md BETA27.md BETA28.md LIDARR29.md CARDCAL26.md LIVETV26.md DAV26.md
@@ -31,6 +31,8 @@ CARE23.md CARE24.md CARE25.md DISCOVERY23.md DISCOVERY24.md DISCOVERY25.md
 IMPORTS23.md IMPORTS24.md IMPORTS25.md DIREKT25.md CODECTOOLS25.md
 """.split()
 CHECKS = """
+test_central73.py test_services73.py test_music73.py test_ops73.py test_sync73.py
+test_dav26.py test_music_batch.py test_music_wave53.py test_music_wave_routes53.py
 test_ai72.py test_booksources30.py test_central72.py test_gpodder_relay.py test_lidarr29.py test_livetv26.py test_minuspod_routes27.py test_music72.py test_ops72.py test_services72.py test_sync72.py test_tracking26.py
 test_sync71.py test_music71.py test_host71.py test_links71.py test_services71.py
 test_backup71.py test_connection_manager.py test_folder_manager.py test_maintenance_settings.py test_admin_runtime.py

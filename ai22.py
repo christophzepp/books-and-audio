@@ -697,7 +697,7 @@ def _preview_id(task, options, prepared, routes):
     return hashlib.sha256(_json([task, options, prepared, routes]).encode()).hexdigest()
 
 
-def diagnosis_policy(ctx, task):
+def diagnosis_policy(ctx, task, *, include_limits=False):
     """Local identity of the effective diagnostic grant. No probes or credentials."""
     with database(ctx) as conn:
         owner = _owner(conn, task)
@@ -705,12 +705,26 @@ def diagnosis_policy(ctx, task):
         # A re-save or a repeated successful probe is not a new authorization.
         rule.pop('revision')
         targets = []
+        billing = []
+        budget = costs46.config(conn) if include_limits else None
         for entry in (rule['effective'], *rule['fallback'], rule['second']):
             if entry:
                 p = load(conn, 'profile:' + entry['profile'], {})
                 caps = p.get('tested', {}).get(entry['model'], {})
                 targets.append([p.get('revision'), bool(caps.get('json')), bool(caps.get('stream')) if rule['stream'] else None])
-        return hashlib.sha256(_json([task,owner,rule,targets]).encode()).hexdigest()
+                if budget is not None and p:
+                    billing.append([p.get('daily'), costs46.prices(budget, p, entry['model'])])
+        route = hashlib.sha256(_json([task,owner,rule,targets]).encode()).hexdigest()
+        if not include_limits:
+            return route
+        # A calendar boundary only reopens blocked assessments. Never invalidate
+        # a successful diagnosis or consider unrelated models' price changes.
+        price = hashlib.sha256(_json([route,budget['day'],budget['month'],billing]).encode()).hexdigest()
+        day, month = costs46.periods(int(time.time()))
+        periods = [day if budget['day'] or any(p[0] for p in billing) else None,
+                   month if budget['month'] else None]
+        return dict(route=route, price=price,
+                    budget=hashlib.sha256(_json([price,periods]).encode()).hexdigest())
 
 
 def _owner(conn, task):

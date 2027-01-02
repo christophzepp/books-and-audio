@@ -604,7 +604,7 @@ class Search:
         self.studio_lock = threading.Lock()
         self.studio_db = None
 
-    def catalog(self, query):
+    def catalog(self, query, *, on_request=None):
         # Structured album search and the plain-text fallback share one upstream
         # query. Store catalogue rows independently of temporary download guards.
         cache_key = " ".join(query.casefold().split())
@@ -628,6 +628,8 @@ class Search:
             if not self.parallel.acquire(timeout=5):
                 raise Problem(503, "Search busy", 3)
             try:
+                if on_request:
+                    on_request()
                 raw = self.native.get("/proxy/tidal/v2/search", {"query": query, "countryCode": self.country,
                                                                     "offset": 0, "limit": 20})
                 metadata = json.loads(raw)
@@ -655,7 +657,7 @@ class Search:
             with self.lock:
                 self.inflight.pop(cache_key).set()
 
-    def run(self, params):
+    def run(self, params, *, on_request=None):
         search_type = params.get("t", "search")
         if search_type == "caps":
             caps = ET.fromstring(self.native.get("/api/lidarr", {"t": "caps"}))
@@ -688,7 +690,7 @@ class Search:
         blocked = self.guard.current()
         if isinstance(self.guard, DownloadGuard):
             blocked = blocked | self.guard.local_blocks()
-        feed, metadata = self.catalog(query)
+        feed, metadata = self.catalog(query, on_request=on_request)
         targets = ()
         if self.editions and any(album_matches(a, params.get("artist"), params.get("album"), params.get("q"))
                                  for a in metadata["albums"]["items"]):
@@ -804,7 +806,17 @@ class Handler(BaseHTTPRequestHandler):
                         and any(fields.get(k, [""])[0].strip() for k in ("q","artist","album"))):
                     observe = getattr(self.server, "observe72", None)
                     started = time.time()
-                body = self.server.search.run({k: v[0].strip() for k, v in fields.items()})
+                params = {k: v[0].strip() for k, v in fields.items()}
+                search = self.server.search
+                if observe and isinstance(search, Search):
+                    # Cache hits and coalesced requests are not new health observations.
+                    callback, observe = observe, None
+                    def mark_request():
+                        nonlocal observe, started
+                        observe, started = callback, time.time()
+                    body = search.run(params, on_request=mark_request)
+                else:
+                    body = search.run(params)
                 if self.server.shadow:
                     body = comparison_feed(body, self.server.search.native.key)
                 code, mime, retry = 200, "application/xml; charset=utf-8", 0

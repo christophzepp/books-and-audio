@@ -1,8 +1,12 @@
 # Books & Audio
 
+**[v0.1.0-beta.73 · Importrechte, Benachrichtigungen und Abgleich](BETA73.md)**
+
+Die [31 Korrekturen](BETA73.md) betreffen unter anderem die Freigabe von Musikimporten, die Zustellung an mehrere Themen und die Behandlung offener Konflikte. Wer den geschützten NeutArr-Nachlauf nutzt, sollte auch die Hostprüfung aktualisieren.
+
 **[v0.1.0-beta.72 · Verlässliche Übergaben und erneute Prüfungen](BETA72.md)**
 
-Die neue Beta enthält Korrekturen für Hörstände, Musikimporte, Dienstmeldungen, Nachtlauf, Kataloge, zentrale Prüfungen und KI-Freigaben. Die Änderungen und Hinweise zum Update stehen im [Versionsbericht](BETA72.md).
+Beta 72 enthält Korrekturen für Hörstände, Musikimporte, Dienstmeldungen, Nachtlauf, Kataloge, zentrale Prüfungen und KI-Freigaben. Die Änderungen und Hinweise zum Update stehen im [Versionsbericht](BETA72.md).
 
 **[v0.1.0-beta.70 · Modulübergreifende Prüfungen](BETA70.md)**
 

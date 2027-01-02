@@ -22,7 +22,7 @@ from music_audio import (
     stamp,
     verify_copy,
 )
-from music_batch import check_window, profile_revision, validate
+from music_batch import automatic_allowed, check_window, profile_revision, validate
 from music_lidarr import command, compare_audio, positive, upgrade
 from music_recovery import album_open, begin_work, cleanup_failed, remember
 
@@ -52,6 +52,7 @@ def enabled(db, row):
         and cfg["sole_owner"]
         and cfg["gate_confirmed"]
         and db.get("auto")
+        and automatic_allowed(db)
         and db.get("tested") == digest(cfg)
         and not db.pending()
     )
@@ -354,6 +355,8 @@ def attempt(db, api, ctx, row):
         import safety50
         safety50.library(db, ctx)
         check_window(ctx)
+        if not db.get("auto") or not automatic_allowed(db):
+            raise Review("Automatische Übernahme nicht freigegeben")
     except Exception:
         cleanup_failed(job)
         db.save(job, "review", "Qualitätswechsel vor Übermittlung gestoppt. Belege prüfen.")

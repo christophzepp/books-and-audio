@@ -650,6 +650,8 @@ def process(db, api, ctx, job):
             raise Review('Rücknahmekopie nicht mehr gültig')
     require_window(ctx)
     safety50.library(db, ctx)
+    if not approved and not music_pipeline46.allowed(db, 'import'):
+        raise Review('Automatische Übernahme nicht freigegeben')
     if first_trial:
         music_auto45.reserve(db, job, body)
     job.update(body=body, trial=trial or first_trial, sent_at=int(time.time()))
@@ -920,8 +922,8 @@ def overview(db, payload):
     jobs = []
     page_jobs = list(db.jobs(limit=50, offset=(page - 1) * 50))
     with music_activation53.index_reader72(db) as reader:
-        issues = [music_activation53.index_state72(db, job, reader) for job in page_jobs]
-    for job, issue in zip(page_jobs, issues):
+        issues = [music_activation53.index_details73(db, job, reader) for job in page_jobs]
+    for job, (issue, replacement) in zip(page_jobs, issues):
         plan = job.get('plan') or job.get('snapshot', {})
         jobs.append(
             dict(
@@ -929,6 +931,7 @@ def overview(db, payload):
                 status=job['status'],
                 missing_index71=bool(issue),
                 index_issue72=issue,
+                superseded73=replacement['command'] if replacement else job.get('superseded73'),
                 time71=job.get('time71'),
                 title=job['row'].get('title', ''),
                 client=job['row']['downloadClient'],
@@ -1211,7 +1214,9 @@ def _handle(action, payload, ctx):
         if action == 'history':
             job['gapWatch'] = db.get('gapWatches', {}).get(job['id'], {})
             job['gapHistory'] = db.get('gaps:' + job['id'], [])
-            job['index_issue72'] = music_activation53.index_state72(db, job)
+            job['index_issue72'], replacement = music_activation53.index_details73(db, job)
+            if replacement:
+                job['superseded73'] = replacement['command']
             return job
         if action == 'gaps':
             from music_catalog import gaps

@@ -326,7 +326,7 @@ def _handle(action, payload, ops):
                 cfg.pop("oauth", None)
             else:
                 ops.put(_base(entity), {}, con)
-            for suffix in ("", ".drift"):
+            for suffix in ("", ".drift", ".count"):
                 ops.retire(con, "dav26." + entity["id"] + suffix, "DAV-Verbindung entfernt.")
             del cfg[p["type"]][p["id"]]
             cfg["last"] = None
@@ -423,7 +423,17 @@ def _finish(ops, job, result, *, base=None, error=None):
             "Kalender und Kontakte · " + ("Auftrag prüfen" if error else "Auftrag erfolgreich"),
             "critical" if error else "recovered",
         )
+        # Equal totals say nothing about conflicting contents. Keep the two
+        # observations independent until a full comparison supersedes the count.
         if "counts" in event:
+            count_only = event.get("count_only") is True
+            if count_only:
+                ops.notice_in(con, channel + ".count",
+                    "Kalender und Kontakte · Anzahl prüfen" if event["counts"].get("drift")
+                    else "Kalender und Kontakte · Anzahl stimmt überein",
+                    "critical" if event["counts"].get("drift") else "recovered")
+                return
+            ops.retire(con, channel + ".count", "Durch vollständigen Vergleich abgelöst.")
             attention = any(
                 event["counts"].get(k, 0) for k in ("missing", "conflict", "etag", "invitation", "manual", "drift")
             )
@@ -509,7 +519,7 @@ def _recover(ops):
             known = set(cfg["pairs"]) | set(cfg.get("accounts", {}))
             keys = con.execute("SELECT k FROM incidents WHERE active=1 AND k LIKE ?", ("dav26.%",)).fetchall()
             for (key,) in keys:
-                uid = key[6:].removesuffix(".drift")
+                uid = key[6:].removesuffix(".drift").removesuffix(".count")
                 if len(uid)==20 and uid not in known:
                     ops.retire(con, key, "DAV-Verbindung entfernt.")
     previous = ops.get(JOB, {})

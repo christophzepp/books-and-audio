@@ -22,7 +22,7 @@ def page(item):
                 item.get("evidence",{}).get("code"), "maintenance22" if item.get("category")=="report" else "problems68")
 
 
-def incident_rows(db, *, current=False, night=False, known=()):
+def incident_rows(db, *, current=False, night=False, known=(), pending=()):
     # Read the incident and its notification history in the same transaction.
     with db.transaction(False) as con:
         notices = {}
@@ -40,10 +40,9 @@ def incident_rows(db, *, current=False, night=False, known=()):
             ident = digest(["monitor",key])
             route = checks.route(key)
             typed = route or key in SERVICES or key.startswith(("dav26.", "series22.catalog."))
-            if current and not typed and ident not in known:
-                continue
-            if not active and ident not in known:
-                continue
+            if (not active or (current and not typed)) and ident not in known:
+                if not pending or digest(["server",ident]) not in pending:
+                    continue
             scope = next((k for k in ("snapraid","kopia","docker","ntfy") if key.startswith(k)),"server")
             if key.startswith("plan40.snapraid-guard"):
                 scope="snapraid"
@@ -57,6 +56,11 @@ def incident_rows(db, *, current=False, night=False, known=()):
             extra = {}
             if route:
                 target,title = route
+                # Fixed functions only. Names, host addresses and user input are excluded.
+                evidence["operation"] = ("progress_fetch" if key == checks.TRACK else
+                                         "music_search" if key == checks.MUSIC else "book_search")
+                evidence["service"] = ("floppy" if key == checks.TRACK else
+                                       "lidarr" if key == checks.MUSIC else key[len(checks.BOOK):])
                 result = checks.status(db, key, con)
                 code = result.get("code")
                 reason = "Abfragelimit erreicht." if code == 429 else "Wiederholte Fehler beim Abruf."
@@ -77,13 +81,14 @@ def incident_rows(db, *, current=False, night=False, known=()):
                         reason=MESSAGES[key][info["cause"]] + " Betroffen · "+str(evidence.get("count","?"))
             elif key.startswith("dav26."):
                 target, title = "cardcal26","Kalender und Kontakte"
-                reason = "Offene Unterschiede prüfen." if key.endswith(".drift") else "DAV-Auftrag prüfen."
+                reason = ("Anzahl der Einträge prüfen." if key.endswith(".count") else
+                          "Offene Unterschiede prüfen." if key.endswith(".drift") else "DAV-Auftrag prüfen.")
                 ref = key.split(".")[1]
                 if active and re.fullmatch("[0-9a-f]{20}", ref):
                     extra["dav71"]=ref
             elif key.startswith("series22.catalog."):
                 title,reason="Buchkatalog","Katalogprüfung erfordert eine Entscheidung."
-            closed = message if message in ("DAV-Verbindung entfernt.", "Betroffene Sender aus der Überwachung entfernt.",
+            closed = message if message in ("Durch vollständigen Vergleich abgelöst.", "DAV-Verbindung entfernt.", "Betroffene Sender aus der Überwachung entfernt.",
                                            "Zugehöriges Dienstprofil entfernt oder geändert.") else "Behebung bestätigt."
             yield key, dict(key=ident,task="maintenance."+scope,category="incident",title=title,
                             reason=reason if active else closed,page71=target,

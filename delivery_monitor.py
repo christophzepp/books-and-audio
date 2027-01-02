@@ -167,16 +167,33 @@ def collect(relay, db, account, target, scope_key, pref, now, verified=None):
 
 
 def _superseded(relay, confirmed):
-    """Only undelivered intermediates of the same play, never a reset or another episode."""
+    """Track supersession, never manufacture a delivery receipt for an earlier position."""
     if not confirmed:
         return []
     return relay.execute("""
-        WITH RECURSIVE chain(id, final, episode, generation, seq, stamp) AS (
-            SELECT e.event_id,e.event_id,e.episode_id,e.generation,e.sequence,j.value
+        WITH RECURSIVE finals(id, episode, generation, seq, stamp, cursor, wire, guid, duration, ack) AS (
+            SELECT e.event_id,e.episode_id,e.generation,e.sequence,j.value,
+                   r.cursor,r.wire_hash,r.wire_guid_hash,r.wire_total,r.acknowledged_at
             FROM json_each(?) j
             JOIN native_tracking_events e ON e.event_id=j.key AND e.kind='play'
             JOIN native_delivery_receipts r ON r.event_id=e.event_id AND r.acknowledged_at IS NOT NULL
             JOIN native_floppy_polls p ON p.cursor=r.cursor
+        ), chain(id, final, episode, generation, seq, stamp) AS (
+            SELECT id,id,episode,generation,seq,stamp FROM finals
+            UNION ALL
+            -- Acknowledgement only attests the poll, not the target state. A later
+            -- verified position may retire it on exactly the same wire identity.
+            SELECT prev.event_id,f.id,f.episode,f.generation,prev.sequence,f.stamp
+            FROM finals f
+            JOIN native_tracking_episodes s ON s.id=f.episode AND s.generation=f.generation AND s.sequence=f.seq
+            JOIN native_tracking_events prev ON prev.episode_id=f.episode AND prev.generation=f.generation
+                AND prev.sequence<f.seq AND prev.kind='play'
+            JOIN native_delivery_receipts r ON r.event_id=prev.event_id AND r.cursor<f.cursor
+                AND r.acknowledged_at<=f.ack AND r.wire_hash=f.wire AND r.wire_guid_hash IS f.guid
+                AND r.wire_total=f.duration AND r.wire_position<r.wire_total
+            JOIN native_floppy_polls p ON p.cursor=r.cursor
+            WHERE json_type(prev.payload,'$._tracking_completed')='false'
+              AND NOT EXISTS (SELECT 1 FROM native_outbox o WHERE o.event_id=prev.event_id)
             UNION ALL
             SELECT prev.event_id,c.final,c.episode,c.generation,prev.sequence,c.stamp
             FROM chain c JOIN native_tracking_superseded s ON s.successor=c.id
@@ -215,7 +232,7 @@ def reconcile(store, env=None, now=None):
             # Migrate only receipts that already carried proof from Floppy.
             # Thereafter read the reverse index solely for newly confirmed events.
             confirmed = {}
-            if not migrated or migrated[0] != scope_key:
+            if not migrated or migrated[0] != 'ack73:' + scope_key:
                 confirmed.update(db.execute('SELECT event_id,verified_at FROM floppy_verified69 WHERE scope=? '
                                             'AND verified_at BETWEEN ? AND ?', (scope_key,now-30*86400,now)))
             confirmed.update(dict.fromkeys(verified, now))
@@ -230,8 +247,8 @@ def reconcile(store, env=None, now=None):
         cases, poll_id = result.pop('cases'), result.pop('poll_id')
         key = result['scope']
         db.execute('BEGIN IMMEDIATE')
-        if not migrated or migrated[0] != key:
-            db.execute("INSERT OR REPLACE INTO settings VALUES ('floppy_backfill72',?)", (key,))
+        if not migrated or migrated[0] != 'ack73:' + key:
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('floppy_backfill72',?)", ('ack73:' + key,))
         if pref and not result['notification_enabled']:
             db.execute('DELETE FROM settings WHERE key=?', (SETTING,))
         db.execute('DELETE FROM floppy_monitor WHERE scope!=?', (key,))

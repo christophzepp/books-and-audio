@@ -331,18 +331,31 @@ window.BAmusic22 = async function(root, call) {
           const fields=block(report,'schedule-fields');
           const a=field(fields,'Künstler-ID in Lidarr','','number'), b=field(fields,'Album-ID in Lidarr','','number');
           const opts=block(report);
-          button(report,'Kandidaten vergleichen',async()=>{
+          async function showCandidates(focus=null){
             const ref={id,artist:Number(a.value),album:Number(b.value)};
             const c=await rpc('candidates',ref);
             opts.replaceChildren();note(opts,c.title+' · '+c.release);
+            if(focus&&!c.entries.some(t=>String(t.track)===focus))note(opts,'Das vorgeschlagene Ziel ist nicht mehr in dieser Ausgabe vorhanden.');
             button(opts,'KI · Aufnahme mit Kandidaten vergleichen',async()=>{
               const result=await rpc('suggest',ref);
               ai(opts,result);
               const choice=c.entries.find(t=>String(t.track)===result.candidate_id);
               if(choice)note(opts,'Vorschlag · '+choice.disc+'.'+choice.position+' · '+choice.title);
+              const found=result.recognition52;
+              for(const hit of found?.choices||[]){
+                const line=block(opts);
+                note(line,[found.identity?.artist,'Künstler #'+found.artist,hit.album+' (#'+hit.album_id+')',
+                  (hit.disc||'–')+'.'+(hit.number||'–')+' · '+hit.title,'Lidarr #'+hit.id,hit.status,
+                  hit.existing?'Bereits vorhanden':'',hit.conflict?'Abweichung prüfen':''].filter(Boolean).join(' · '));
+                if(!hit.existing&&!hit.conflict)button(line,'Ziel zur Prüfung öffnen',async()=>{
+                  a.value=found.artist;b.value=hit.album_id;
+                  await showCandidates(String(hit.id));
+                });
+              }
             });
             for(const candidate of c.entries){
               const slot=fold(opts,candidate.disc+'.'+candidate.position+' · '+candidate.title+' · '+candidate.score+' von 100 Punkten');
+              if(String(candidate.track)===focus){slot.open=true;slot.scrollIntoView?.({block:'nearest'});}
               if(!row.parent){
                 const comparison=block(slot);
                 button(slot,'Metadaten vergleichen',()=>compare(comparison,{ids:[id],artist:ref.artist,album:ref.album,track:candidate.track}));
@@ -374,7 +387,8 @@ window.BAmusic22 = async function(root, call) {
                 },'primary');
               });
             }
-          });
+          }
+          button(report,'Kandidaten vergleichen',()=>showCandidates());
         });
         if(row.parent&&row.status!=='sent')button(buttons,'Korrektur zurücknehmen',async()=>{
           if(confirm('Die korrigierte Kopie entfernen und das unveränderte Original behalten?')){
@@ -386,6 +400,7 @@ window.BAmusic22 = async function(root, call) {
             await rpc('trash',{id,signature:row.trash_id,confirm:true});await list();
           }
         });
+        else if(row.protected_trash73)note(buttons,'Arbeitskopie geschützt. Bindung und Prüfstatus kontrollieren.');
         else if(!row.derived)button(buttons,'Arbeitskopie entfernen',async()=>{
           if(confirm('Nur die angezeigte NVMe-Kopie dauerhaft entfernen?')){await rpc('discard',{id});await list();}
         });
@@ -703,6 +718,7 @@ window.BAmusic22 = async function(root, call) {
     for(const item of d.jobs){
       const section=fold(list,(names[item.status]||item.status)+' · '+item.title);
       note(section,[item.client,item.download,date(item.updated),item.reason].join(' · '));
+      if(item.superseded73)note(section,'Durch bestätigte Wiederaufnahme abgelöst · Lidarr #'+item.superseded73);
       if(item.missing_index71){
         const warning={index_conflict:'Die Zuordnung im Medienindex widerspricht dem Import. Keine automatische Neuzuordnung.',
           index_unavailable:'Der Medienindex ist nicht lesbar.',

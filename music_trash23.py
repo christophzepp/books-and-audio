@@ -4,7 +4,7 @@ import json
 import re
 import stat
 import time
-from music_audio import Review, digest, sha256_file
+from music_audio import IMPORT_AUDIO, Review, digest, sha256_file
 
 TRASH = 'trash23:'
 ACTIVE = 'audio-entry:'
@@ -27,11 +27,16 @@ def listing(db):
     return result
 
 
+def eligible(row):
+    return bool(row.get('ext') in IMPORT_AUDIO and row.get('hash') and row.get('status') == 'inspected'
+                and not any(row.get(k) for k in ('derived','batch','parent')))
+
+
 def _check(row):
     from music_metadata import path_of
 
-    if row.get('ext') not in ('.flac', '.mp3') or not row.get('hash'):
-        raise Review('Nur geprüfte MP3- und FLAC-Arbeitskopien sind zulässig.')
+    if not eligible(row):
+        raise Review('Nur geprüfte MP3-, FLAC- und WAV-Arbeitskopien sind zulässig.')
     try:
         path = path_of(row)
         info = path.lstat()

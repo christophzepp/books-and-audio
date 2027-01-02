@@ -102,6 +102,14 @@ def snapshot(item, area, state, history, learned=None, receipt=None):
                         safe(receipt.get("message"), 170) + " · " + ", ".join(facts(receipt.get("evidence"))[:10]))
     payload = dict(issue=issue, status=state if state in STATES else "review",
                    action=safe(item.get("action"), 40), module=area, context=safe(item.get("proposal"), 220))
+    if area == "server" and item.get("category") == "incident":
+        # Provider field selection separately controls sharing the service name.
+        details = item.get("evidence") or {}
+        if details.get("operation") in ("progress_fetch", "music_search", "book_search"):
+            from booksources30 import CLIENTS
+            svc = details.get("service")
+            if isinstance(svc, str) and svc in ("floppy", "lidarr", *CLIENTS):
+                payload["service"] = svc
     if evidence:
         payload["evidence"] = " · ".join(evidence)[:1180]
     for key, value in (item.get("metadata") or {}).items():

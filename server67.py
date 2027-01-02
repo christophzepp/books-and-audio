@@ -144,6 +144,75 @@ def submit(ctx,p):
     return {"ok":True,"id":p["id"],"message":"Auftrag angenommen. Abschluss im Hostbericht prüfen."}
 
 
+def _https73(add,watch,status,fresh,source):
+    # Keep one incident across connection failure, HTTP and certificate errors.
+    # A new URL reusing a watch id must not clear its predecessor.
+    p=urlsplit(watch["target"])
+    key=digest(["https73",watch["id"],p.hostname,p.port or 443,p.path or "/"])
+    reason="Keine aktuelle, erfolgreiche HTTPS-Prüfung."
+    problem="error" if status.get("error") else "stale"
+    evidence=dict(kind="https",poll="ok" if fresh else problem)
+    if fresh:
+        problem=source.get("problem","unknown")
+        for field in ("http","days"):
+            if type(source.get(field)) is int:
+                evidence[field]=source[field]
+        if "http" in evidence and not 200<=evidence["http"]<400:
+            problem="http"
+        elif "days" in evidence and evidence["days"]<watch["minimum"]:
+            problem="tls"
+        if problem=="http":
+            reason="HTTPS erreichbar, aber die Antwort meldet einen HTTP-Fehler."
+        elif problem=="tls":
+            reason="Die Restlaufzeit des Zertifikats unterschreitet die Vorgabe."
+        elif problem!="":
+            problem="unknown"
+    evidence["status"]=problem or "ok"
+    add(key,"HTTPS und Zertifikat · "+watch["id"],reason,
+        "Ziel, HTTP-Antwort und Zertifikat in ntfy prüfen.",problem=="",evidence,"ntfy")
+
+
+def _host_objects73(add,watch,source,now):
+    kind,wid=watch["kind"],watch["id"]
+    stamp=source.get("since")
+    current=type(stamp) in (float,int) and 0<=now-stamp<=max(180,120*watch["minutes"])
+    if kind=="systemd":
+        rows=source.get("units",{})
+        title="Systemdienst"
+        reason="Der überwachte Dienst ist ausgefallen oder unerwartet beendet."
+        allowed=("failed","stopped","running")
+    elif kind=="storage":
+        rows=source.get("mounts",{})
+        title="Einhängepunkt"
+        reason="Der überwachte Datenträger fehlt oder entspricht nicht der Vorgabe."
+        allowed=("missing","filesystem","unknown","uuid","mode","ok")
+    else:
+        total,free=source.get("total"),source.get("free")
+        if (type(total) is not int or type(free) is not int or not 0<=free<=total or not total
+                or "system" in watch.get("exclude",[])
+                or watch.get("include") and "system" not in watch["include"]):
+            return
+        rows={"system":"low" if free*100 < total*watch["minimum"] else "ok"}
+        title="Systemlaufwerk"
+        reason="Auf dem Systemlaufwerk ist weniger Speicher frei als vorgegeben."
+        allowed=("low","ok")
+    for name,state in rows.items():
+        if state not in allowed or name in watch.get("exclude",[]) or (
+                watch.get("include") and name not in watch["include"]):
+            continue
+        ok=state in ("running","ok")
+        if ok and (not current or name in source.get("candidates61",{})):
+            continue
+        # Local labels stay out of the evidence sent for AI diagnosis.
+        key=digest(["watch73",kind,wid,name])
+        label=name if re.fullmatch(r"[a-zA-Z0-9_@.:-]{1,128}",name) else key[:10]
+        evidence=dict(kind=kind,status="ok" if ok else "failed",cause=state)
+        if kind=="disk":
+            evidence.update(percent=round(free*100/total,1),minimum=watch["minimum"])
+        add(key,title+" · "+label,reason,"Automatische Messung und Dienststatus in ntfy prüfen.",
+            ok,evidence,"ntfy")
+
+
 def _monitoring(db,add):
     """Only committed observations. No probes, test messages or raw logs."""
     import ntfy35
@@ -161,13 +230,19 @@ def _monitoring(db,add):
             if not status or status.get("pending"):
                 continue
             fresh=_fresh(watch,status,now)
+            if kind=="https":
+                _https73(add,watch,status,fresh,db.get("ntfy35.source."+wid,{},con))
+                continue
             scope={"docker":"docker","inventory":"docker","image":"docker","kopia":"kopia"}.get(kind,"ntfy")
             add(digest(["poll",wid]),"Überwachung · "+ntfy35.KINDS[kind],
                 "Keine aktuelle, erfolgreiche Prüfung.","Letzte automatische Prüfung in ntfy öffnen.",fresh,
                 dict(kind=kind,status="ok" if fresh else "error" if status.get("error") else "stale"),scope)
-            if not fresh or kind not in ("docker","kopia"):
+            if not fresh or kind not in ("docker","kopia","systemd","storage","disk"):
                 continue
             source=db.get("ntfy35.source."+wid,{},con)
+            if kind in ("systemd","storage","disk"):
+                _host_objects73(add,watch,source,now)
+                continue
             if kind=="kopia":
                 if source.get("empty") or status.get("backups"):
                     add(digest(["inventory",wid]),"Kopia-Bestand","Kein Sicherungsbestand nachweisbar.",
@@ -214,11 +289,15 @@ def _monitoring(db,add):
                 add(digest(["delivery",row["id"]]),"ntfy-Versand","Zustellung fehlgeschlagen oder ungeklärt.",
                     "Versandverlauf prüfen und Doppelversand vermeiden.",False,
                     dict(status=row["state"],attempts=row["attempts"]),"ntfy")
+        accepted = {k:False for k in db.get("ntfy73.accepted",{},con)}
         for row in runtime["history"][:100]:
             key=row.get("delivery_id")
-            if key and key not in outstanding and row["state"]=="sent":
+            if key and row["state"]=="sent":
+                accepted[key]=bool(row.get("receipt",{}).get("device_at"))
+        for key,confirmed in accepted.items():
+            if key not in outstanding:
                 add(digest(["delivery",key]),"ntfy-Versand","","Annahme durch ntfy bestätigt.",True,
-                    dict(status="accepted",device_confirmed=bool(row.get("receipt",{}).get("device_at"))),"ntfy")
+                    dict(status="accepted",device_confirmed=confirmed),"ntfy")
 
 
 def scan(db,ctx,opts):
@@ -272,7 +351,10 @@ def scan(db,ctx,opts):
     import overview70
     rows.extend(overview70.delivery_findings(db))
     import links71, problems68
-    known = {r["item"]["key"] for r in problems68.read(db)["items"].values()
-             if r["area"]=="server" and r["item"].get("evidence",{}).get("check")=="incident"}
-    rows.extend(item for _,item in links71.incident_rows(db, night=opts.get("night")=="observe", known=known))
+    ledger = problems68.read(db)
+    known = {r["item"]["key"] for r in ledger["items"].values()
+             if r["area"]=="server" and (r["item"].get("category")=="incident"
+             or r["item"].get("evidence",{}).get("check")=="incident")}
+    rows.extend(item for _,item in links71.incident_rows(db, night=opts.get("night")=="observe",
+                known=known, pending=ledger.get("backlog72",{}).get("server",{})))
     return rows

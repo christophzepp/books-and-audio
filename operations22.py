@@ -75,6 +75,23 @@ def digest(obj):
     return hashlib.sha256(dump(obj)).hexdigest()
 
 
+def notice_floor(con, decode):
+    """Include pre-upgrade watch cursors, even if all old notices have been pruned."""
+    high = con.execute("SELECT COALESCE(MAX(seq),0) FROM notices").fetchone()[0]
+    saved = con.execute("SELECT v FROM kv WHERE k='notices73.high'").fetchone()
+    if saved:
+        return max(high, decode(saved[0]))
+    for row in con.execute("SELECT v FROM kv WHERE k LIKE ?",("ntfy35.source.%",)):
+        state = decode(row[0])
+        if isinstance(state,dict) and type(state.get("seq")) is int:
+            high = max(high,state["seq"])
+    targets = con.execute("SELECT v FROM kv WHERE k='reports70.targets'").fetchone()
+    if targets:
+        for meta in decode(targets[0]).values():
+            high = max(high,meta.get("seq",0))
+    return high
+
+
 class Operations:
     def __init__(self, root=None, key=None, clock=time.time, *, busy_timeout=12, stop=None):
         self.root = Path(root or os.environ.get("BA22_ROOT", "/admin-state/automation22"))
@@ -274,10 +291,26 @@ class Operations:
                       (*sorted(READS), now-3600))
             c.execute("UPDATE jobs SET result=NULL WHERE updated<? AND result IS NOT NULL AND state='done'", (now-86400,))
             c.execute("DELETE FROM journal WHERE created<? AND state!='unknown'", (now-90*86400,))
+            # Keep the high-water mark with portable backups. SQLite can reuse
+            # INTEGER PRIMARY KEY after a purge. PostgreSQL has its own sequence.
+            if c.execute("SELECT 1 FROM notices WHERE stamp<? AND sent=1 LIMIT 1",(now-90*86400,)).fetchone():
+                self.put("notices73.high",notice_floor(c,self.decode),c)
             c.execute("DELETE FROM kv WHERE k IN (SELECT 'notify72.' || CAST(seq AS TEXT) FROM notices "
                       "WHERE stamp<? AND sent=1)", (now-90*86400,))
             c.execute("DELETE FROM notices WHERE stamp<? AND sent=1", (now-90*86400,))
             c.execute("DELETE FROM deliveries WHERE seq NOT IN (SELECT seq FROM notices)")
+            accepted = self.get("ntfy73.accepted",{},c)
+            if accepted:
+                # Do not let housekeeping expire acceptance while an open or
+                # capacity-deferred finding still needs it for reconciliation.
+                book = self.get("problems68.ledger",{},c)
+                waiting = book.get("backlog72",{}).get("server",{})
+                for ident,stamp in list(accepted.items()):
+                    rid = digest(["server",digest(["delivery",ident])])
+                    row = book.get("items",{}).get(rid)
+                    if rid not in waiting and (row and row["state"]=="resolved" or not row and stamp<now-90*86400):
+                        del accepted[ident]
+                self.put("ntfy73.accepted",accepted,c)
 
     def notify(self, key, message, level="info", *, event_image=None):
         now = self.clock()
@@ -311,7 +344,15 @@ class Operations:
         elif active or (previous and previous[1] == message and previous[2] > now-86400):
             return
         c.execute("INSERT OR REPLACE INTO incidents VALUES (?,?,?,?)",(key,int(active),now,message))
-        c.execute("INSERT INTO notices(k,stamp,level,message) VALUES (?,?,?,?)",(key,now,level,message))
+        if self.pg_id:
+            c.execute("INSERT INTO notices(k,stamp,level,message) VALUES (?,?,?,?)",(key,now,level,message))
+        else:
+            # Existing databases need no table rewrite. All writers already
+            # hold BEGIN IMMEDIATE and the cursor commits alongside its notice.
+            seq = notice_floor(c,self.decode) + 1
+            self.put("notices73.high",seq,c)
+            c.execute("INSERT INTO notices(seq,k,stamp,level,message) VALUES (?,?,?,?,?)",
+                      (seq,key,now,level,message))
         if event_image:
             from care26_events import clean
             image=clean(event_image)

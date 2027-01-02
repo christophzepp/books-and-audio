@@ -15,7 +15,7 @@ import time
 
 from library47_services import binding
 import music22
-from music_activation53 import copy_receipt, index_state72
+from music_activation53 import copy_receipt, index_details73, index_state72
 from music_audio import digest, mounted, opened, relative, stamp
 from music_orphans40 import need
 from music_recovery import album_open
@@ -47,6 +47,17 @@ def _window(ctx):
     need(ctx['maintenance']() is True, 'Außerhalb der Medienwartung')
 
 
+def _live_receipt73(db, ctx, job, ext):
+    if job.get('config') != digest(db.config):
+        return
+    direct = copy_receipt(ctx, db.config, job, ext)
+    if direct:
+        return direct
+    issue, replacement = index_details73(db, job)
+    if not issue and replacement:
+        return copy_receipt(ctx, db.config, replacement, ext)
+
+
 def _receipt(db, ctx, job, now):
     cfg = db.config
     token = job['work']
@@ -68,7 +79,7 @@ def _receipt(db, ctx, job, now):
          and sent['albumReleaseId'] == job['plan']['release']
          and set(job['prep']['files']) == {name}
          and job['prep']['files'][name]['hash'] == proof['copy'], 'Keine einzelne belegte Arbeitskopie')
-    index = copy_receipt(ctx, cfg, job, ext)
+    index = _live_receipt73(db, ctx, job, ext)
     need(index and len(index['stamp']) == 6 and len(job['archive_stamp']) == 6,
          'Unvollständiger Bibliotheksnachweis')
     return index
@@ -142,7 +153,7 @@ def _release(db, ctx, job, root, directory, copy_fd, target_fd, index):
         need(moved[:4] + moved[5:] == expected[:4] + expected[5:]
              and moved == stamp(os.stat(name, dir_fd=private, follow_symlinks=False)),
              'Arbeitsdatei beim Umbenennen geändert')
-        need(copy_receipt(ctx, db.config, job, Path(name).suffix) == index,
+        need(_live_receipt73(db, ctx, job, Path(name).suffix) == index,
              'Medienindex während der Bereinigung geändert. Arbeitskopie bleibt geschützt.')
         os.unlink(name, dir_fd=private)
         os.fsync(private)
@@ -154,6 +165,8 @@ def _release(db, ctx, job, root, directory, copy_fd, target_fd, index):
         os.rmdir(token, dir_fd=root)
         os.fsync(root)
     job.update(purged=True, purged_at=int(time.time()))
+    if index['last_confirmed']['state']['command'] != job['command']:
+        job['superseded73'] = index['last_confirmed']['state']['command']
     db.save(job, 'verified', 'Belegte Arbeitskopie nach Rücknahmefrist entfernt')
 
 
@@ -177,7 +190,9 @@ def _one(db, api, ctx, job, now, *, manual=False):
             safety50.library(db, ctx)
             target = relative(index['path'], str(music22.LIBRARY))
             with opened(music22.LIBRARY, target) as dest:
-                _hash(ctx, dest, index['stamp'], proof['target40'])
+                # The verified replacement can have a different tagged file
+                # checksum. The staged file always uses its own original proof.
+                _hash(ctx, dest, index['stamp'], index['checksum'])
                 album, release, tracks, files = api.album(job['row'])
                 track, = [t for t in tracks if t['id'] == proof['track']]
                 f, = [f for f in files if f['id'] == track['trackFileId']]

@@ -270,7 +270,11 @@ def verified_routes(cfg, pine, only=None):
     reviewed = cfg.get('_reviewed72') or {}
     if not reviewed or only is not None and only not in reviewed:
         return routes
-    from minuspod_routes27 import binding, personal_feeds, PineError
+    from minuspod_routes27 import binding, personal_feeds, PineError, live_sources, MinusPodError
+    try:
+        current = live_sources(reviewed, cfg['abs_library_id'], routes)
+    except (MinusPodError, ValueError, OSError, KeyError):
+        current = None
     try:
         subscriptions = personal_feeds(pine, fresh=True) if pine else {}
     except (PineError, ValueError, AttributeError, OSError):
@@ -278,7 +282,11 @@ def verified_routes(cfg, pine, only=None):
     for key, proof in reviewed.items():
         pin = routes.get(key)
         personal = subscriptions.get(pin[1]) if pin else None
-        if not personal or proof != binding(cfg['abs_library_id'], key, pin, personal):
+        if current is None:
+            routes[key] = (None, 'unavailable')
+        elif not pin or current.get(key) != pin:
+            routes[key] = (None, 'changed')
+        elif not personal or proof != binding(cfg['abs_library_id'], key, pin, personal):
             routes[key] = (None, None)
     return routes
 
@@ -291,6 +299,10 @@ def original_feed(feed_url, podcast_id, cfg, *, routes=None):
     """
     selected = (_feed_route_index(cfg) if routes is None else routes).get(podcast_id)
     if podcast_id in cfg.get('_reviewed72', {}) and (routes is None or not selected or not selected[0]):
+        if selected == (None, 'unavailable'):
+            raise FeedRouteError('MinusPod · Aktueller Quellenabgleich nicht verfügbar. Freigabe bleibt gespeichert.')
+        if selected == (None, 'changed'):
+            raise FeedRouteError('MinusPod · Quelle fehlt oder hat sich geändert. Neue Feed-Vorschau prüfen.')
         raise FeedRouteError('MinusPod · Persönliches PinePods-Konto und Abo erneut prüfen und freigeben.')
     if selected is None:
         return feed_url

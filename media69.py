@@ -144,8 +144,7 @@ def _sync(control):
                                 ('pine' if guard.impacts_pine(row) else 'core',))
             for peer in participants:
                 if peer:
-                    names = relevant if peer=='pine' else relevant[:2]
-                    target = [digest({k:sorted(active.get(k,())) for k in names}), ident, peer, peers.get(peer)]
+                    target = sync70.podcast_target(active, peers, ident, peer)
                 item = _finding(task, code, target, name + ' · Zuordnung', 'Zuordnung im Fortschrittsabgleich offen.',
                                proposal, row, state='verified' if fixed else 'blocked', resolved=fixed,
                                blocked=blocked, count=len(row.get('participants') or []), cause=cause,
@@ -192,6 +191,7 @@ def _delivery(control, now):
                     JOIN floppy_monitor m ON m.scope=s.scope
                     JOIN floppy_verified69 v ON v.scope=s.scope AND v.event_id=s.successor
                     WHERE s.verified_at BETWEEN ? AND ? AND v.verified_at=s.verified_at
+                    AND NOT EXISTS(SELECT 1 FROM floppy_verified69 own WHERE own.scope=s.scope AND own.event_id=s.event_id)
                     AND NOT EXISTS(SELECT 1 FROM floppy_cases f WHERE f.scope=s.scope AND f.event_id=s.event_id)''',
                     (now - 30*86400, now)):
                 item = _finding('podcasts.delivery', 'podcast_delivery', [scope, event], 'Podcast · Floppy',
@@ -222,19 +222,22 @@ def _series(path, progress=None):
                 if pending and not view.get('issue'):
                     # Do not replace the last conflict or mark it fixed on a partial comparison.
                     continue
+                missing = bool(view.get('missing') or view.get('deferred'))
                 fixed = bool(view.get('count') and view.get('baseline') is not None
-                             and not view.get('issue') and not view.get('blocked'))
-                if fixed or view.get('issue') or view.get('blocked'):
+                             and not view.get('issue') and not view.get('blocked') and not missing)
+                if fixed or view.get('issue') or view.get('blocked') or missing:
                     issue = view.get('issue') or ''
                     cause = next((code for word, code in [('Wachstum', 'growth'), ('Schreibergebnis', 'uncertain'),
                                   ('Referenzbestand', 'baseline'), ('fehlen', 'missing'), ('Leerer', 'empty'),
                                   ('nicht vollständig', 'unavailable')] if word in issue),
-                                 'ambiguous' if view.get('blocked') else '')
+                                 'ambiguous' if view.get('blocked') else 'missing' if missing else '')
                     finding = _finding('books.catalog', 'catalog_attention', [name, view.get('scope')],
-                                   'Buchkatalog · ' + LABELS[name], 'Katalogprüfung erfordert eine Entscheidung.',
+                                   'Buchkatalog · ' + LABELS[name],
+                                   'Titelübernahme noch nicht bestätigt.' if missing and not issue else 'Katalogprüfung erfordert eine Entscheidung.',
                                    'Referenzbestand, Wachstum und mehrdeutige Zuordnungen prüfen.', {},
                                    count=view.get('count'), baseline=view.get('baseline'), blocked=view.get('blocked'),
                                    missing=view.get('missing'), resolved=fixed, cause=cause)
+                    finding.setdefault('state', 'open')
                     finding.update(page71='series22', monitor71=digest(['monitor', 'series22.catalog.' + name]))
                     yield finding
         # Compare whole seasons. A truncated page would introduce fictitious gaps.
@@ -307,7 +310,7 @@ def _music_targets(db, cursors, profile, existing=None):
     # A missing receipt is an issue even if analysis never created a case.
     # Bound both scans separately so receipt history cannot hide open jobs.
     from music22 import target_token70, same_target71, digest as music_digest
-    from music_activation53 import index_reader72, index_state72
+    from music_activation53 import index_reader72, index_details73
     unresolved_index = {key for key, case in (existing or {}).items() if case.get('state') != 'resolved'
                         and ((case['item'].get('details') or {}).get('index72')
                              or case['item'].get('evidence', {}).get('cause') == 'index_missing')}
@@ -321,7 +324,8 @@ def _music_targets(db, cursors, profile, existing=None):
     cursors['musicTarget70'] = rows[-1][0] if len(rows) == MUSIC_PAGE else ''
     copies = db.execute("""SELECT id,data FROM jobs WHERE status='verified' AND id>?
              AND (json_extract(data,'$.archive52') IS NOT NULL OR json_extract(data,'$.queue60') IS NOT NULL)
-             AND (json_extract(data,'$.purged') IS NULL OR json_extract(data,'$.index_recovered71') IS NOT NULL)
+             AND (json_extract(data,'$.purged') IS NULL OR json_extract(data,'$.index_recovered71') IS NOT NULL
+                  OR json_extract(data,'$.superseded73') IS NOT NULL)
              ORDER BY id LIMIT ?""", (cursors.get('musicIndex72', ''), MUSIC_PAGE)).fetchall()
     cursors['musicIndex72'] = copies[-1][0] if len(copies) == MUSIC_PAGE else ''
     with index_reader72(profile) as lookup:
@@ -334,7 +338,7 @@ def _music_targets(db, cursors, profile, existing=None):
             check_again = key in unresolved_index or (existing is None and job.get('index_recovered71'))
             if job.get('purged') and not check_again:
                 continue
-            issue = index_state72(profile, job, lookup, include_purged=True)
+            issue, replacement = index_details73(profile, job, lookup, include_purged=True)
             if not issue and not check_again:
                 continue
             unresolved_index.add(key)
@@ -348,6 +352,8 @@ def _music_targets(db, cursors, profile, existing=None):
                            {'title': job.get('row', {}).get('title')}, state='hold' if issue else 'verified',
                            cause=issue, resolved=not issue)
             row['details'].update(job70=ident, index72=True)
+            if replacement:
+                row['reason'] = 'Durch bestätigte Wiederaufnahme abgelöst · Lidarr #' + str(replacement['command'])
             yield row
     profiles = {}
     for ident, status, cfg, sent, work, title in rows:
@@ -393,6 +399,7 @@ def _music(path, cursors, *, existing=None):
     with closing(pgmodules31.open_db(path, read=True, timeout=1)) as db:
         class ReadProfile:
             get = Store.get
+            job = Store.job
         profile = ReadProfile()
         profile.db = db
         profile.index_root = path.parent
@@ -440,7 +447,9 @@ def scan(db, ctx, opts):
     control = Path(os.environ.get('ADMIN_STATE_DIR', '/admin-state')) / 'control'
     previous = db.get(CURSORS, {})
     cursors = previous.copy()
-    existing = {r['item']['key']: r for r in db.get('problems68.ledger', {}).get('items', {}).values()
+    ledger = db.get('problems68.ledger', {})
+    pending = ledger.get('backlog72', {}).get('library', {})
+    existing = {r['item']['key']: r for r in ledger.get('items', {}).values()
                 if r.get('area') == 'library' and r.get('item')}
     limit = min(26, max(1, opts.get('limit', 12)))
     groups = {}
@@ -450,9 +459,14 @@ def scan(db, ctx, opts):
         for row in source:
             prev = existing.get(row['key']) or {}
             finished = row.get('state') == 'resolved'
-            if finished and (not prev or prev.get('state') == 'resolved'):
+            buffered = pending.get(digest(['library',row['key']])) if pending and not prev else None
+            if finished and ((not prev and buffered is None) or prev.get('state') == 'resolved'):
                 continue
-            groups.setdefault(row['task'], []).append((not finished, prev.get('seen', 0), row))
+            # A queued observation is already known. Prefer new cases and
+            # recheck promoted placeholders before revisiting old findings.
+            promoted = prev.get('item',{}).get('evidence',{}).get('code') == 'waiting72'
+            rank = 0 if finished else 1 if promoted else 2 if not prev and buffered is None else 3
+            groups.setdefault(row['task'], []).append((rank, prev.get('seen', buffered or 0), row))
     # Rotate first task too, so a configured limit of one cannot starve the other seven.
     tasks = sorted(groups)
     if tasks:

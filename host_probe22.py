@@ -233,6 +233,21 @@ def runner(doc, now, zone, neutarr=None, watch=None):
 
     if embedded is not None and embedded.get("night") != night:
         raise ValueError("NeutArr-Nacht stimmt nicht überein")
+    if embedded and "tail" in embedded:
+        # Display evidence bound to THIS main report. phase_states and the
+        # sidecar deliberately switch to the next dispatch day at noon. Do
+        # not extend execution windows, dependencies or media_finished.
+        item = embedded["tail"]
+        state = _extra_state("tail", item, night, now)
+        first, last = _times(item, night, zone, now)
+        if any(t is not None and t < started for t in (first,last)):
+            state = "unknown"
+        result["tail73"] = dict(night=night, started=started, state=state,
+                                outside=state=="deferred" and item.get("reason")=="outside_post_backup_window")
+    elif night != current:
+        # A newer sidecar may already exist. Its result has no bearing on
+        # this older report, including when that report has no tail at all.
+        result["tail73"] = dict(night=night,started=started,state="absent")
     if neutarr is not None and neutarr.get("night") != current:
         raise ValueError("NeutArr-Nebenbeleg stimmt nicht überein")
     extras = dict(embedded or {}) if night == current else {}

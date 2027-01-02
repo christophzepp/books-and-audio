@@ -99,7 +99,13 @@ def reconcile_streams(ops, con, old, cfg):
 
 class StreamChecks:
     """Track actual upstream requests, including fallback to stale playlists."""
-    def __init__(self, ops, valid=lambda: True, revision=None):
+    def __init__(self, ops, valid=lambda: True, revision=None, *, channels=None):
+        self.expected = None
+        if revision is not None:
+            if channels is None:
+                from livetv26 import catalogue
+                channels = catalogue()[0]
+            self.expected = {slug: row["expected_height"] for slug, row in channels.items()}
         self.ops = ops
         self.valid = valid
         self.revision = revision

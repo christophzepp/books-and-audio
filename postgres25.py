@@ -106,7 +106,7 @@ def connect():
 
 def create(ops, from_sqlite=False):
     """Explicit, one-time conversion to an empty schema, with source untouched."""
-    from operations22 import SCHEMA
+    from operations22 import SCHEMA, notice_floor
 
     path = ops.root / MARKER
     if path.exists() or path.is_symlink() or ops.db.exists() != from_sqlite:
@@ -153,7 +153,10 @@ def create(ops, from_sqlite=False):
                             copied.update(repr(tuple(row)).encode())
                     if copied.digest() != original.digest():
                         raise ValueError("Datenvergleich fehlgeschlagen · " + table)
-                    if table in SERIAL:
+                    if table == "notices":
+                        db.execute("SELECT setval(pg_get_serial_sequence('notices','seq'),%s,false)",
+                                   (notice_floor(old,ops.decode)+1,))
+                    elif table in SERIAL:
                         db.execute(
                             "SELECT setval(pg_get_serial_sequence(%s,'seq'),coalesce(max(seq),0)+1,false) FROM "
                             + table,

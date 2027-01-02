@@ -54,9 +54,24 @@ def local_context(ops,task):
         if ctl.stat().st_size>8*1024*1024:
             return {}
         status=json.loads(ctl.read_text())
+        if area=="podcasts":
+            pod=status.get("podcasts") or {}
+            count=len(pod.get("blocked") or [])
+            if "blocked" not in pod:
+                count=int(status["summary"].get("podcasts_blocked",0))
+            check = (count or pod.get("fatal") or pod.get("paused") or pod.get("pine_attention")
+                     or pod.get("pine_blocked") or not pod.get("at"))
+            return {"module":area,"status":"deaktiviert" if pod.get("enabled") is False
+                    else "Prüfung" if check else "ok","count":count}
+        if area in ("books","audiobooks"):
+            ebook=area=="books"
+            rows=[r for r in status.get("blocked",[]) if (r.get("type")=="ebook" or
+                  r.get("file_id") is not None)==ebook]
+            check=rows or status.get("paused") or (status.get("admin") or {}).get("reason")
+            return {"module":area,"status":"Prüfung" if check else "ok","count":len(rows)}
         return {"module":area,"status":"ok" if status["summary"].get("healthy") else "Prüfung",
                 "count":len(status.get("blocked",[]))}
-    except (KeyError,ValueError,OSError):
+    except (KeyError,ValueError,OSError,AttributeError,TypeError):
         return {"module":area,"status":"unbekannt"}
 
 

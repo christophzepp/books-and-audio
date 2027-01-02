@@ -6,6 +6,12 @@ from operations22 import digest
 REPORTS = "reports70.targets"
 
 
+def channel_label(value):
+    """Keep distinct routes visible without publishing topic names or URLs."""
+    name,sep,target = value.partition("#")
+    return name+" · Ziel "+target[:8] if sep else name
+
+
 def remember_target(db, con, channel, seq):
     """Distinguish a replacement endpoint from the same channel after password rotation."""
     targets = db.get(REPORTS, {}, con)
@@ -36,15 +42,38 @@ def channels(db):
                 SELECT channel,state,stamp,seq,row_number() OVER
                     (PARTITION BY channel ORDER BY seq DESC,stamp DESC) AS rn
                 FROM deliveries WHERE state!='sending' OR stamp<=?
-            ) recent WHERE rn=1 ORDER BY stamp DESC,seq DESC""", (db.clock()-300,)).fetchall()
+            ) recent WHERE rn=1 ORDER BY stamp DESC,seq DESC,channel""", (db.clock()-300,)).fetchall()
+        # A previous aggregate failure can only be cleared when *each*
+        # original topic has a newer successful attempt on that channel.
+        delivered = {name:(at,num) for name,result,at,num in rows
+                     if "#" in name and result in ("sent","done")}
+        legacy = {}
+        for name,result,_,num in rows:
+            if "#" in name or result in ("sent","done") or targets.get(name,{}).get("kind")!="ntfy":
+                continue
+            owners = db.get("notify72."+str(num),{},con)
+            newer = [delivered.get(name+"#"+key) for key,owner in owners.items()
+                     if owner.get("via")=="reports" and owner.get("id")==name]
+            if newer and all(step and step[1]>num for step in newer):
+                legacy[name]=max(newer,key=lambda step:step[1])
     for channel, state, stamp, seq in rows:
-        meta = targets.get(channel, {})
-        if meta.get("seq") != seq:
-            meta = meta.get("previous", {})
-        if meta.get("seq") != seq:
-            meta = {}
+        label = channel_label(channel)
+        channel, sep, target = channel.partition("#")
+        if sep:
+            # The report queue stores the same per-topic digest used by
+            # ntfy35, independently of topic order and direct URL notation.
+            meta = dict(kind="ntfy",target=target)
+        else:
+            meta = targets.get(channel, {})
+            if meta.get("seq") != seq:
+                meta = meta.get("previous", {})
+            if meta.get("seq") != seq:
+                meta = {}
+            if channel in legacy:
+                stamp,seq=legacy[channel]
+                state="sent"
         # No destination URLs, credentials or message text in the read model.
-        yield dict(channel=channel, state="timeout" if state=="sending" else state,
+        yield dict(channel=label, state="timeout" if state=="sending" else state,
                    stamp=int(stamp), seq=seq, kind=meta.get("kind", ""),
                    key=digest(["report70", channel, meta.get("target")]))
 
@@ -132,7 +161,7 @@ def records(db,book,snapshot=None):
     # Incident state is authoritative between scans. Preserve the durable entry
     # and its history, but project only one link to the affected service.
     known = {r["item"]["key"] for r in rows.values() if r["area"]=="server"
-             and r["item"].get("evidence",{}).get("check")=="incident"}
+             and (r["item"].get("category")=="incident" or r["item"].get("evidence",{}).get("check")=="incident")}
     specific = {r["item"]["monitor71"]:r for r in rows.values()
                 if r["state"]!="resolved" and r["item"].get("monitor71")}
     for _,item in links71.incident_rows(db, current=True, known=known):
@@ -185,7 +214,7 @@ def status(db):
     cases = {}
     jobs = set()
     labels = {}
-    current_books = None
+    review_keys = None
     for record in records(db,problems68.read(db),snapshot):
         if record["state"]=="resolved":
             continue
@@ -199,16 +228,19 @@ def status(db):
                           **links71.inbox(item),
                           group=_group(item,record["state"]),job=item.get("job",""),
                           status=item.get("evidence",{}).get("status",""),id=record["id"])
-        if item.get('evidence',{}).get('code') in ('audiobook_review','ebook_review'):
+        code = item.get('evidence',{}).get('code')
+        if code in ('audiobook_review','ebook_review','podcast_review'):
             # Use the stable, fully scoped key for pre-upgrade records too.
             entry = cases[record["id"]]
             entry['ref71'] = item['key']
-            if current_books is None:
+            if review_keys is None:
                 try:
-                    current_books = set(sync70.book_keys(Path(os.environ.get('ADMIN_STATE_DIR','/admin-state')) / 'control').values())
+                    groups = sync70.review_keys(Path(os.environ.get('ADMIN_STATE_DIR','/admin-state')) / 'control')
+                    review_keys = {name:set(keys.values()) for name, keys in groups.items()}
                 except (OSError,ValueError,TypeError,AttributeError,KeyError):
-                    current_books = False
-            if current_books and item['key'] not in current_books:
+                    review_keys = {}
+            scoped = review_keys.get('podcasts' if code == 'podcast_review' else 'books')
+            if scoped is not None and item['key'] not in scoped:
                 entry.update(reason='Früheres Konto oder frühere Zuordnung. Der ursprüngliche Fall bleibt offen.',
                              page='problems68')
     entries = sorted(cases.values(), key=lambda r: (r["group"]!="critical", -r["at"], r["id"]))

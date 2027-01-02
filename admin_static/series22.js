@@ -179,6 +179,8 @@ window.BAseries22 = async function (root, call) {
       el(row,'h3',s.label+' · '+role);
       hint(row,'Bestand '+(s.count??'–')+' · Referenz '+(s.ready?s.baseline:'offen')+' · Geprüft '+date(s.checked));
       if(s.checked)hint(row,'Fehlend '+s.missing+' · Zurückgehalten '+s.blocked+' · Ergänzt '+s.added+' · Entfernt '+s.removed);
+      if(s.comparison_pending)hint(row,'Ein vollständiger Vergleich mit der Quelle steht noch aus.');
+      else if(s.missing&&!s.issue)hint(row,'Katalog erreichbar. Die Übernahme aller Titel ist noch nicht bestätigt.');
       if(s.issue)el(row,'p',s.issue,'notice');
       if(s.reason)hint(row,s.reason);
       if(s.samples?.length){
@@ -187,7 +189,7 @@ window.BAseries22 = async function (root, call) {
       }
       if(s.pending&&s.count!=null&&(s.id!==cfg.leader||s.count>0)){
         actions.push(button(row,s.label+' · Referenz bestätigen',()=>{
-          if(window.confirm(s.label+' mit '+s.count+' Titeln als Referenz bestätigen? Damit akzeptierst du auch neue oder fehlende Titel. Eine bestehende Sperre für diesen Bestand wird aufgehoben.'))
+          if(window.confirm(s.label+' mit '+s.count+' Titeln als Referenz bestätigen? Damit akzeptierst du auch neue oder fehlende Titel. Die Referenz hebt die Wachstumssperre auf. Offene Zuordnungen werden erneut geprüft.'))
             return send('catalog_confirm',{service:s.id},'Referenz für '+s.label+' bestätigt.');
         }));
       }

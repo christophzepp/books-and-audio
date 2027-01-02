@@ -294,7 +294,7 @@ def _ai_policy(ctx,row,cache=None):
     if cache is not None and task in cache:return cache[task]
     try:
         import ai22
-        token=ai22.diagnosis_policy(ctx,task)
+        token=ai22.diagnosis_policy(ctx,task,include_limits=True)
     except Exception:
         # An inaccessible policy is not proof of a change and must not stop
         # the independent scanner or authorize another automatic evaluation.
@@ -303,13 +303,21 @@ def _ai_policy(ctx,row,cache=None):
     return token
 
 
+def _route_policy(policy, result=None):
+    if not isinstance(policy,dict):
+        return policy
+    code=(result or {}).get("code")
+    return policy[code if code in ("budget","price") else "route"]
+
+
 def due(row,now,token=None):
+    token=_route_policy(token,row.get("ai"))
     if row.get("ai_busy",0)>now:return False
     if row.get("ai") is None:return True
     if token and token!=row.get("ai_policy72"):
         # Migrate old blocked cases once. Do not spend money re-evaluating
         # successful pre-upgrade decisions with no stored route identity.
-        if row.get("ai_policy72") or row["ai"].get("code") in ("off","denied","probe","stream","profile","stale"):
+        if row.get("ai_policy72") or row["ai"].get("code") in ("off","denied","probe","stream","profile","stale","price","budget"):
             return True
     return 0<row.get("ai_retry",0)<=now
 
@@ -338,7 +346,8 @@ def assess(ctx,cfg,selected,*,automatic=False,outcome=False):
         result=diagnose(ctx,row,learned,outcome)
     except Exception:
         result=dict(ok=False,code="failed",text="Diagnose konnte nicht überprüft werden.",at=now)
-    unchanged=outcome or token==_ai_policy(ctx,row)
+    token=_route_policy(token,result)
+    unchanged=outcome or token==_route_policy(_ai_policy(ctx,row),result)
     with o.transaction() as con:
         book=read(o,con)
         current=book["items"].get(rid)

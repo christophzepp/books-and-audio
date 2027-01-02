@@ -36,7 +36,7 @@ class Snapshot:
     def __init__(self, adapter):
         self.by_id = {}
         self.ids = Counter()
-        self.local = {}
+        self.owners = {}
         self.labels = Counter()
         self.titles = Counter()
         self.adapter = adapter
@@ -53,8 +53,7 @@ class Snapshot:
             self.by_id[row['id']] = row
             self.ids.update(aliases(row))
             for key in aliases(row):
-                if key.startswith('local:listenarr-'):
-                    self.local[key] = row
+                self.owners[key] = row
             key = label(row)
             self.labels[key] += 1
             self.titles[key[0]] += 1
@@ -66,17 +65,25 @@ class Snapshot:
     def coverage(self, row):
         return any(x in self.ids for x in row['ids'])
 
-    def local_pair(self, row, dest):
-        shared = [k for k in row['ids'] if k in dest.local]
+    def pair(self, row, dest):
+        """None means no overlap. A contradiction must never become an addition or a deletion."""
+        shared = {k for k in row['ids'] if k in dest.ids}
         if not shared:
             return None
-        if len(shared) != 1 or self.ids[shared[0]] != 1 or dest.ids[shared[0]] != 1:
+        other = dest.owners[next(iter(shared))]
+        # All identifiers shared in either direction must point to just this pair.
+        if (any(dest.ids[k] != 1 or dest.owners[k] is not other for k in shared)
+                or any(self.ids[k] != 1 or self.owners[k] is not row for k in other['ids'] if k in self.ids)):
             return False
-        other = dest.local[shared[0]]
-        if (not all(label(row)) or label(row) != label(other)
-                or row.get('format') != 'audiobook' or other.get('format') != 'audiobook'):
+        if not all(label(row)) or label(row) != label(other):
             return False
-        for prefix in ('asin:', 'isbn:', 'gr:', 'hc:'):
+        formats = {r.get('format') for r in (row, other) if r.get('format')}
+        if len(formats) > 1:
+            return False
+        if any(k.startswith('local:listenarr-') for k in shared) and not all(
+                r.get('format') == 'audiobook' for r in (row, other)):
+            return False
+        for prefix in ('asin:', 'isbn:', 'gr:', 'hc:', 'local:listenarr-'):
             left = {k for k in row['ids'] if k.startswith(prefix)}
             right = {k for k in other['ids'] if k.startswith(prefix)}
             if left and right and left.isdisjoint(right):
@@ -90,10 +97,10 @@ class Snapshot:
     def diff(self, dest):
         missing, unclear = [], []
         for book in self.by_id.values():
-            if self.local_pair(book, dest) is False:
-                unclear.append(book)
-                continue
-            if dest.coverage(book):
+            paired = self.pair(book, dest)
+            if paired is not None:
+                if not paired:
+                    unclear.append(book)
                 continue
             if (not self.unique(book) or label(book) in dest.labels or
                     (text(book['title']), '') in dest.labels):

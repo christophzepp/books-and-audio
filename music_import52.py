@@ -104,6 +104,13 @@ def _slot(ctx, db, api, ref, z, *, intake=None):
          and str(track['trackNumber']) == str(z['pos']) and track['mediumNumber'] == z['disc']
          and track['duration'] == z['ms'] and album['title'] == z['album']
          and artist['artistName'] == z['artist'], 'Belegung oder Titel geändert')
+    from imports23 import filter_reason
+    # Apply the current policy to the actual destination, also after a redirect.
+    for label in dict.fromkeys((album['title'], rel.get('title'), z.get('edition'))):
+        if label:
+            reason = filter_reason(cfg, artist, dict(album, title=label), [track['title']], len(tracks))
+            if reason:
+                raise Review(reason)
     return taken, artist['qualityProfileId'], album.get('anyReleaseOk')
 
 
@@ -168,7 +175,9 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
         pass
     need(os.statvfs(root).f_flag & os.ST_RDONLY and entry['stamp'][-1] == 1 and
          entry['size'] <= cfg['max_mb']*1048576 and not entry.get('ambiguous'), 'Archivschutz prüfen')
-    terms = [z['title'], z['album'], (entry.get('tags') or {}).get('title') or '', path.stem]
+    tags = entry.get('tags') or {}
+    terms = [z['title'], z['album'], z.get('edition') or '', tags.get('title') or '',
+             tags.get('album') or '', path.stem]
     need(not any(normalize(v) and any(normalize(v) in normalize(t) for t in terms)
                  for v in cfg['exclude']), 'Ausschlussfilter')
     if intake is not None:

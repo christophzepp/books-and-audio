@@ -172,5 +172,40 @@ async function call(action,data){
     assert.equal(!!button('Abgelaufene Arbeitskopien entfernen'),!detail);
     assert.equal(!!button(compare),!!detail);
   }
+  for(const stale of [false,true]){
+    const trace=[];
+    await ui.window.BAmusic22(root,async(action,data)=>{
+      trace.push([action,data]);
+      if(action==='status'){
+        const d=await call(action);
+        Object.assign(d.jobs[0],{status:'verified',superseded73:29});
+        return d;
+      }
+      if(action==='metadata_list')return {entries:[
+        {id:'xx',name:'test.wav',status:'inspected',editable:true,protected_trash73:true}]};
+      if(action==='metadata_suggest')return {reason:'Erkannt',recognition52:{artist:2,identity:{artist:'Band'},
+        choices:[{id:'4',album_id:3,title:'Blue',album:'Chords',disc:1,number:'4',status:'Ähnlicher Titel'},
+          {id:'5',album_id:3,title:'Green',album:'Chords',disc:1,number:'5',existing:true},
+          {id:'6',album_id:3,title:'Live',album:'Chords',disc:1,number:'6',conflict:true}]}};
+      if(action==='metadata_candidates'&&data.artist===2)return {title:'Chords',release:'other',
+        entries:stale?[]:[{disc:1,position:4,title:'Blue',score:85,track:4}]};
+      return call(action,data);
+    });
+    assert.ok(root.nodes().some(n=>n.textContent.includes('Wiederaufnahme abgelöst · Lidarr #29')));
+    await button('Arbeitskopien anzeigen').onclick();
+    assert.equal(button('Arbeitskopie entfernen'),undefined);
+    assert.equal(button('In den Papierkorb'),undefined);
+    await button('Ton und Metadaten prüfen').onclick();
+    await button('Kandidaten vergleichen').onclick();
+    await button('KI · Aufnahme mit Kandidaten vergleichen').onclick();
+    const open='Ziel zur Prüfung öffnen';
+    assert.equal(root.nodes().filter(n=>n.tagName==='button'&&n.textContent===open).length,1);
+    assert.ok(root.nodes().some(n=>n.textContent.includes('Band · Künstler #2 · Chords (#3) · 1.4 · Blue · Lidarr #4')));
+    await button(open).onclick();
+    assert.deepEqual(wire(trace.at(-1)),['metadata_candidates',{id:'xx',artist:2,album:3}]);
+    assert.equal(root.nodes().some(n=>n.open&&n.children[0]?.textContent.includes('1.4 · Blue')),!stale);
+    assert.equal(root.nodes().some(n=>n.textContent.includes('nicht mehr in dieser Ausgabe')),stale);
+    assert.equal(trace.some(([op])=>op==='metadata_preview'||op==='metadata_submit'),false);
+  }
   console.log('Musikansicht, Zielprüfung und abgebrochene Freigabe ohne erneuten Import geprüft');
 })().catch(err=>{console.error(err);process.exitCode=1;});

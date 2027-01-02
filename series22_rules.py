@@ -102,14 +102,10 @@ def number(value, width):
     return token
 
 
-def render(book, config, override=None):
-    """The same function drives preview, intake, catalogue reservations and execution."""
-    override = override or {}
-    r = lookup(book, config.get('rules', []))
-    text = template(r.get('template') or config.get('template', DEFAULT))
+def placement(book, config, override):
+    """Canonical grouping shared by the folder plan and numbering diagnostics."""
+    r = lookup(book, config.get('rules', [])) if override.get('mode') != 'keep' else {}
     name = r.get('folder') or r.get('name') or book.get('series')
-    if not name or not book.get('title'):
-        raise n.Defer('Reihe oder Titel fehlt')
     season = override.get('season', book.get('seasonNumber'))
     if season in (None, ''):
         season = book.get('season')
@@ -117,8 +113,19 @@ def render(book, config, override=None):
         season = r.get('season')
     if season not in ('', None) and not re.fullmatch('[0-9]{1,4}', str(season)):
         raise n.Defer('Staffel ungeklärt')
-    text = re.sub(r'\[([^\[\]]*)\]', lambda m: m[1] if season not in ('', None) else '', text)
+    season = '' if season in (None, '') else str(int(season))
     edition = override.get('edition') or r.get('edition') or book.get('edition')
+    return r, name, season, edition
+
+
+def render(book, config, override=None):
+    """The same function drives preview, intake, catalogue reservations and execution."""
+    override = override or {}
+    r, name, season, edition = placement(book, config, override)
+    text = template(r.get('template') or config.get('template', DEFAULT))
+    if not name or not book.get('title'):
+        raise n.Defer('Reihe oder Titel fehlt')
+    text = re.sub(r'\[([^\[\]]*)\]', lambda m: m[1] if season else '', text)
     fields = {'Reihe': name, 'Titel': book['title'], 'Staffel': season,
               'Jahr': book.get('year') or book.get('releaseYear'),
               'Ausgabe': edition, 'Format': book.get('format')}

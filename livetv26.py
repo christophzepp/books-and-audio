@@ -424,6 +424,13 @@ def load_channels(path):
     return {slug: row["master_url"] for slug, row in rows.items()}
 
 
+def resolution(body):
+    attrs = next(attributes(line.split(":", 1)[1]) for line in body.decode().splitlines()
+                 if line.startswith("#EXT-X-STREAM-INF:"))
+    width, height = map(int, attrs["RESOLUTION"].split("x"))
+    return width, height
+
+
 class MasterCache:
     def __init__(
         self,
@@ -457,7 +464,15 @@ class MasterCache:
                     raise InvalidMaster("invalid selected master")
                 self.entries[slug] = (self.clock(), body)
                 if self.observe:
-                    self.observe(slug, True)
+                    expected = getattr(self.observe, "expected", None)
+                    if isinstance(expected, dict):
+                        try:
+                            matches = resolution(body)[1] == expected.get(slug)
+                        except (KeyError, StopIteration, TypeError, ValueError):
+                            matches = False
+                        self.observe(slug, matches)
+                    else:
+                        self.observe(slug, True)
                 return body
             except Exception as exc:
                 if self.observe:
@@ -671,15 +686,10 @@ def _check(ops, p):
             raise ValueError
         row = rows[slug]
         from services71 import StreamChecks
-        observe = StreamChecks(ops, revision=cfg["revision"])
+        observe = StreamChecks(ops, revision=cfg["revision"], channels=rows)
         try:
             body = fetch_master(row["master_url"], allowed, cfg["timeout"])
-            attrs = next(
-                attributes(line.split(":", 1)[1])
-                for line in body.decode().splitlines()
-                if line.startswith("#EXT-X-STREAM-INF:")
-            )
-            width, height = map(int, attrs["RESOLUTION"].split("x"))
+            width, height = resolution(body)
         except Exception:
             observe(slug, False)
             raise
@@ -771,7 +781,7 @@ def listener(ops, cfg):
         return active.is_set() and _cfg(ops)["revision"] == cfg["revision"]
 
     from services71 import StreamChecks
-    cache.observe = StreamChecks(ops, valid, cfg["revision"])
+    cache.observe = StreamChecks(ops, valid, cfg["revision"], channels=rows)
     server = PrivateServer(
         (bind, port), make_handler(cache, m3u(rows, cfg["selected"]), valid)
     )

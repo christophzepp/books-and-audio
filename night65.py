@@ -150,6 +150,27 @@ def tail_status(snap, now, start, configured=False):
         return None
     phase = "neutarr_tail"
     night = str(dt.datetime.fromtimestamp(start, native.ZONE).date())
+    local = dt.datetime.fromtimestamp(now,native.ZONE)
+    if night != str(local.date()-dt.timedelta(days=int(local.hour<12))) and "tail73" in snap:
+        # After midday, phase_states and the sidecar concern the upcoming
+        # night. Only the matching main report can still prove its old tail.
+        proof = snap["tail73"]
+        begun = dt.datetime.fromtimestamp(began,native.ZONE)
+        if (type(proof) is not dict or proof.get("night") != night
+                or proof.get("started") != began
+                or night != str(begun.date()-dt.timedelta(days=int(begun.hour<12)))):
+            return "unverified"
+        state = proof.get("state")
+        if state=="absent":
+            return "unverified" if configured else None
+        if state in ("blocked","failed","running"):
+            return state
+        if (snap.get("inflight") is not False or snap.get("legacy_active",False) is not False
+                or snap.get("last_ok") is not True):
+            return "unverified"
+        if state=="deferred":
+            return "not_run" if proof.get("outside") is True else "deferred"
+        return "verified" if state=="completed" else "unverified"
     state = (snap.get("phase_states") or {}).get(phase)
     closed = {s for s in ("completed","deferred") if phase in (snap.get(s) or {}).get(night, [])}
     if state is None and len(closed)==1:

@@ -179,23 +179,29 @@ def covers_ntfy(ops,con,target):
             for level in ch.get("levels",LEVELS)}
 
 
-def _reserve_ntfy(ops,con,seq,ch):
-    # One claim per actual topic, even when a channel carries multiple topics.
-    # The claim and the channel's sending record share one transaction. Unknown
-    # responses remain reserved, never replayed through another worker.
+def _destinations(ch):
+    if ch.get("kind")!="ntfy":
+        yield ch,None,ch["id"]
+        return
+    for target,topic in _ntfy_routes(ch).items():
+        single=dict(ch,options=dict(ch["options"],topics=topic)) if topic else ch
+        # '#' cannot occur in a configured channel id. Keep the public name
+        # intact, but give each receiver its own durable in-flight record.
+        yield single,target,ch["id"]+"#"+target
+
+
+def _reserve_ntfy(ops,con,seq,ch,target):
+    # Pre-73 in-flight sends had one record for an entire group. Any of its
+    # topics might already have accepted the message. Do not replay them.
+    if con.execute("SELECT 1 FROM deliveries WHERE seq=? AND channel=?",(seq,ch["id"])).fetchone():
+        return False
     key="notify72."+str(seq)
     owners=ops.get(key,{},con)
-    topics=[]
-    for target,topic in _ntfy_routes(ch).items():
-        if target not in owners:
-            owners[target]=dict(via="reports",id=ch["id"])
-            topics.append(topic)
-    if not topics:
-        return None
+    if target in owners:
+        return False
+    owners[target]=dict(via="reports",id=ch["id"])
     ops.put(key,owners,con)
-    if topics==[""]:
-        return ch
-    return dict(ch,options=dict(ch["options"],topics=",".join(topics)))
+    return True
 
 
 def deliver(ctx,cfg,now,sender=send):
@@ -211,22 +217,18 @@ def deliver(ctx,cfg,now,sender=send):
     with ops.transaction(False) as con:
         notices=con.execute("SELECT * FROM notices WHERE sent=0 ORDER BY seq LIMIT 10").fetchall()
     for n in notices:
-        for ch in reports["channels"]:
-            if not ch.get("enabled",True) or n["level"] not in ch["levels"]:
-                continue
+        routes=(route for ch in reports["channels"]
+                if ch.get("enabled",True) and n["level"] in ch["levels"]
+                for route in _destinations(ch))
+        for ch,target,channel_id in routes:
             with ops.transaction() as con:
-                if ch.get("kind")=="ntfy":
-                    if con.execute("SELECT 1 FROM deliveries WHERE seq=? AND channel=?",
-                                   (n["seq"],ch["id"])).fetchone():
-                        continue
-                    ch=_reserve_ntfy(ops,con,n["seq"],ch)
-                    if ch is None:
-                        continue
-                if not con.execute("INSERT OR IGNORE INTO deliveries VALUES(?,?,'sending',?)",
-                                   (n["seq"],ch["id"],ops.clock())).rowcount:
+                if target and not _reserve_ntfy(ops,con,n["seq"],ch,target):
                     continue
-                # Preserve the destination even if the worker dies before the response.
-                overview70.remember_target(ops, con, ch, n["seq"])
+                if not con.execute("INSERT OR IGNORE INTO deliveries VALUES(?,?,'sending',?)",
+                                   (n["seq"],channel_id,ops.clock())).rowcount:
+                    continue
+                if not target:
+                    overview70.remember_target(ops, con, ch, n["seq"])
             try:
                 artwork=ops.get("poster26."+str(n["seq"])) if ch.get("options",{}).get("poster") else None
                 status="sent" if sender(ch,"Books & Audio · "+n["message"],**({"event_image":artwork} if artwork else {})) else "failed"
@@ -235,7 +237,7 @@ def deliver(ctx,cfg,now,sender=send):
                 status="unknown"
             with ops.transaction() as con:
                 con.execute("UPDATE deliveries SET state=?,stamp=? WHERE seq=? AND channel=?",
-                            (status,ops.clock(),n["seq"],ch["id"]))
+                            (status,ops.clock(),n["seq"],channel_id))
         with ops.transaction() as con:
             con.execute("UPDATE notices SET sent=1 WHERE seq=?",(n["seq"],))
             con.execute("DELETE FROM kv WHERE k=?",("poster26."+str(n["seq"]),))

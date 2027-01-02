@@ -3,7 +3,7 @@ import re
 from collections import defaultdict
 from pathlib import PurePosixPath
 
-from series22_rules import NUMBER, plan, prior_decision, lookup
+from series22_rules import NUMBER, plan, prior_decision, placement
 from series_listenarr import Defer
 
 EXPLICIT = re.compile(r'\b(?:Folge[n]?|Episode)\s*[:.#-]?\s*(\d{1,6}(?:\s*[-–]\s*\d{1,6})?)(?!\d|[.,]\d)', re.I)
@@ -12,7 +12,7 @@ FOLDER = re.compile(r'(?:^| - )(\d{1,6}(?:[-–]\d{1,6})?) - ')
 
 def interval(value):
     m = NUMBER.fullmatch(str(value).strip())
-    if not m or m[2]:
+    if not m or (m[2] and m[2].strip('0')):
         return None
     low, high = int(m[1]), int(m[3] or m[1])
     return (low, high) if 0 < low <= high else None
@@ -54,14 +54,14 @@ def findings(rows, config=None):
         invalid = False
         try:
             decision = exception(row, config) or {}
-            rule = lookup(book, config.get('rules', [])) if decision and decision['mode'] != 'keep' else {}
+            rule, name, season, edition = placement(dict(book, series=row['series']), config, decision)
         except (Defer, KeyError, ValueError, TypeError):
             decision, rule, invalid = {}, {}, True
+            name, season, edition = row['series'], '', ''
         mode = decision.get('mode')
-        season = str(decision.get('season') or book.get('seasonNumber') or book.get('season') or rule.get('season') or '')
-        edition = str(decision.get('edition') or rule.get('edition') or book.get('edition') or '')
-        name = row['series']
-        group = (name.casefold(), str(member.get('seriesAsin') or book.get('seriesAsin') or ''), season, edition)
+        edition = str(edition or '')
+        identity = rule.get('id') if rule else member.get('seriesAsin') or book.get('seriesAsin')
+        group = (name.casefold(), str(identity or ''), season, edition)
         display = ' · '.join(v for v in (name, 'Staffel ' + season if season else '', edition) if v)
         title = row.get('title') or ''
         folder = PurePosixPath(row.get('source') or '/').name

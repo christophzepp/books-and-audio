@@ -153,7 +153,7 @@ def sync(covered=()):
     if path.is_symlink() or path.stat().st_size > 8 * 1024 * 1024:
         raise ValueError()
     snapshot = json.loads(path.read_bytes())
-    book_keys = sync70.book_keys(path.parent, snapshot)
+    review_keys = sync70.review_keys(path.parent, snapshot)
     if (snapshot.get('admin') or {}).get('reason'):
         yield row('books', 'critical', 'Buchabgleich', snapshot['admin']['reason'])
     if (snapshot.get('podcasts') or {}).get('fatal'):
@@ -182,8 +182,7 @@ def sync(covered=()):
             ):
                 continue
             seen.add(key)
-            ref = (book_keys.get(key) if name=='books' else
-                   incident_digest(['sync71',name,str(key)]) if not isinstance(key,tuple) else None)
+            ref = review_keys.get(name, {}).get(key)
             if ref and ref in covered:
                 continue
             page = (
@@ -449,9 +448,11 @@ def history(db, ctx, p):
         )
         events = [dict(at=t, state=label(s), reason=label(r)) for t, s, r in rows]
     else:
+        from overview70 import channel_label
         with ctx['ops'].transaction(False) as con:
             events = [
-                dict(at=int(t), state=label(s), reason=label(peer + ' · ' + a))
+                dict(at=int(t), state=label(s), reason=label(peer + ' · ' +
+                     (channel_label(a) if peer=='Zustellung' else a)))
                 for t, s, peer, a in con.execute(
                     """
                 SELECT created,state,peer,action FROM (

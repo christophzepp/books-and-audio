@@ -16,7 +16,7 @@ SYSTEM = ("backup25", "schedule", "arr23.config", "identity25", "media.api24",
           "problems68.policy", "ntfy35.config", "cardcal26.policy", "dav26.config",
           "tracking26.policy", "livetv26.approval")
 MUSIC = ("config", "inputs", "clients", "options43", "discovery", "providers22", "transfer-settings",
-         "imports23_options", "monitor45", "pipeline46", "library47.profile", "recognition52",
+         "imports23_options", "imports25.profile", "monitor45", "pipeline46", "library47.profile", "recognition52",
          "recovery50", "stalled50.hours", "care24.inboxes", "care24.logging", "care24.mapper",
          "care24.clients", "care25.connection", "care25.clients", "care25.beets", "care25.redis",
          "care24.profiles", "care.rules", "beets31.config", "music.wav53", "auto")
@@ -213,6 +213,12 @@ def _external71(ops, readonly, result, key):
                 mark("approvals",prefix+"/admin.sqlite/podcast27.*",other)
 
 
+def _inputs73(profiles):
+    # Same stable fields as music_batch.profile_revision, including in older archives.
+    return {alias: ({k:v for k,v in entry.items() if k not in ("at","error","count")}
+                    if isinstance(entry, dict) else entry) for alias,entry in profiles.items()}
+
+
 def snapshot(ops, readonly, salt=None):
     """The random comparison key lives only inside the encrypted archive."""
     salt = salt or secrets.token_hex(32)
@@ -225,6 +231,8 @@ def snapshot(ops, readonly, salt=None):
         private = {"connections": [], "approvals": []}
         if name in ONLY and isinstance(data, dict):
             data = {k:v for k,v in data.items() if k in ONLY[name]}
+        if full == "music/inputs":
+            data = _inputs73(data)
 
         def project(value, path=()):
             if isinstance(value, list):
@@ -258,7 +266,20 @@ def snapshot(ops, readonly, salt=None):
                     out[field] = project(v,loc)
             return out
 
-        if name in ("media.api24","management31"):
+        if full == "music/imports25.profile":
+            # Only numeric limits and verbosity are portable. Keep approvals
+            # (including sharing names with AI) and endpoint bindings opaque.
+            limits = {"interval","workers","limit","pause","depth","retention","age","leftover",
+                      "settle","nzb_age","low_score","skip_source","missing_age","log"}
+            connections = {"watch","handoff","blackhole","failed","trash","soularr","soul_remote",
+                           "soul_local","clients","dashboard","links","journal"}
+            fields = data["values"]
+            value = {"values":project({k:v for k,v in fields.items() if k in limits})}
+            private["approvals"].append(("scope", data.get("scope")))
+            for field,v in sorted(fields.items()):
+                if field not in limits:
+                    private["connections" if field in connections else "approvals"].append((field,v))
+        elif name in ("media.api24","management31"):
             private["connections"].append((name,data))
             value = {}
         elif name in ("music.wav53","auto","pipeline46.rules","arr24.delegation"):
@@ -290,6 +311,8 @@ def compare(ops, readonly, doc):
                 return "neu"
             if legacy and k in (live["connections"].keys() | live["approvals"].keys()):
                 return "altes Format · eingeschränkt vergleichbar"
+            if group=="settings" and k=="music/inputs":
+                return "unverändert" if old[k]==_inputs73(new[k]) else "geändert"
             return "unverändert" if old[k]==new[k] else "geändert"
         return [dict(name=k,state=change(k)) for k in sorted(old.keys() | new.keys())]
     return dict(diff=changes("settings"), connections=[] if legacy else changes("connections"),

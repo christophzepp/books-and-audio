@@ -1167,7 +1167,7 @@ def _admin_loop(args, root, config, credentials, bridge_type, journal, activity)
                             import podcast_sync
                             with bookorbit_scope.podcast_database(bridge):
                                 report = podcast_sync.run(bridge, args.apply, cfg.get('settle_seconds', args.settle))
-                                if args.apply and os.getenv('BA22_ROOT') and report.get('mapped'):
+                                if args.apply and os.getenv('BA22_ROOT') and report.get('mode') == 'apply':
                                     import podcast27
                                     podcast27.tick(admin.store, bridge, report)
                                 if args.apply: bridge.deliver_notifications()

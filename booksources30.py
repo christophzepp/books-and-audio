@@ -369,7 +369,8 @@ def search_observation(ops, row, name, profile):
     started = time.time()
     queried = False
     def mark():
-        nonlocal queried
+        nonlocal queried, started
+        started = time.time()
         queried = True
     if profile.get("enabled") and "revision" in row:
         profile["_observed72"] = mark

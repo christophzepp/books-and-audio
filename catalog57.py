@@ -171,8 +171,14 @@ def handle(action, payload, ctx, db):
         db.execute('BEGIN IMMEDIATE')
         put(db, _base(name), dict(trust(snap, scope), approval72=digest([scope,snap.proof])))
         put(db, _uncertain(name), None)
-        view.update(baseline=len(snap), issue='', preview='', checked=now, blocked=0,
-                    samples=[], reason='Bestand bestätigt.')
+        # A reference authorises a baseline, never a successful comparison.
+        target = name in cfg['targets']
+        view.update(baseline=len(snap), issue='', preview='', checked=now,
+                    blocked=view.get('ambiguous', 0) if target else 0,
+                    comparison_pending=target,
+                    reason='Referenz bestätigt. Erneuter Titelabgleich ausstehend.' if target else 'Bestand bestätigt.')
+        if not view['blocked'] and not view.get('missing'):
+            view['samples'] = []
         _event(state, now, name, f'{len(snap)} Titel als Referenz bestätigt.')
     else:
         if not selected(cfg):
@@ -239,7 +245,7 @@ def _load(ctx, db, name, links, cfg, now, preview, view):
     return snap, changed, base
 
 
-def _batch(ctx, db, name, snap, base, todo, remove, limit, now, view, state):
+def _batch(ctx, db, name, snap, base, todo, remove, limit, now, view, state, source):
     """Persist intent before the first request. No blind retry on a lost response."""
     key = _uncertain(name)
     operation = 'remove' if remove else 'add'
@@ -270,7 +276,8 @@ def _batch(ctx, db, name, snap, base, todo, remove, limit, now, view, state):
             view['blocked'] -= len(done)
             if not base['recent']:
                 base['alert'] = False
-                view.update(issue='', samples=[])
+                view.update(issue='', samples=[], comparison_pending=True,
+                            reason='Wachstum bereinigt. Erneuter Titelabgleich ausstehend.')
         else:
             matches = {x: i for i in created for x in fresh.by_id[i]['ids'] if fresh.ids[x] == 1}
             results = [{matches[x] for x in r['ids'] if x in matches} for r in done]
@@ -279,19 +286,22 @@ def _batch(ctx, db, name, snap, base, todo, remove, limit, now, view, state):
                 raise RuntimeError('Abweichende Importbestätigung.')
             for expected, result in zip(done, results):
                 actual = fresh.by_id[next(iter(result))]
-                if (label(actual) != label(expected) or actual.get('monitored') is not False
+                if (source.pair(expected, fresh) is not True or actual.get('monitored') is not False
                         or actual['files'] is True or (expected.get('format') and actual.get('format')
                         and expected['format'] != actual['format'])):
                     raise RuntimeError('Unerwartete Ausgabe oder Überwachung.')
             base['known'].extend(sorted(created))
             view['baseline'] = len(base['known'])
             view['added'] = len(done)
-            view['missing'] -= len(done)
+            missing, unclear = source.diff(fresh)
+            view.update(missing=len(missing), blocked=len(unclear), ambiguous=len(unclear),
+                        samples=_sample(unclear or missing))
         view['count'] = len(fresh)
         _event(state, now, name, f'{len(done)} Titel ' + ('entfernt und geprüft.' if remove else 'ergänzt und geprüft.'))
     state['cursor'][name + operation] = cursor + tried - len(done)
     if tried > len(done):
-        view['reason'] = f'{tried - len(done)} Vorgänge ohne sicheren API-Nachweis zurückgestellt.'
+        view['deferred'] = tried - len(done)
+        view['reason'] = f'Ohne sicheren API-Nachweis zurückgestellt · {view["deferred"]}.'
     # Save the new evidence before releasing the retry block.
     put(db, _base(name), base)
     put(db, key, None)
@@ -328,7 +338,8 @@ def cycle(ctx, db, state, links, now, preview=False):
                                       if name in ARR else 'Neue Einträge bleiben vom Abgleich ausgeschlossen.')
                 else:
                     todo, unclear = source.diff(snap)
-                    view.update(missing=len(todo), blocked=len(unclear), samples=_sample(unclear or todo))
+                    view.update(missing=len(todo), blocked=len(unclear), ambiguous=len(unclear),
+                                samples=_sample(unclear or todo))
                     if unclear:
                         view['reason'] = 'Mehrdeutige Einträge oder fehlende Kennungen bleiben offen.'
                     if preview and view['baseline'] is None:
@@ -351,7 +362,7 @@ def cycle(ctx, db, state, links, now, preview=False):
             if not preview and base:
                 put(db, _base(name), base)
                 if todo and remaining:
-                    remaining -= _batch(ctx, db, name, snap, base, todo, remove, remaining, now, view, state)
+                    remaining -= _batch(ctx, db, name, snap, base, todo, remove, remaining, now, view, state, source)
             if not preview and change and change.alert and view['issue']:
                 if not state.get('views', {}).get(name, {}).get('blocked'):
                     _event(state, now, name, view['issue'])
@@ -365,9 +376,13 @@ def cycle(ctx, db, state, links, now, preview=False):
             _event(state, now, name, view['issue'] + ' (' + type(error).__name__ + ')')
         if not preview and ctx.get('notify') and (view['issue'] or not view.get('comparison_pending')) and (view['baseline'] is not None or not view['count']
                                                   or get(db, _uncertain(name))):
-            ctx['notify']('series22.catalog.' + name,
-                          LABELS[name] + ' · ' + (view['issue'] or 'Katalogprüfung erfolgreich.'),
-                          'critical' if view['issue'] else 'recovered')
+            message = view['issue']
+            if not message and (view.get('deferred') or view['blocked']):
+                message = view['reason'] or 'Offene Titelzuordnungen prüfen.'
+            if message or not view['missing']:
+                ctx['notify']('series22.catalog.' + name,
+                              LABELS[name] + ' · ' + (message or 'Katalogprüfung erfolgreich.'),
+                              'critical' if message else 'recovered')
     state.update(views=views, last=now)
     if not preview:
         state.update(next=start + 1, due=now + 60 * cfg['interval'])

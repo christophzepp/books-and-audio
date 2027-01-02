@@ -84,9 +84,16 @@ def matching_report(last, header, audio, ebooks):
     return result
 
 
-def book_keys(control, snapshot=None):
-    """Project the exact existing media69 case keys into a read-only overview."""
+def podcast_target(active, peers, ident, peer):
     from operations22 import digest as case_digest
+    names = ('audiobookshelf', 'jellyfin', 'pinepods') if peer == 'pine' else ('audiobookshelf', 'jellyfin')
+    return [case_digest({k:sorted(active.get(k, ())) for k in names}), ident, peer, peers.get(peer)]
+
+
+def review_keys(control, snapshot=None):
+    """Return scoped scanner keys. Missing or partial inventories aren't empty accounts."""
+    from operations22 import digest as case_digest
+    import podcast_guard71 as guard
     limit = 8 * 1024 * 1024
     def read(name):
         path = control / name
@@ -95,12 +102,13 @@ def book_keys(control, snapshot=None):
         return json.loads(path.read_bytes())
     if snapshot is None:
         snapshot = read('status.json')
-    active = {k:[] for k in ('audiobookshelf','jellyfin','bookorbit')}
+    active = {k:[] for k in ('audiobookshelf','jellyfin','bookorbit','pinepods')}
     if (control / 'connections-public.json').is_file():
         for profile in read('connections-public.json').get('profiles',[]):
             if profile.get('active') and profile.get('kind') in active:
                 active[profile['kind']].append(str(profile.get('id')))
-    scope = case_digest([snapshot.get('bookorbit_scope'),{k:sorted(v) for k,v in active.items()}])
+    scope = case_digest([snapshot.get('bookorbit_scope'),{k:sorted(v) for k,v in active.items() if k != 'pinepods'}])
+    groups = {}
     keys = {}
     for row in snapshot.get('books') or []:
         ident = row.get('id') or row.get('abs_id')
@@ -110,7 +118,26 @@ def book_keys(control, snapshot=None):
         if row.get('sync_scope'):
             target.append(row['sync_scope'])
         keys[ident] = case_digest([row['type'] + '_review',target])
-    return keys
+    books = snapshot.get('books')
+    if (isinstance(books, list) and (keys or not books) and not snapshot.get('fatal')
+            and not (snapshot.get('admin') or {}).get('reason')):
+        groups['books'] = keys
+    source = snapshot.get('podcasts') or {}
+    peers = source.get(guard.HEADER) or {}
+    if (isinstance(source.get('episodes'), list) and not source.get('fatal') and not peers.get('stale')
+            and source.get('enabled') is not False):
+        keys = {}
+        for row in guard.projected(source):
+            ident = row['id']
+            peer = 'pine' if guard.impacts_pine(row) else 'core'
+            target = podcast_target(active, peers, ident, peer)
+            keys[ident] = case_digest(['podcast_review', target])
+        groups['podcasts'] = keys
+    return groups
+
+
+def book_keys(control, snapshot=None):
+    return review_keys(control, snapshot).get('books', {})
 
 
 def attach(row, mapping, last, header):

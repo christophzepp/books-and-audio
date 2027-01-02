@@ -106,11 +106,8 @@ def archive_receipt(ctx, cfg, job, extension):
         return copy_receipt(ctx, cfg, job, extension)
 
 
-def copy_receipt(ctx, cfg, job, extension, *, lookup=None):
-    """Check both the physical receipt and the independent media index entry."""
-    import media48
-    import music22
-
+def _copy_identity73(cfg, job, extension):
+    """Validate the immutable copy identity, including on superseded jobs."""
     method, origin = _copy_kind(job)
     proof, = job['evidence']
     action, = job['plan']['actions']
@@ -139,6 +136,18 @@ def copy_receipt(ctx, cfg, job, extension, *, lookup=None):
         and '..' not in PurePosixPath(source).parts and relative(target, cfg['library']).suffix.lower() == extension
     ):
         return
+    return method, origin, item, proof, track, command, fid, target, source, recording
+
+
+def copy_receipt(ctx, cfg, job, extension, *, lookup=None):
+    """Check both the physical receipt and the independent media index entry."""
+    import media48
+    import music22
+
+    identity = _copy_identity73(cfg, job, extension)
+    if not identity:
+        return
+    method, origin, item, proof, track, command, fid, target, source, recording = identity
     index = lookup(origin, item) if lookup else media48.get(ctx, 'music', origin, item)
     if not index:
         return
@@ -197,7 +206,7 @@ def index_reader72(db):
         yield lookup
 
 
-def index_state72(db, job, lookup=None, *, include_purged=False):
+def _direct_index72(db, job, lookup, *, include_purged=False):
     """Return a reason only for incomplete copy receipts. No write permission follows from this status."""
     import music22
     if (job.get('status') != 'verified' or (job.get('purged') and not include_purged)
@@ -205,9 +214,6 @@ def index_state72(db, job, lookup=None, *, include_purged=False):
         return ''
     if not music22.same_target71(db, job.get('config')):
         return 'profile_changed'
-    if lookup is None:
-        with index_reader72(db) as reader:
-            return index_state72(db, job, reader, include_purged=include_purged)
     try:
         _, origin = _copy_kind(job)
         proof, = job['evidence']
@@ -245,6 +251,75 @@ def index_state72(db, job, lookup=None, *, include_purged=False):
         return 'index_unavailable'
     except (AttributeError, IndexError, TypeError, KeyError, ValueError):
         return 'index_conflict'
+
+
+def _successor73(db, job, lookup):
+    """Follow only confirmed archive retries pointing back to this exact job.
+
+    File ID and tagged checksum can change. Audio, source digest, destination
+    and edition must agree. Neither a loose recording match nor an unresolved
+    retry is sufficient. Original evidence and retention dates are immutable.
+    """
+    proof, = job['evidence']
+    base = copy_id72('archive52', proof['original'], proof['recording40'])
+    pointer = db.get('music72.resume.' + base)
+    if not _hash(pointer) or pointer == job['id']:
+        return
+    extension = Path(proof['path']).suffix
+
+    def binding(item):
+        # _direct_index72 already checked each job's same_target71 profile.
+        # Scheduling changes are ignored only in this read-only comparison.
+        checked = dict(item, config=digest(db.config))
+        if (item.get('archive52') is not True or not _copy_identity73(db.config, checked, extension)
+                or any(item.get(k) for k in ('rollback','defect','prep_error','undo','undo_for'))):
+            raise Review('Archivbeleg nicht eindeutig')
+        p, = item['evidence']
+        return (p['original'], p['recording40'], p['pcm'], p['track'],
+                item['row']['artistId'], item['row']['albumId'], item['plan']['release'],
+                item['receipt'][str(p['track'])]['path'])
+
+    expected = binding(job)
+    latest = current = db.job(pointer)
+    if not latest or latest.get('id') != pointer or _direct_index72(db, latest, lookup, include_purged=True):
+        return
+    seen = set()
+    for _ in range(32):
+        previous = current.get('previous72')
+        if not _hash(previous) or previous in seen or binding(current) != expected:
+            return
+        seen.add(previous)
+        prior = job if previous == job['id'] else db.job(previous)
+        if (not prior or prior['id'] != previous or prior['command'] == current['command']
+                or prior['work'] == current['work'] or prior['media52'] == current['media52']
+                or not prior['verified40'] <= current['sent_at'] <= current['verified40']):
+            return
+        if previous == job['id']:
+            return latest
+        if _direct_index72(db, prior, lookup, include_purged=True) != 'index_missing':
+            return
+        current = prior
+
+
+def index_details73(db, job, lookup=None, *, include_purged=False):
+    if lookup is None:
+        with index_reader72(db) as reader:
+            return index_details73(db, job, reader, include_purged=include_purged)
+    issue = _direct_index72(db, job, lookup, include_purged=include_purged)
+    if issue == 'index_missing' and job.get('archive52') is True:
+        try:
+            replacement = _successor73(db, job, lookup)
+            if replacement:
+                return '', replacement
+        except (OSError, sqlite3.Error):
+            return 'index_unavailable', None
+        except (AttributeError, IndexError, TypeError, KeyError, ValueError):
+            return 'index_conflict', None
+    return issue, None
+
+
+def index_state72(db, job, lookup=None, *, include_purged=False):
+    return index_details73(db, job, lookup, include_purged=include_purged)[0]
 
 
 def _preview(db, ctx):

@@ -129,7 +129,7 @@ class Catalog:
                            [(r.album_id, now, r.language, r.narrator, r.kind, r.edition, r.season)
                             for r in items if r.streamable])
 
-    def lookup(self, query):
+    def lookup(self, query, *, on_request=None):
         if not valid_text(query) or len(query) > 512:
             raise ValueError("Ungültige Suche")
         album_id = tidal_album_id(query)
@@ -146,6 +146,8 @@ class Catalog:
             items = self.verified_matches(query, album_id)
             if items or fresh:
                 return items
+            if on_request:
+                on_request()
             data = self.native.album(album_id) if album_id else self.native.search(query)
             try:
                 if album_id:
@@ -385,9 +387,14 @@ def _rank(params, profile, fetch):
         return [], offset, limit
     if not valid_text(query) or len(query) > 512:
         raise ValueError("Ungültiger Suchbegriff")
-    if profile.get("_observed72"):
-        profile["_observed72"]()
-    items = fetch(query)
+    # Only an actual remote query can clear (or increment) a source incident.
+    mark = profile.get("_observed72")
+    if mark and isinstance(getattr(fetch, "__self__", None), Catalog):
+        items = fetch(query, on_request=mark)
+    else:
+        if mark:
+            mark()
+        items = fetch(query)
     if not isinstance(items, (list, tuple)) or len(items) > 100:
         raise OSError("Ungültige Trefferliste")
     results = {}

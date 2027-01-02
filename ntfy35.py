@@ -440,7 +440,7 @@ def _https(w, old, now):
                 kind="problem" if problem else "recovery",
             )
         )
-    return {"problem": problem}, events, dict(summary=summary)
+    return {"problem": problem, "http": status, "days": days}, events, dict(summary=summary)
 
 
 def _image(ops, cfg, w, old, now):
@@ -754,7 +754,9 @@ def _permitted(cfg, item):
 
 def route(cfg, w):
     cat = categories(cfg)[w["category"]]
-    return (cfg["url"], cfg["auth"], cfg["username"], cat["id"], cat["topic"], cat["priority"], cat["tags"])
+    # Priority belongs to the queued event, tags are rendered at delivery.
+    # Neither changes the permitted recipient.
+    return (cfg["url"], cfg["auth"], cfg["username"], cat["id"], cat["topic"])
 
 
 def load(ops, con=None):
@@ -1298,6 +1300,12 @@ def _deliver(ops, now):
         )
         history(rt, now, item, result)
         if result == "sent":
+            # A confirmed manual retry can outlive the 100-row UI history.
+            # Retain only the opaque id and acceptance time, never the payload.
+            if row.get("retry73"):
+                accepted = ops.get("ntfy73.accepted",{},con)
+                accepted[row["id"]] = now
+                ops.put("ntfy73.accepted",accepted,con)
             rt["queue"].remove(row)
             _refill(ops,con,rt)
         ops.put(RUNTIME, rt, con)
@@ -1387,7 +1395,7 @@ def handle(action, payload, ctx):
                 message = "Nachricht verworfen."
             else:
                 check(item["state"] in ("failed", "unknown") and _permitted(cfg, item))
-                item.update(state="waiting", attempts=0, next=now)
+                item.update(state="waiting", attempts=0, next=now, retry73=True)
                 history(rt, now, item, "retry")
                 message = "Nachricht erneut vorgemerkt."
         elif action == "check":

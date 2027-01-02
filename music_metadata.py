@@ -1,6 +1,7 @@
 """Isolated Beets library, bounded uploads and one-track approval for mixed packages."""
 
 import base64
+import json
 import re
 import stat
 import os
@@ -417,10 +418,13 @@ def propose(db, api, row, p):
     return plan
 
 
-def submit(db, api, ctx, row, p):
+def submit(db, api, ctx, row, p, *, automatic=False):
     from music22 import require_window
+    from music_batch import automatic_allowed
 
     cfg = db.config
+    if automatic and (not db.get('auto') or not automatic_allowed(db)):
+        raise Review('Automatische Übernahme nicht freigegeben')
     if (
         not cfg['enabled']
         or not cfg['sole_owner']
@@ -534,6 +538,8 @@ def submit(db, api, ctx, row, p):
         safety50.library(db, ctx)
         if work.is_symlink() or work.stat().st_nlink != 1 or sha256_file(work) != job['evidence'][0]['copy']:
             raise Review('Kopie vor Übergabe verändert')
+        if automatic and (not db.get('auto') or not automatic_allowed(db)):
+            raise Review('Automatische Übernahme nicht freigegeben')
     except Exception:
         if dest.is_dir() and not dest.is_symlink():
             for created in [work, work.with_suffix('.new.flac')]:
@@ -567,10 +573,16 @@ def handle(db, api, ctx, action, p):
         return music_trash23.handle(db,action,p)
     if action == 'list':
         items = []
+        busy = db.pending()
+        batch = json.dumps(db.get('batch', []))
+        removed = {key for (key,) in db.db.execute("SELECT k FROM meta WHERE k LIKE 'trash23:%'")}
         for (k,) in db.db.execute("SELECT k FROM meta WHERE k LIKE 'audio-entry:%' LIMIT 250"):
             item = db.get(k)
-            if item.get('status')=='inspected' and not any(item.get(k) for k in ('derived','batch','parent')):
+            if (music_trash23.eligible(item) and not busy and item['id'] not in batch
+                    and music_trash23.TRASH + item['id'] not in removed):
                 item['trash_id']=digest(item)
+            elif item.get('status')=='inspected' and not any(item.get(k) for k in ('derived','batch','parent')):
+                item['protected_trash73']=True
             item['editable'] = bool(item.get('batch')) or item.get('source') != 'library'
             items.append(
                 {
@@ -588,6 +600,7 @@ def handle(db, api, ctx, action, p):
                         'editable',
                         'auto_reason',
                         'trash_id',
+                        'protected_trash73',
                     )
                 }
             )
@@ -627,6 +640,8 @@ def handle(db, api, ctx, action, p):
     if action == 'discard':
         if row.get('derived') or (row.get('parent') and row['status'] != 'sent'):
             raise Review('Zuerst die Korrektur zurücknehmen')
+        if row.get('status') == 'inspected' and not row.get('batch'):
+            raise Review('Geprüfte Einzelkopien nur über den Papierkorb entfernen')
         path = path_of(row)
         if path.exists():
             if path.is_symlink() or path.stat().st_nlink != 1 or path.stat().st_size != row['bytes']:
