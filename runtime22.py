@@ -192,7 +192,8 @@ def worker(peer):
     ctx=context(ops)
     mod=importlib.import_module(peer)
     if peer=="maintenance22":
-        import ntfy35
+        import ntfy35, problems68
+        threading.Thread(target=problems68.run, args=(dict(ctx),STOP), daemon=True, name="incident-review").start()
         threading.Thread(target=ntfy35.run, args=(ctx,STOP), daemon=True, name="ntfy-monitor").start()
     deadline=gc=backup=0
     progress=progress_reporter(ops,peer)

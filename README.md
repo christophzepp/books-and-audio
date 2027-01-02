@@ -1,5 +1,9 @@
 # Books & Audio
 
+**[v0.1.0-beta.68 · Probleme und Reparaturen](BETA68.md)**
+
+Prüfe [Videodateien](BETA63.md) und [Katalogabweichungen](BETA64.md), bevor du einzelne Reparaturen freigibst. Die neue Übersicht zeigt Nachweise, Verlauf und auf Wunsch eine KI-Bewertung. Unter [Server und Sicherungen](BETA67.md) findest du den Versionsvergleich und freigegebene Hostaufträge. Außerdem kannst du [Laufzeiten und Abhängigkeiten des Nachtlaufs](BETA65.md) prüfen und [Musiktitel einzeln importieren, Erkennungen korrigieren und Hörspiellücken sehen](BETA66.md).
+
 **[v0.1.0-beta.62](BETA62.md)** · [Überwachung und Bereinigung](BETA61.md) · [Einzelimporte und Hörspielpfade](BETA60.md) · [Nachtlauf und Lidarr](BETA59.md) · [Jellyfin und Wartungsbelege](BETA58.md) · [Katalogabgleich und Wachstumsschutz](BETA57.md) · [Archivbereinigung](BETA56.md) · [Manuelle Zuordnung](BETA55.md) · [MP3 und Katalog](BETA54.md) · [WAV-Import](BETA53.md) · [Musikerkennung](BETA52.md) · [Schutz und Wiederherstellung](BETA50.md) · [Musikanalyse und KI](BETA46.md) · [Bibliothekspflege](BETA47.md) · [Medienindex](BETA48.md) · [Handlungsbedarf](BETA49.md) · [Papierkorb und Rücknahmen](Sicherheit50.md)
 
 Beta 45 · [Neue Musik automatisch importieren](BETA45.md) · [Musikarchiv und Automatik](BETA44.md) · [Musik aus dem Downloadordner](BETA43.md) · [Lidarr und SABnzbd](BETA42.md) · [Wartungssteuerung und Meldungen](BETA41.md) · [Nachtbetrieb, Meldungen und NVMe-Musikimport](BETA40.md) · [Tdarr-Sammelaustausch](BETA39.md) · [Ausführung, Images und Zustellung](BETA38.md) · [Serverwerte vergleichen](NACHTLAUF37.md) · [Nachtlauf und Wartung](BETA36.md) · [ntfy einrichten](NTFY35.md) · [Hostprüfungen](HOST-NTFY35.md) · [Releases, Sicherungen und Downloads](RELEASES35.md)

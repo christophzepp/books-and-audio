@@ -601,6 +601,7 @@ window.BAmaintenance22=async function(root,call){
       }
     }
     if(n.protected37)protectedValues(n.protected37,comparison,display);
+    if(window.BAnight65&&data.night65)window.BAnight65(root,data,call,render);
     if(data.managed40)return;
     const preset=n.preset;
     if(!preset)return;

@@ -1,0 +1,23 @@
+[Unit]
+Description=Books & Audio · geprüfte Hostanfrage
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -ISB /usr/local/lib/books-audio/host67.py
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+StateDirectory=books-audio-ops67
+StateDirectoryMode=0700
+RuntimeMaxSec=600
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/books-audio/approved67 /usr/local/lib/media-nightly /usr/local/lib/books-audio
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes

@@ -28,7 +28,7 @@ def service_processes():
         if os.getenv(flag) == "1"
     }
 
-READS = {"recognition52_status","pipeline46_status","library47_status","library47_catalog","library47_detail","library47_findings",
+READS = {"audio66_status","problems68_status","recognition52_status","pipeline46_status","library47_status","library47_catalog","library47_detail","library47_findings",
          "attention49_list","attention49_history","recovery50_status","ntfy35_state", "status", "overview", "list", "state", "history", "logs", "health",
          "discovery_provider31_state", "discovery_arr31_state", "cleanup_care_plus_beets25_work31_status"}
 SCHEMA_DDL = """

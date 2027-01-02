@@ -662,6 +662,7 @@ window.BAmusic22 = async function(root, call) {
       note(section,[item.client,item.download,date(item.updated),item.reason].join(' · '));
       const buttons=block(section,'card-actions'),more=block(section);
       const run=async(action)=>render(await call(action,{id:item.id,revision:item.revision}));
+      if(!item.locked&&['new','retry','review'].includes(item.status))window.BAaudio66Job?.(section,call,item);
       if(openReview && ['review','ready','retry','waiting'].includes(item.status))
         button(buttons,'Zuordnung und Wiederholung',()=>openReview(item.id));
       button(buttons,'Nachweise anzeigen',async()=>{
@@ -777,6 +778,7 @@ window.BAmusic22 = async function(root, call) {
     catalog(root,d);
     monitor45(root);
     window.BApipeline46?.(root,call);
+    window.BAaudio66?.(root,call);
     window.BAlibrary47?.(root,call);
     window.BArecovery50?.(root,call);
     inputs(root);

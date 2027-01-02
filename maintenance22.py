@@ -707,6 +707,9 @@ def tick(ctx):
     deliver(ctx,cfg,now)
 
 def handle(action,payload,ctx):
+    if action.startswith("problems68_"):
+        import problems68
+        return problems68.handle(action[len('problems68_'):], payload, ctx)
     if action.startswith("ntfy35_"):
         import ntfy35
         return ntfy35.handle(action[7:],payload,ctx)
@@ -743,7 +746,7 @@ def handle(action,payload,ctx):
                 "host":{k:snap.get(k) for k in ("timestamp","approved","approved_tasks","containers","owner","timer_active","last_ok",
                          "free_gib","backup","snapraid","storage","busy","heavy_busy","all_drives_running",
                          "downloads40","compare_only40","night62")},
-                "night36":data,"managed40":status40,"media62":music_limit62.view(ops),
+                "night36":data,"managed40":status40,"night65":__import__("night65").view(ctx,cfg,snap,status40),"media62":music_limit62.view(ops),
                 "execution38":None if status40 else execution_status(cfg,snap,runs,checks,ops),
                 "protected":{"backup":protected["backup_time"],"snapraid":protected["snapraid_time"],
                              "storage":protected["retry_start"]},"today":str(night(now)),"decisions":decisions,"runs":runs,
@@ -752,6 +755,8 @@ def handle(action,payload,ctx):
         return ctx["ai"]("maintenance.schedule",{"title":"Nachtlauf","context":str(decisions)[:1500]})
     if payload.get("revision")!=digest(cfg):
         raise ValueError("Zeitplan hat sich geändert. Bitte neu laden.")
+    if action=="dependencies65":
+        return __import__("night65").save(ctx,cfg,payload)
     if managed40.selected() and action not in ("reports","reports.test","pause","resume"):
         raise ValueError("Für dieses Hostprofil ist nur die Steuerung des gemeinsamen Zeitplans freigegeben.")
     if action=="probe38":

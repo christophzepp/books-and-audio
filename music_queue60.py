@@ -135,7 +135,11 @@ def _choice(entry, hint, candidates, exclude, tolerance, shift=0):
         return "excluded", None
     if len(sounds) > 1 or (original and sounds and original not in sounds):
         return "conflict", None
-    artists = _artists(tags.get("artist") or tags.get("albumartist"))
+    local = hint.get("local66", {})
+    fix = local.get("fix") or {}
+    artists = _artists(fix.get("artist") or tags.get("artist") or tags.get("albumartist"))
+    if not fix:
+        artists.update(normalize(v) for v in local.get("aliases", ()))
     if not artists:
         artists.update(normalize(x) for x in hint.get("confirmed_aliases", ()) if x)
     viable = {}
@@ -170,7 +174,7 @@ def _choice(entry, hint, candidates, exclude, tolerance, shift=0):
         ):
             continue
         # Preserve version suffixes, punctuation-normalised only for tag matching.
-        direct = title == normalize(tags.get("title")) and artist in artists
+        direct = title == normalize(fix.get("title") or tags.get("title")) and artist in artists
         by_id = bool(t["rec"] and (original == t["rec"] or sounds == {t["rec"]}))
         model = (
             hint.get("status") == "ok"
@@ -255,6 +259,9 @@ def resolve(pairs, catalog, exclude, tolerance):
             titles.update(
                 normalize(v) for v in (e["tags"].get("title"), h.get("title")) if v
             )
+            local = h.get("local66", {})
+            if local.get("fix"):
+                titles.add(normalize(local["fix"]["title"]))
             ids.update((h.get("acoustic") or {}).get("recordings") or ())
             if e["tags"].get("musicbrainz_trackid"):
                 ids.add(e["tags"]["musicbrainz_trackid"])
@@ -295,7 +302,7 @@ def resolve(pairs, catalog, exclude, tolerance):
             status, target = _choice(e, h, tracks, exclude, tolerance, offset(e, pairs))
             decisions.append(
                 dict(
-                    entry=e, status=status, target=target, recognition=routes.display(h)
+                    entry=e, status=status, target=target, recognition=routes.display(h), local=h.get("local66", {})
                 )
             )
     return consolidate(decisions)
@@ -318,11 +325,12 @@ def consolidate(decisions):
     return decisions
 
 
-def eligible(db, job):
+def eligible(db, job, *, review=False):
     r = job["row"]
     return (
         (
             job.get("status") == "new"
+            or (review and job.get("status") == "review")
             or (job.get("status") == "retry" and 0 < job.get("next", 0) <= time.time())
         )
         and job.get("config") == digest(db.config)
@@ -355,7 +363,7 @@ def checkpoint(db, api, ctx, job):
     music.require_window(ctx)
     cfg = db.config
     need(
-        eligible(db, job)
+        eligible(db, job, review=ctx.get("audio66_review") == digest(job))
         and db.get("auto")
         and db.get("tested") == digest(cfg)
         and not db.get("error")
@@ -506,7 +514,10 @@ def analyze(db, api, ctx, job, *, openai_only=False):
     )
     path = _catalog(api, job["row"])
     need(path, "Lidarr-Katalog für die Zweitprüfung erforderlich")
-    pairs = [(e, hints.get(str(i), {})) for i, e in enumerate(valid)]
+    from audio66 import local_matches
+
+    pairs = [(e, dict(hints.get(str(i), {}), local66=local))
+             for i, (e, local) in enumerate(zip(valid, local_matches(db, valid)))]
     decisions = (
         resolve(pairs, path, db.config["exclude"], db.config["tolerance_ms"])
         if pairs
@@ -606,7 +617,7 @@ LABELS = {
 }
 
 
-def execute(db, api, ctx, job, *, apply=False, openai_only=False):
+def execute(db, api, ctx, job, *, apply=False, openai_only=False, inspect_plan=None):
     """Run inside both worker locks. Never use operator input as a path or a target."""
     import music_import52
 
@@ -617,6 +628,8 @@ def execute(db, api, ctx, job, *, apply=False, openai_only=False):
         "Bewusste Rückstellung oder früheren Versand prüfen",
     )
     entries, items, origin = analyze(db, api, ctx, job, openai_only=openai_only)
+    if inspect_plan:
+        inspect_plan(entries, items, origin)
     for d in items:
         if d["status"] != "candidate":
             continue

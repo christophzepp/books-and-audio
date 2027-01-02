@@ -373,6 +373,7 @@ window.BAseries22 = async function (root, call) {
       const box=block(metrics,'metric');el(box,'span',names[name]);el(box,'strong',String(data.counts[name]||0));
     }
     if(data.withoutFiles)hint(summary,'Listenarr meldet '+data.withoutFiles+' Einträge ohne Dateien. Die Ansicht „Ohne Dateien“ zeigt auch offene Zuordnungen.');
+    if(data.numbering)button(summary,'Folgen und Lücken prüfen · '+data.numbering,async()=>{view='numbering';page=0;query='';await refresh();});
     const progress=details(summary,'Bestand nach Reihe');
     for(const [name,counts] of Object.entries(data.progress)){
       el(progress,'strong',name);hint(progress,Object.entries(counts).map(([k,v])=>v+' '+names[k]).join(' · '));
@@ -380,7 +381,7 @@ window.BAseries22 = async function (root, call) {
     if(data.catalog)catalog(block(root,'panel'),data.catalog);
     edit(root);
     const section=block(root,'panel'), nav=block(section,'list-tools');
-    const tab=field(nav,'Ansicht',view,{issues:'Ausnahmen und Restdateien',withoutFiles:'Ohne Dateien',preview:'Sammelvorschau',decisions:'Gespeicherte Ausnahmen',all:'Gesamter Bestand'});
+    const tab=field(nav,'Ansicht',view,{numbering:'Folgen und Lücken',issues:'Ausnahmen und Restdateien',withoutFiles:'Ohne Dateien',preview:'Sammelvorschau',decisions:'Gespeicherte Ausnahmen',all:'Gesamter Bestand'});
     tab.onchange=async()=>{page=0;view=tab.value;query='';try{await refresh();}catch(e){hint(section,e.message);}};
     const search=field(nav,'Reihe oder Titel',query);
     button(nav,'Suchen',async()=>{page=0;query=search.value;await refresh();});
@@ -399,7 +400,15 @@ window.BAseries22 = async function (root, call) {
       approve.disabled=!data.baseline||Boolean(query);
     }
     const list=block(section,'review-list');
-    for(const row of data.entries)item(list,row);
+    if(view==='numbering'){
+      hint(section,'Kataloghinweise aus dem letzten Abgleich. Eine Lücke kann durch abweichende Zählung oder eine Sammelausgabe entstehen.');
+      for(const row of data.entries){
+        const line=block(list,'review-card');
+        el(line,'strong',row.series+' · '+row.title);
+        hint(line,row.reason);
+        button(line,'Reihe im Bestand öffnen',async()=>{view='all';page=0;query=row.series.split(' · ')[0];await refresh();});
+      }
+    }else for(const row of data.entries)item(list,row);
     const history=details(root,'Letzte Aktionen','panel podcast-settings');
     for(const [stamp,action,entry] of data.history)hint(history,date(stamp)+' · '+action+' · '+entry);
   }

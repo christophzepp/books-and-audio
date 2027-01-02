@@ -18,6 +18,9 @@ test_*.py
 !admin_static/*31.js
 !admin_static/catalogue33.js
 !admin_static/ntfy35.js
+!admin_static/night65.js
+!admin_static/audio66.js
+!admin_static/problems68.js
 !admin_static/pipeline46.js
 !admin_static/library47.js
 !admin_static/attention49.js

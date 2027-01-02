@@ -224,12 +224,30 @@ def _perform(store, provider, action, payload):
     return response
 
 
+def bookorbit_capability(store):
+    # Only use a fresh, successful host observation. Never probe guessed API paths.
+    from watch_deployment import BOOKORBIT_VERSION
+    try:
+        gate = json.loads((store.root / 'deployment.json').read_text())
+        version = gate['bookorbit_instance']['version']
+        if (gate.get('ok') is True and 0 <= time.time() - gate['checked_at'] <= 150
+                and BOOKORBIT_VERSION.fullmatch(version)):
+            return dict(version=version, native=int(version.lstrip('v').split('.')[0]) >= 4, enabled=False)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
 def handle(action, payload, store):
     try:
         _check(isinstance(payload,dict))
         if action == 'state':
             _check(not payload)
-            return {k:public(_read(store,k)) for k in PROVIDERS}
+            result = {k:public(_read(store,k)) for k in PROVIDERS}
+            observed = bookorbit_capability(store)
+            if observed:
+                result['bookorbit'] = observed
+            return result
         k = payload.get('provider')
         _check(k in PROVIDERS)
         with _exclusive(store,k):

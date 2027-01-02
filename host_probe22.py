@@ -536,6 +536,12 @@ def snapshot(cfg, now, read=document, unit=service, *, backup_journal=None):
             state["night62"] = dict(night_budget62.summary(report), started=timestamp(report["started"]))
         except (ImportError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
             pass
+    if "night65_host.py" in cfg.get("native_hashes40", {}) and path == Path("/var/lib/media-nightly/active.json"):
+        try:
+            import night65_host
+            state["night65"] = night65_host.summary(path.parent, report, now)
+        except (ImportError, ValueError, TypeError, KeyError, AttributeError, OSError, OverflowError, RecursionError):
+            pass  # The additional evidence never replaces the existing interlocks.
     recovered = (path == Path("/var/lib/media-nightly/active.json")
                  and apply_recovery(state, report, read, current, now, zone))
     if not _successful(current) and not recovered:

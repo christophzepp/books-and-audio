@@ -156,7 +156,13 @@ def unit(sql, db, ctx, opts, run, now, job):
         files.walk(sql, db.config, source, task, run, opts['min_cover'], ctx)
     elif phase == 1:
         ev = files.read(ctx, db.config, source, task, body['stamp'])
-        files.store(sql, source, task, ev, opts['min_cover'])
+        mid = files.store(sql, source, task, ev, opts['min_cover'])
+        prior = body.get('previous')
+        if prior and prior['checksum'] != ev['checksum']:
+            same = bool(prior['fingerprint'] and prior['fingerprint'] == ev.get('fingerprint'))
+            files.issue(sql, 'file/' + str(mid), 'changed_file', ev['metadata'].get('title') or task,
+                        mid=mid, path=ev['path'], previous=prior['checksum'], current=ev['checksum'],
+                        pcm_equal=same, reason='Dateiinhalt seit der letzten Prüfung geändert')
         run['checked'] += 1
     elif phase == 2:
         if source not in run['failed']:
@@ -309,7 +315,8 @@ def handle(db, ctx, action, p):
             m = media48.unpack(
                 sql.execute(media48.SELECT + 'WHERE id=? AND present=1', (int(p['mid']),)).fetchone()
             )
-            if not m or m['source'] not in opts['roots'] or m['checks'].get('result') != 'review':
+            if not m or m['source'] not in opts['roots'] or (m['checks'].get('result') != 'review'
+                    and digest([m['stamp'], m['mapping']]) != p.get('receipt')):
                 raise Review('Kein offener Dateinachweis')
             media48._write(sql, m['kind'], m['source'], m['item'], checks=dict(m['checks'], retry=True))
             return {'ok': True}

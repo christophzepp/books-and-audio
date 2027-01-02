@@ -32,7 +32,7 @@ window.BAlibrary47 = function(parent,call){
   const kinds={music:'Musik',audiobook:'Hörbücher',drama:'Hörspiele',podcast:'Podcasts',ebook:'E-Books'};
   const roots={'music-library':'Musikbibliothek','music-archive':'Separates Musikarchiv',audiobooks:'Hörbücher','audio-dramas':'Hörspiele',podcasts:'Podcasts',ebooks:'E-Books'};
   const statuses={idle:'Pausiert',queued:'Vorgemerkt',running:'Läuft',paused:'Wartet',finished:'Abgeschlossen',stale:'Profil geändert'};
-  const codes={identical:'Identische Tonspur',similar:'Ähnliche Aufnahme',defect:'Defekt bestätigt',review:'Prüfung offen',unverified:'Datei nicht bestätigt',
+  const codes={changed_file:'Dateiinhalt geändert',upconversion:'Mögliche Hochkonvertierung',identical:'Identische Tonspur',similar:'Ähnliche Aufnahme',defect:'Defekt bestätigt',review:'Prüfung offen',unverified:'Datei nicht bestätigt',
     missing_track:'Fehlender Titel',single:'Single oder EP fehlt',bonus:'Bonus-CD unvollständig',tags:'Metadaten',cover:'Titelbild prüfen',
     better_cover:'Besseres Titelbild im Album',binding:'Zuordnung prüfen',missing_file:'Datei nicht mehr vorhanden',service:'Dienstvergleich',
     service_error:'Dienst nicht überprüfbar',replacement:'Lokaler Ersatz verfügbar',error:'Prüffehler'};
@@ -64,9 +64,9 @@ window.BAlibrary47 = function(parent,call){
       if(offset)button(hist,'Neuere Einträge',()=>detail(host,mid,hint,offset-10));
       if(m.more)button(hist,'Ältere Einträge',()=>detail(host,mid,hint,offset+10));
     }
-    if(options.enabled&&m.present&&options.roots.includes(m.source)&&m.checks.result==='review'){
+    if(options.enabled&&m.present&&options.roots.includes(m.source)){
       button(host,'Beim nächsten Wartungslauf erneut prüfen',async()=>{
-        await post('recheck',{mid});note(host,'Prüfung vorgemerkt.');
+        await post('recheck',{mid,receipt:m.receipt});note(host,'Prüfung vorgemerkt.');
       });
     }
     if(!options.enabled||!m.present||m.source!=='music-library')return;
@@ -121,7 +121,11 @@ window.BAlibrary47 = function(parent,call){
       for(const issue of rows.rows){
         const line=fold(list,(codes[issue.code]||issue.code)+' · '+issue.title);
         json(line,issue.details);
-        if(issue.code==='similar')note(line,'Ein ähnlicher Ausschnitt ist ein Hinweis. Vor einer Entscheidung beide Fassungen vergleichen.');
+        const comp=issue.details.comparison;
+        if(comp)note(line,'Aufnahme-ID '+comp.recording+' · Mastering '+comp.mastering+' · Laufzeitdifferenz '+comp.delta_ms+' ms · '+(issue.details.lower_quality?'Niedrigere technische Qualität bei '+issue.details.lower_quality:'Keine Rangfolge'));
+        if(issue.code==='upconversion')note(line,'Starker Höhenabfall um '+issue.details.cutoff_hz+' Hz in '+issue.details.hits+' von '+issue.details.windows+' Proben. Auch eine gefilterte Originalaufnahme ist möglich.');
+        if(issue.code==='changed_file')note(line,'Neue Prüfsumme · '+(issue.details.pcm_equal?'Tonspur gleich':'Tonspur geändert oder ungeklärt')+' · Verursacher unbekannt');
+        if(issue.code==='similar')note(line,'Eine gemeinsame Kennung oder ähnliche Klangprobe ist ein Hinweis. Vor einer Entscheidung beide Fassungen vergleichen.');
         const buttons=div(line,'card-actions'),slot=div(line);
         const ids=[issue.details.mid,issue.details.other,issue.details.donor,...(issue.details.alternatives||[])].filter(Boolean);
         for(const mid of new Set(ids))button(buttons,'Nachweis #'+mid,()=>detail(slot,mid,issue.details));

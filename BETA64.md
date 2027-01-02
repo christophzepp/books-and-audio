@@ -1,0 +1,11 @@
+# Beta 64 · Katalogabgleich für Filme und Folgen
+
+Der Abgleich verwendet die [Videoprofile und Einbindungen](BETA63.md). Ein Durchlauf bearbeitet einen Arr-Titel und eine begrenzte Gruppe von Dateien. Die Position bleibt für den nächsten Durchlauf gespeichert. Es werden nur die eingerichteten Verzeichnisse geprüft.
+
+Unter Probleme lässt sich der führende Katalog auswählen. Für Filme und Serienfolgen lässt sich die gemeinsame Auswahl separat überschreiben. Zusätzlich sind `BA_VIDEO_MASTER_MOVIE` und `BA_VIDEO_MASTER_EPISODE` verfügbar. Zulässig sind `arr`, `jellyfin` und `nfo`. In den beiden letzten Fällen bleiben widersprüchliche Zuordnungen zur Prüfung offen. Automatische Korrekturen laufen ausschließlich von Arr zu NFO und Jellyfin.
+
+Bei einem eindeutigen Dateipfad und gemeinsamer externer Kennung kann der Worker fehlende oder fehlerhafte gleichnamige NFO-Dateien aus Arr erzeugen und falsche Staffel- oder Folgennummern berichtigen. Vorhandene NFO-Dateien werden vor der Änderung als `.ba63-….bak` gesichert. Danach wird genau der bestehende Jellyfin-Eintrag aktualisiert. Voraussetzung sind die Metadatenfreigabe, ein schreibberechtigtes Jellyfin-Profil und bei NFO-Änderungen die Schreibfreigabe für das Videoverzeichnis. Falsche Zuordnungen in den Arr-Daten selbst erfordern Prüfung. Der Worker benennt keine Medien um und überschreibt keine Nutzerstände.
+
+Die Liste unterscheidet leere oder nicht erreichbare Ordner, fehlende überwachte Veröffentlichungen, doppelte Folgennummern, Mehrfachzuordnungen und verwaiste Einträge. Nur ein vollständig gelesener Serienkatalog liefert Hinweise auf verwaiste Jellyfin-Dateien. Große oder mehrdeutige Kataloge werden als unvollständig markiert. Es gibt keine automatische Ordner- oder Kataloglöschung.
+
+Bei fehlenden Untertiteln kann Bazarr nach ausdrücklicher Freigabe eine Suche für die konkrete Folge oder den Film auslösen. Dazu muss auch Bazarr den Sprachbedarf bestätigen. Eine fehlende Tonspur kann mit der Ersatzfreigabe eine Einzelsuche über das vorhandene Arr-Sprachprofil anstoßen. Das gewünschte Sprachprofil muss dort bereits eingerichtet sein. Ein automatischer Arr-Import ist dabei ausgeschlossen. Die Suche gilt erst als erfolgreich, wenn Jellyfin die Sprache tatsächlich meldet.

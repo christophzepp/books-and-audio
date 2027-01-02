@@ -9,6 +9,7 @@ import time
 import zipfile
 from pathlib import Path, PurePosixPath
 
+import audio66_quality
 import imports25_audio
 import media48
 from imports24 import guard
@@ -194,7 +195,10 @@ def walk(sql, cfg, source, folder, state, min_cover, ctx):
                     if prior:
                         forget(sql, prior['id'])
                         media48._write(sql, kind, source, item, present=False)
-                    enqueue(sql, 1, source, rel, {'stamp': sig})
+                    body = {'stamp': sig}
+                    if prior and prior['present'] and prior.get('checksum'):
+                        body['previous'] = dict(checksum=prior['checksum'], fingerprint=prior.get('fingerprint'))
+                    enqueue(sql, 1, source, rel, body)
         if stamp(os.fstat(fd)) != before:
             raise Review('Ordner während der Prüfung geändert')
 
@@ -268,12 +272,15 @@ def analyze(path, kind, ext):
             checks['result'] = 'hashed'
     else:
         try:
-            proof = verify_copy(path)
+            sampler = audio66_quality.Sampler() if kind == 'music' and ext in AUDIO else None
+            proof = verify_copy(path, sampler=sampler) if sampler else verify_copy(path)
             fp = proof['pcm']
             checks.update(stream40=stream(proof), decoded=True)
             metadata.update(proof['tags'], duration_ms=round(proof['samples'] * 1000 / proof['rate']))
             if ext in AUDIO:
                 extra(path, metadata)
+                if sampler:
+                    checks['audio66'] = sampler.report(metadata)
             if kind == 'music' and metadata['duration_ms'] >= 18000:
                 try:
                     import music_fingerprint43
@@ -349,9 +356,9 @@ def pairs(sql, m):
             (m['fingerprint'], m['id']),
         )
     }
-    if c.get('chromaprint'):
+    if c.get('chromaprint') or rec:
         for field, value in (('recording', rec), ('name', name), ('sample', c.get('sample'))):
-            if value:
+            if value and (field == 'recording' or c.get('chromaprint')):
                 ids.update(
                     r[0]
                     for r in sql.execute(
@@ -371,15 +378,14 @@ def pairs(sql, m):
         similarity = None
         if not match:
             a, b = c.get('chromaprint'), other['checks'].get('chromaprint')
-            if not a or not b:
-                continue
-            from music_fingerprint43 import compare
-
-            similarity = compare(base64.b64decode(a), base64.b64decode(b))
-            if not similarity:
+            if a and b:
+                from music_fingerprint43 import compare
+                similarity = compare(base64.b64decode(a), base64.b64decode(b))
+            if not similarity and not (rec and rec == norm(other['metadata'].get('musicbrainz_trackid'))):
                 continue
         worse = None
-        if score(m)[0] and score(other)[0] and score(m) != score(other):
+        comparison = audio66_quality.compare(m, other, match)
+        if comparison['comparable'] and (match or similarity) and score(m)[0] and score(other)[0] and score(m) != score(other):
             worse = min((m, other), key=score)['path']
         info = {
             'left': m['path'],
@@ -388,6 +394,7 @@ def pairs(sql, m):
             'mid': m['id'],
             'lower_quality': worse,
             'similarity': similarity,
+            'comparison': comparison,
         }
         proof = issue(
             sql,
@@ -419,6 +426,9 @@ def store(sql, source, task, evidence, min_cover):
     if checks['result'] in ('review', 'defect'):
         issue(sql, 'file/' + str(mid), checks['result'], title, reason=checks['reason'], path=row['path'], mid=mid)
     if kind == 'music':
+        analysis = checks.get('audio66', {})
+        if analysis.get('state') == 'suspect':
+            issue(sql, 'file/' + str(mid), 'upconversion', title, path=row['path'], mid=mid, **analysis)
         cover = tags.get('cover')
         if cover is not None and min(cover['width'], cover['height']) < min_cover:
             issue(sql, 'file/' + str(mid), 'cover', title, cover=cover, path=row['path'], mid=mid)

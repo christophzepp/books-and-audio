@@ -33,6 +33,7 @@ TASKS = {
     'audiobooks.match': 'Vergleiche Hörstände und Hinweise zur Mitleseversion. Erkläre Abweichungen und fehlende Nachweise. Trenne Sekunden, Prozent und Abschluss.',
     'podcasts.match': 'Erkläre Sperre, Wartegrund oder Laufzeitunterschied. Trenne Position und Abschluss. Ein fehlender Hörstand bedeutet nicht ungehört. Zeige, welche Bestätigung fehlt.',
     'podcasts.delivery': 'Bestimme die letzte belegte Stufe von PinePods über gPodder bis Floppy und den nächsten Prüfschritt. Ein Abruf allein bestätigt noch keinen Import. Vermeide einen erneuten Vollimport.',
+    'maintenance.repair': 'Erkläre den gemeldeten Befund und die Grenzen der Belege. Empfiehl eine überprüfbare Maßnahme. Erfinde keine Ursache, rufe keine Werkzeuge auf und erteile keine Freigabe.',
     'maintenance.summary': 'Fasse lange Nachtphasen, Ausfälle und Engpässe zusammen.',
     'maintenance.schedule': 'Schlage passende Zeitfenster anhand konkurrierender Aufgaben vor.',
     'admin.diagnose': 'Erkläre wiederkehrende Fehlermuster anhand der Häufigkeiten. Priorisiere die Prüfung und benenne fehlende Belege für eine gemeinsame Ursache.',

@@ -252,6 +252,9 @@
       const result=await api(endpoint+'state',{});
       if(!current(id)) return;
       root.replaceChildren();
+      const bo=result.bookorbit;
+      const status=$('bookorbit66');
+      if(status)status.textContent=(bo?'Server '+bo.version+' · '+(bo.native?'Native Podcastfunktion vorgesehen. Der Zugriff auf Episoden und Hörstände ist noch nicht bestätigt.':'Podcasts erfordern BookOrbit ab Version 4.0.0.'):'Kein aktueller Versionsnachweis. Podcasts erfordern BookOrbit ab Version 4.0.0.')+' Der Podcast-Abgleich mit BookOrbit bleibt deaktiviert.';
       for(const provider of Object.keys(names)) {
         const box=add(root,'section','','panel service26');
         box.setAttribute('aria-label',names[provider]);

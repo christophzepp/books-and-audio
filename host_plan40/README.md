@@ -82,3 +82,16 @@ Nach der Medienkette prüft der Ablauf bei zurückgestellten Ordnerscans die eig
 4. Vor und nach der Installation die geschützten Module mit `python3 -ISB` importieren, alle Prüfsummen und die Freigaben kontrollieren. Nach dem Wechsel die Zeitsteuerung und die lesende Hostbrücke neu starten. Die aktuelle Planantwort, den Hoststatus mit dem Feld `night62` und die unveränderten Termine prüfen. Bei einer Abweichung die gesicherten Versionen mit den bisherigen Prüfsummen zurückspielen. Keine Medienaufgabe zur Installation auslösen.
 
 Die Regressionstests laufen mit `python3 -m unittest test_night_budget62 test_library_window59 test_probe36 test_media_adapter36`. Die Simulation unterscheidet die gewährte Laufzeit vom tatsächlichen Erfolg einer künftigen Mediennacht.
+
+## Nachtlauf ab Beta 65
+
+Die ergänzende Planung verwendet das verwaltete Profil mit dem nativen Ablauf aus Beta 62. Das Anwendungsimage installiert weiterhin keine Hostprogramme.
+
+1. Im Leerlauf die bisherigen Module, das Manifest, die Konfiguration, die Pins und den Planstand sichern. Auf einer Arbeitskopie des nativen Ablaufs `patch --dry-run -p1 < runtime65.patch` prüfen. Der Patch betrifft ausschließlich `runner.py`. Bei einem abweichenden Stand die Änderungen einzeln prüfen.
+2. Den geprüften Ablauf zusammen mit [night65_host.py](../night65_host.py) im root-eigenen nativen Modulverzeichnis und [host_probe22.py](../host_probe22.py) in der Hostbrücke installieren. Die Hashwerte der nativen Dateien in `native_hashes40`, den Hostdateien im Manifest und den Medien-Pins aktualisieren. Dazu die Zeitsteuerung nur im Leerlauf kurz anhalten. Die 28 Freigaben, Dienstbefehle und `clock.json` bleiben unverändert.
+3. Vor dem Wiederanlauf unter dem isolierten Python des Hosts prüfen, dass `tuple(p[0] for p in runner.PHASES) == runner.n65.ORDER` gilt und `runner.n65.policy()` die gewünschten Verbindungen liefert. Die optionale Datei `state/control/night65.json` hat Modus 0600 und gehört UID 1000. Fehlt die Datei, gelten nur die ursprünglichen Voraussetzungen. Ungültige Dateien sperren den Hauptlauf. Die Eingabe erlaubt höchstens 64 zusätzliche, vorwärts gerichtete Verbindungen. Sie enthält weder Zeitgrenzen noch Programmaufrufe und kann keine Hostfreigabe erweitern.
+4. Zeitsteuerung und lesende Hostbrücke mit geprüften Pins wieder in Betrieb nehmen. In der Statusantwort `night65`, die bisherigen Termine und den unveränderten Uhrstand prüfen. Bei Abweichungen die gesicherten Versionen zusammen mit den bisherigen Prüfsummen wiederherstellen. Keine Medienaufgabe zur Installation auslösen.
+
+Der Host betrachtet die letzten 32 Laufdateien im lokalen Zustandsverzeichnis. Für die Schätzung zählen höchstens 28 verschiedene Nächte der letzten 35 Tage. Doppelte Nächte, fortgesetzte Läufe, bloß beobachtete Jellyfin-Aufträge, fehlende Erfolgsbelege und unsichere Dateien liefern keine Laufzeitmessung. Die zusätzliche Anzeige übermittelt nur Aufgabennamen, Kategorien, Kennzahlen und Zeiten. Sie gibt keine Dienstantworten, privaten Pfade oder aktiven Sitzungen aus.
+
+Lokale Tests ohne Dienstaufruf laufen mit `python3 -B -m unittest test_night65 test_night_budget62 test_managed40 test_probe36 test_host_live40`.

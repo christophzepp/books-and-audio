@@ -126,9 +126,11 @@ def status(db, payload):
             preview.append(info)
         if state == 'conflict' or row.get('leftovers'):
             issues.append(info)
+    from audio66_series import findings
+    numbering = list(findings(rows))
     kind = payload.get('view', 'issues')
     without_files = [item for item in summary if item['id'].isdigit() and item['fileCount'] == 0]
-    result = {'issues': issues, 'preview': preview, 'all': summary,
+    result = {'numbering': numbering, 'issues': issues, 'preview': preview, 'all': summary,
               'withoutFiles': without_files,
               'decisions': [item for item in summary if item['decision']]}.get(kind, [])
     page = payload.get('page', 0)
@@ -141,7 +143,7 @@ def status(db, payload):
     libraries = (['Listenarr'] if os.environ.get('LISTENARR_ORIGIN') else []) + library_names()
     return dict(libraries=libraries, config=get(db, 'config', DEFAULTS), version=get(db, 'version', 0),
                 enabled=enabled, interval=interval, counts=counts, progress=progress,
-                entries=result[page*50:(page+1)*50], total=len(result), withoutFiles=len(without_files),
+                numbering=len(numbering), entries=result[page*50:(page+1)*50], total=len(result), withoutFiles=len(without_files),
                 approval=approval_set(rows), baseline=inventory_ready(db, rows),
                 summary=get(db, 'summary', {}), history=list(db.execute(
                     'SELECT at,action,entry FROM history ORDER BY rowid DESC LIMIT 20')))

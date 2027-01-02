@@ -201,3 +201,35 @@ dialog.beets-mobile-player .beets-player button,.beets-player:fullscreen button 
 .queue49 .caseactions49 input{margin-inline-end:.4rem}
 .queue49 summary{cursor:pointer}
 .queue49 [hidden]{display:none}
+
+/* Probleme und Reparaturen */
+.problems68{min-width:0;overflow-wrap:anywhere}
+.problems68 .bar68{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.problems68 .grow68{flex:1 1 13rem;margin:0}
+.problems68 .scans68,.problems68 .rights68{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:12px;margin:16px 0}
+.problems68 .scans68{margin-bottom:0}
+.problems68 .scans68>div,.problems68 .advice68{padding:16px;background:var(--bg);border-radius:11px}
+.problems68 .mode68{color:var(--accent);font-weight:600;display:block;font-size:13px}
+.problems68 :is(.scans68,.advice68) p{margin:5px 0 0}
+.problems68 .check68{display:flex;align-items:flex-start;flex-direction:row;gap:3px;margin:0}
+.problems68 .check68 input{flex:none}
+.problems68 .case68,.problems68 .row68{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
+.problems68 .case68 h3{margin:7px 0}
+.problems68 .badge{font-size:12px}
+.problems68 p{margin:9px 0}
+.problems68 p:empty,.problems68 .bar68:empty{display:none}
+.problems68 :is(.case68 details,.advice68,.case68 .check68){margin:14px 0}
+.problems68 .case68 summary{font-size:13px}
+.problems68 .proposal68{border-inline-start:3px solid var(--accent);padding-inline-start:10px;font-weight:600}
+.problems68 .schedule-fields label{margin-bottom:4px}
+.problems68 details.panel h3{margin-top:18px}
+.problems68 .row68{padding-top:9px;margin-top:9px;font-size:14px}
+.problems68 .row68 strong{flex:1 1 10rem}
+.problems68 button{font-size:14px;max-width:100%;white-space:normal}
+@media(max-width:600px){
+  .problems68 .scans68{grid-template-columns:1fr;gap:7px}
+  .problems68 .scans68>div{padding:10px 12px}
+  .problems68 .mode68{display:inline;margin-left:10px}
+  .problems68 button{min-height:44px;flex:auto}
+  .problems68 .case68 .bar68:last-child button{flex-basis:100%}
+}

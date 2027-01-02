@@ -963,6 +963,9 @@ def approve_import(db, job, action, payload):
 def _handle(action, payload, ctx):
     if not isinstance(payload, dict):
         raise Review('Ungültige Musik-Anfrage')
+    if action.startswith('audio66_'):
+        import audio66
+        return audio66.handle(action[len('audio66_'):], payload, ctx)
     if action.startswith('recovery50_'):
         import recovery50
         return recovery50.handle(action[len('recovery50_'):], payload, ctx)

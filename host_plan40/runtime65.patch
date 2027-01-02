@@ -1,0 +1,144 @@
+--- a/runner.py
++++ b/runner.py
+@@ -28,8 +28,9 @@
+ from playback_preference import Preference
+ from process_scope import isolated_snapraid
+ from tdarr_adapter import run_tdarr, TdarrRunError
+ import night_budget62
++import night65_host as n65
+ from brainz62 import pressure62
+ 
+ STATE = Path('/var/lib/media-nightly')
+ BERLIN = ZoneInfo('Europe/Berlin')
+@@ -298,8 +299,11 @@
+         atomic_json(self.path, self.record)
+         atomic_json(STATE / 'active.json', self.record)
+ 
+     def receipt(self, value):
++        # A later benign reply may never erase a send or ambiguous attempt.
++        if self.phase.get('name') == 'lidarr_files' and not night_budget62.undispatched(value):
++            self.phase['launch_seen65'] = True
+         if self.phase.get('name') == 'tdarr_video' and (value.get('may_be_running') is True
+                 or value.get('reason') == 'launch_intent'):
+             self.phase['launch_seen62'] = True
+         if self.phase.get('name') == 'jellyfin_library' and 'budget62' in value:
+@@ -434,10 +438,15 @@
+         limits = windows(self.window['start'])
+         first = datetime.fromisoformat(self.phase['started']).timestamp()
+         deadline = min(first + 3600, limits['tdarr_end'])
+         encoder_deadline = min(deadline - 600, limits['tdarr_encoder_end'])
++        admission = min(limits['tdarr_admission_end'], encoder_deadline)
++        # Even with a storage veto the adapter MUST verify native idle.
++        if not self.available62():
++            admission = 0
++            self.phase['storage65'] = True
+         return run_tdarr(deadline=deadline,
+-            admission_deadline=min(limits['tdarr_admission_end'], encoder_deadline),
++            admission_deadline=admission,
+             encoder_deadline=encoder_deadline,
+             checkpoint=self.checkpoint, playback_busy=self.preference.check,
+             on_receipt=self.receipt, poll_interval=5, cancel_timeout=60)
+ 
+@@ -642,8 +651,9 @@
+             return
+         books = [item for item in queue if item[0] in {
+             'readarr_files', 'bookorbit_audiobooks', 'bookorbit_books',
+             'bookshelf_files', 'chaptarr_files'}]
++        books = n65.movable(books, queue, self.record.get('edges65', []))
+         if not books or not (veto or self.preference.check()):
+             return
+         self.record.setdefault('playback_handoffs', []).append({
+             'phase': queue[0][0], 'before': [item[0] for item in books],
+@@ -688,8 +698,12 @@
+         if active.exists():
+             previous = json.loads(active.read_text())
+             if previous.get('status') in ('running', 'blocked_inflight'):
+                 raise Blocked('previous_run_requires_review')
++        # One validated snapshot per run. It can only veto an existing step.
++        n65.check(tuple(x[0] for x in PHASES) == n65.ORDER)
++        self.record['edges65'] = n65.policy()
++        stats65 = n65.history(STATE, self.window['start'])
+         queue = self.recover_requested(active)
+         self.save()
+         retries = {}
+         try:
+@@ -699,8 +713,13 @@
+                 name, kind, task, minutes, heavy = current
+                 self.phase = {'name': name, 'status': 'waiting', 'may_be_running': False}
+                 self.record['phases'].append(self.phase)
+                 self.save()
++                missing = n65.missing(name, self.record['edges65'], self.record['phases'], time.time())
++                if missing:
++                    self.phase.update(status='deferred_budget', reason='dependency65', missing65=missing)
++                    self.save()
++                    continue
+                 if kind == 'tdarr':
+                     # Its own adapter checks idle before every safe skip, even
+                     # after midnight. A generic budget skip would miss manual
+                     # or unknown Tdarr work and allow competing GPU jobs.
+@@ -737,8 +756,10 @@
+                 # Bazarr/BookOrbit. Admission is a reserve, never a duration promise.
+                 admission = (3600 if kind == 'ta' else 1800 if kind in
+                     ('book', 'bazarr', 'bazarr_health', 'bazarr_missing', 'bazarr_upgrade') else
+                     1020 if kind == 'janitorr' else 900 if kind in ('arr', 'folder_scan', 'sportarr') else 300)
++                admission = n65.reserve(name, stats65, admission, minutes)
++                self.phase['reserve65'] = admission
+                 boundary = self.window['heavy_end'] if heavy else self.window['dispatch_end']
+                 while heavy and time.time() + admission < boundary and self.preference.check():
+                     self.phase['playback'] = self.preference.status
+                     self.checkpoint()
+@@ -760,8 +781,20 @@
+                         self.phase['reason'] = ('playback_preferred' if
+                             self.phase['playback'].get('reason') == 'usage_observed' else 'playback_unavailable')
+                     self.save()
+                     continue
++                # Reconsider a backup/storage veto only before a first dispatch.
++                # No operation, mutation lock or lease spans a sleep.
++                ready, waited = n65.wait_clear(self.available62, until=boundary - admission,
++                                               stopped=lambda: STOP)
++                if STOP:
++                    raise Blocked('operator_stop')
++                if not ready:
++                    self.phase.update(status='deferred_budget', reason='storage_or_backup')
++                    self.save()
++                    continue
++                if waited:
++                    self.phase['retry65'] = True
+                 if kind == 'janitorr' and time.time() >= self.window['janitorr_latest_start']:
+                     self.phase['status'] = 'deferred_budget'
+                     self.phase['reason'] = 'janitorr_latest_start_passed'
+                     self.save()
+@@ -770,8 +803,9 @@
+                 if (name, kind, task) == ('jellyfin_library', 'jf', 'RefreshLibrary'):
+                     start = time.time()
+                     deadline = library_deadline(start, minutes, self.window['tdarr_end'],
+                                                 self.window['finish'])
++                    deadline = n65.library_initial(start, deadline, stats65)
+                     allowance = night_budget62.LibraryBudget(start, minutes, self.window, deadline,
+                         pressure=pressure62, available=self.available62)
+                     self.phase['budget62'] = allowance.summary()
+                 else:
+@@ -790,8 +824,23 @@
+                     elif kind == 'arr':
+                         self.run_arr(task, deadline)
+                     elif kind == 'folder_scan':
+                         result = self.run_folder_scan(task, deadline)
++                        if (name == 'lidarr_files' and n65.retry_lidarr(result)
++                                and not self.phase.get('launch_seen65')
++                                and self.phase.get('receipt') == result
++                                and self.phase.get('may_be_running') is False):
++                            until = min(deadline - 300, boundary - admission)
++                            if time.time() + 30 < until:
++                                self.phase['before_retry65'] = dict(result)
++                                self.save()
++                                time.sleep(30)
++                                if self.available62() and not STOP and time.time() < until:
++                                    self.checkpoint()
++                                    if time.time() < until:
++                                        self.phase['retry65'] = True
++                                        self.save()
++                                        result = self.run_folder_scan(task, deadline)
+                         if result['state'].startswith('deferred_'):
+                             self.phase.update(status=result['state'], may_be_running=False,
+                                               finished=datetime.now(timezone.utc).isoformat())
+                             self.save()

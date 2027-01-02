@@ -194,7 +194,7 @@ def sha256_file(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def audio_proof(path):
+def audio_proof(path, *, sampler=None):
     import imports25_audio
     if path.suffix.lower() in imports25_audio.DEMUX:
         return imports25_audio.proof(path)
@@ -242,6 +242,8 @@ def audio_proof(path):
         timer.start()
         try:
             while chunk := proc.stdout.read(262144):
+                if sampler is not None:
+                    sampler.feed(chunk, rate, channels, bits, info.length)
                 decoded.update(chunk)
                 md5.update(chunk)
                 total += len(chunk)
@@ -282,10 +284,10 @@ def audio_proof(path):
     }
 
 
-def verify_copy(path):
+def verify_copy(path, *, sampler=None):
     before = sha256_file(path)
     try:
-        return audio_proof(path)
+        return audio_proof(path, sampler=sampler) if sampler is not None else audio_proof(path)
     except Defect as err:
         if sha256_file(path) != before:
             raise Review('Kopie hat sich verändert') from None

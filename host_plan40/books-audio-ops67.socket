@@ -1,0 +1,15 @@
+[Unit]
+Description=Books & Audio · freigegebene Hostaufträge
+After=books-audio-host.service
+Requires=books-audio-host.service
+
+[Socket]
+ListenStream=/run/books-audio-host/ops67.sock
+Accept=yes
+SocketMode=0660
+SocketGroup=1000
+RemoveOnStop=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target
