@@ -76,7 +76,7 @@ def approval(job):
     return dict(id=job['id'], revision=job['plan']['revision'], proof=digest(job))
 
 
-def music(db, window, catchup=False):
+def music(db, window, catchup=False, linked=None):
     import music_watch45
 
     pending = db.pending()
@@ -97,6 +97,13 @@ def music(db, window, catchup=False):
             job = db.job(key)
             if eligible(db, job):
                 item.update(approval=approval(job), tracks=len(job['plan']['actions']))
+        # A diagnosis describes this job, not a second import. Keep its separate
+        # explanation and deep link, and use the most urgent outstanding group.
+        if linked and key in linked:
+            issues = linked.pop(key)
+            item['diagnostics72'] = [{k: issue[k] for k in ('case70', 'title', 'reason')} for issue in issues]
+            item['group'] = min([item['group'], *(issue['group'] for issue in issues)], key=GROUPS.index)
+            item['at'] = max(item['at'], *(issue['at'] for issue in issues))
         yield item
     if db.get('error'):
         yield row('music22', 'critical', 'Lidarr-Warteschlange', db.get('error'), db.get('last'))
@@ -139,12 +146,14 @@ def music(db, window, catchup=False):
 
 
 def sync(covered=()):
+    import sync70
     path = Path(os.environ.get('ADMIN_STATE_DIR', '/admin-state')) / 'control' / 'status.json'
     if not path.exists():
         return
     if path.is_symlink() or path.stat().st_size > 8 * 1024 * 1024:
         raise ValueError()
     snapshot = json.loads(path.read_bytes())
+    book_keys = sync70.book_keys(path.parent, snapshot)
     if (snapshot.get('admin') or {}).get('reason'):
         yield row('books', 'critical', 'Buchabgleich', snapshot['admin']['reason'])
     if (snapshot.get('podcasts') or {}).get('fatal'):
@@ -173,7 +182,8 @@ def sync(covered=()):
             ):
                 continue
             seen.add(key)
-            ref=incident_digest(['sync71',name,str(key)]) if not isinstance(key,tuple) else None
+            ref = (book_keys.get(key) if name=='books' else
+                   incident_digest(['sync71',name,str(key)]) if not isinstance(key,tuple) else None)
             if ref and ref in covered:
                 continue
             page = (
@@ -203,7 +213,7 @@ def control(ops):
     for case in status['entries']:
         yield row(case['page'],case['group'],case['title'],case['reason'],case['at'],
                   case70=case['id'],reports70=case['category']=='report',
-                  **{k:case[k] for k in ('ref71','notices71','dav71') if k in case})
+                  **{k:case[k] for k in ('ref71','notices71','dav71','musicJob72') if k in case})
     with ops.transaction(False) as con:
         for key, message, stamp in con.execute('SELECT k,message,stamp FROM incidents WHERE active=1'):
             if key in status['covered'] or incident_digest(['monitor',key]) in covered:
@@ -285,9 +295,10 @@ def sources(db, ctx, window, catchup=False):
     import music_pipeline46, library47, recovery50
 
     projected = set()
+    linked = {}
     for source, page in (
-        (music(db, window, catchup), 'music22'),
         (control(ctx.get('ops')), 'maintenance22'),
+        (music(db, window, catchup, linked), 'music22'),
         (sync(projected), 'books'),
     ):
         try:
@@ -295,6 +306,10 @@ def sources(db, ctx, window, catchup=False):
                 ref = item.pop('ref71',None)
                 if ref and item.get('case70'):
                     projected.add(ref)
+                job = item.pop('musicJob72', None)
+                if job and item.get('case70'):
+                    linked.setdefault(job, []).append(item)
+                    continue
                 yield item
         except Exception:
             yield row(
@@ -303,6 +318,9 @@ def sources(db, ctx, window, catchup=False):
                 'Übersicht unvollständig',
                 'Dieser Bereich konnte nicht vollständig gelesen werden.',
             )
+    # Keep a visible diagnosis even if its parent is missing or unreadable.
+    for issues in linked.values():
+        yield from issues
     try:
         pipe = music_pipeline46.summary(db)
         if pipe['stale'] or pipe['waiting']:
@@ -394,7 +412,8 @@ def listing(db, ctx, p):
     def selected():
         for i, item in enumerate(sources(db, ctx, window, catchup)):
             if (page and item['page'] != page) or q.strip().casefold() not in (
-                item['title'] + ' ' + item['reason']
+                item['title'] + ' ' + item['reason'] + ' ' +
+                ' '.join(x['title']+' '+x['reason'] for x in item.get('diagnostics72', ()))
             ).casefold():
                 continue
             counts[item['group']] += 1

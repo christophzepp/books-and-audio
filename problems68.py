@@ -132,6 +132,29 @@ def enrich_legacy_video(row,item,proof,cfg):
     return True
 
 
+CAPACITY = 1500
+WAITING = "problems72.waiting."
+
+
+def _limited(book, area):
+    # The scanner itself and the capacity message always have dedicated slots.
+    pinned = {v["source"] for v in book.get("examples",{}).values()}
+    ordinary = [r for r in book["items"].values()
+                if not r["item"]["key"].startswith(("scanner69.","capacity72."))]
+    closed = sorted((r for r in ordinary if r["state"]=="resolved" and r["id"] not in pinned),
+                    key=lambda r:r["at"], reverse=True)
+    return max(0,CAPACITY-len(ordinary)), closed
+
+
+def _capacity(area,count):
+    item = scanner_case(area)
+    item.update(key="capacity72."+area, title=item["title"]+" · Rückstau",
+                reason=f"{count} weitere Befunde warten auf freie Plätze." if count else "Rückstau abgearbeitet.",
+                proposal="Offene Fälle prüfen. Vorgemerkte Befunde bleiben bis zur erneuten Prüfung geschützt.",
+                evidence=dict(code="capacity",count=count),state="open" if count else "resolved")
+    return item
+
+
 def observe(o,area,findings,cfg):
     changed=[]
     now=int(o.clock())
@@ -139,13 +162,36 @@ def observe(o,area,findings,cfg):
         if policy(o,con)!=cfg:return
         book=read(o,con)
         recs=book["items"]
-        for item in findings:
+        waiting = book.setdefault("backlog72",{}).setdefault(area,{})
+        remaining, closed = _limited(book,area)
+        findings = list(findings)
+        # Revisit queued observations in arrival order. Never replay a write from
+        # stale evidence. A current scan must first replace the read-only placeholder.
+        current = {digest([area,x["key"]]) for x in findings if isinstance(x,dict) and x.get("key")}
+        candidates = sorted(waiting, key=waiting.get)[:min(64, remaining+len(closed))]
+        queued = []
+        for rid in candidates:
+            if rid not in current:
+                saved = o.get(WAITING+rid,None,con)
+                if saved:
+                    queued.append(dict(saved,action="review",risk="read",
+                        reason="Vorgemerkter Befund. Erneute Prüfung erforderlich.",
+                        proposal="Aktuelle Prüfung abwarten.",details={},evidence={"code":"waiting72"}))
+        # A fresh resolution in this batch can free a slot for a new finding.
+        batch = queued + findings
+        for index in range(len(batch)+1):
+            item = batch[index] if index<len(batch) else _capacity(area,len(waiting))
             if not isinstance(item,dict) or not item.get("key") or len(dump(item))>48000:
                 raise ValueError("Prüfergebnis ohne eindeutige Kennung oder zu groß")
             rid=digest([area,item["key"]])
             row=recs.get(rid)
             good=item.get("state")=="resolved"
-            if good and not row:continue
+            reserved=item["key"] in ("capacity72."+area, "scanner69."+area)
+            if good and not row:
+                if rid in waiting:
+                    del waiting[rid]
+                    con.execute("DELETE FROM kv WHERE k=?", (WAITING+rid,))
+                continue
             if row and row["state"]=="running":continue
             if row and item.get("category")=="report":
                 # A concurrent scan may still hold the previous channel result.
@@ -153,11 +199,20 @@ def observe(o,area,findings,cfg):
                          ((row.get("receipt") or {}).get("evidence") or {}).get("seq",0))
                 if item["evidence"]["seq"] < last:continue
             if not row:
-                if len(recs)>=1500:
-                    pinned={v["source"] for v in book.get("examples",{}).values()}
-                    closed=[x for x in recs.values() if x["state"]=="resolved" and x["id"] not in pinned]
-                    if not closed:raise ValueError("Zu viele offene Reparaturen")
-                    recs.pop(min(closed,key=lambda x:x["at"])["id"])
+                if not reserved:
+                    while closed and closed[-1]["state"]!="resolved":
+                        closed.pop()
+                    if remaining:
+                        remaining -= 1
+                    elif closed:
+                        recs.pop(closed.pop()["id"])
+                    else:
+                        waiting.setdefault(rid,now)
+                        o.put(WAITING+rid,item,con)
+                        continue
+                if rid in waiting:
+                    del waiting[rid]
+                    con.execute("DELETE FROM kv WHERE k=?", (WAITING+rid,))
                 row=recs[rid]=dict(id=rid,first=now,area=area,attempts=0,state="new")
             row["seen"]=now
             proof=digest([item.get(k) for k in ("action","reason","risk","details","evidence")])
@@ -167,12 +222,16 @@ def observe(o,area,findings,cfg):
                 if row["state"]!="resolved":
                     if item.get("category")=="incident":
                         row["item"]["notices71"]=item.get("notices71",[])
+                        if not item.get("dav71"):
+                            row["item"].pop("dav71",None)
                     record(row,"resolved",item.get("reason") or "Durch erneute Prüfung bestätigt",now)
                     row["checked"]=proof
                     row["receipt"]=dict(at=now,state="resolved",source="scan",verified=True,
                                         message=row["note"],proof=proof,evidence=item.get("evidence",{}),
                                         decision=row.get("decision"),performed=bool((row.get("receipt") or {}).get("performed")))
                     row.pop("outcome",None)
+                    if not reserved and rid not in {v["source"] for v in book.get("examples",{}).values()}:
+                        closed.insert(0,row)
                     changed.append((rid,"resolved",item.get("title","")))
                 continue
             if row.get("proof")==proof and row["state"]!="resolved":
@@ -193,12 +252,15 @@ def observe(o,area,findings,cfg):
             record(row,state,item.get("reason","Befund prüfen"),now)
             changed.append((rid,"review",item.get("title","")))
         o.put(LEDGER,book,con)
-    if area not in VIDEO:return
+    if area not in VIDEO:return len(waiting)
     for rid,state,title in changed:
         if state=="resolved":
             o.notify("repaired68."+rid, "Erneut geprüft und behoben · "+clean(title,130))
         elif cfg[area]!="off" and area!="server":
             o.notify("found68."+rid, "Zur Prüfung · "+clean(title,130))
+
+
+    return len(waiting)
 
 
 def allowed(item,cfg):
@@ -225,9 +287,30 @@ def diagnose(ctx,row,learned=None,outcome=False):
                               receipt=row.get("receipt"),outcome=outcome)
 
 
-def due(row,now):
+def _ai_policy(ctx,row,cache=None):
+    task=diagnosis69.task_for(row["item"],row["area"])
+    if "ai_incident" not in ctx or "root" not in ctx:
+        return digest([task,"local","ai_incident" in ctx])
+    if cache is not None and task in cache:return cache[task]
+    try:
+        import ai22
+        token=ai22.diagnosis_policy(ctx,task)
+    except Exception:
+        # An inaccessible policy is not proof of a change and must not stop
+        # the independent scanner or authorize another automatic evaluation.
+        token=None
+    if cache is not None:cache[task]=token
+    return token
+
+
+def due(row,now,token=None):
     if row.get("ai_busy",0)>now:return False
     if row.get("ai") is None:return True
+    if token and token!=row.get("ai_policy72"):
+        # Migrate old blocked cases once. Do not spend money re-evaluating
+        # successful pre-upgrade decisions with no stored route identity.
+        if row.get("ai_policy72") or row["ai"].get("code") in ("off","denied","probe","stream","profile","stale"):
+            return True
     return 0<row.get("ai_retry",0)<=now
 
 
@@ -235,6 +318,8 @@ def assess(ctx,cfg,selected,*,automatic=False,outcome=False):
     o=ctx["ops"]
     rid=selected["id"]
     now=int(o.clock())
+    token=None if outcome else _ai_policy(ctx,selected)
+    if automatic and token is None:return
     with o.transaction() as con:
         book=read(o,con)
         row=book["items"].get(rid)
@@ -244,7 +329,7 @@ def assess(ctx,cfg,selected,*,automatic=False,outcome=False):
         if outcome:
             if not row.get("receipt"):return
         elif row["state"]=="resolved":return
-        if automatic and (cfg["ai"]!="auto" or not due(row,now)):return
+        if automatic and (cfg["ai"]!="auto" or not due(row,now,token)):return
         learned=example(book,row)
         lease=uuid.uuid4().hex
         row.update(ai_busy=now+900,ai_lease=lease)
@@ -253,20 +338,21 @@ def assess(ctx,cfg,selected,*,automatic=False,outcome=False):
         result=diagnose(ctx,row,learned,outcome)
     except Exception:
         result=dict(ok=False,code="failed",text="Diagnose konnte nicht überprüft werden.",at=now)
+    unchanged=outcome or token==_ai_policy(ctx,row)
     with o.transaction() as con:
         book=read(o,con)
         current=book["items"].get(rid)
         if not current or current.get("ai_lease")!=lease:return
         current.pop("ai_busy")
         current.pop("ai_lease")
-        if (row["rev"]==current["rev"] and cfg==policy(o,con) and example(book,current)==learned):
+        if (unchanged and row["rev"]==current["rev"] and cfg==policy(o,con) and example(book,current)==learned):
             key="outcome" if outcome else "ai"
             if not outcome:
-                tries=current.get("ai_attempts",0)+1 if automatic else 1
+                tries=current.get("ai_attempts",0)+1 if automatic and current.get("ai_policy72")==token else 1
                 code=result.get("code","")
                 transient=code in diagnosis69.RETRYABLE or code.startswith("http_5")
                 retry=int(o.clock())+300*2**(tries-1) if transient and tries<3 else 0
-                current.update(ai_attempts=tries,ai_retry=retry)
+                current.update(ai_attempts=tries,ai_retry=retry,ai_policy72=token)
                 if retry:result["retry"]=retry
             current[key]=result
             audit={k:v for k,v in result.items() if k in ("at","code","task","model","cached","basis","cost")}
@@ -354,6 +440,7 @@ def scanner_case(area,error=None):
 def tick(ctx,stop):
     o=ctx["ops"]
     cfg=policy(o)
+    ai_policies={}
     for area in AREAS:
         if stop.is_set():return
         if cfg[area]=="off":continue
@@ -368,15 +455,19 @@ def tick(ctx,stop):
                 if not acquired:continue
                 opts=options(cfg) if area in VIDEO else cfg.copy()
                 source=adapter(area)
-                findings=list(source.scan(o,ctx,opts))
-                observe(o,area,findings+[scanner_case(area)],cfg)
-                scan_result(o,area,"Prüfung abgeschlossen",len(findings),cfg["interval"]*60)
+                scan_ctx=ctx
+                if area=="library":
+                    scan_ctx=dict(ctx,series_progress72=lambda n:scan_result(o,"library","Teilprüfung · Hörspielfolgen",n))
+                findings=list(source.scan(o,scan_ctx,opts))
+                backlog=observe(o,area,findings+[scanner_case(area)],cfg)
+                message=f"Teilprüfung · {backlog} Befunde vorgemerkt" if backlog else "Prüfung abgeschlossen"
+                scan_result(o,area,message,len(findings),cfg["interval"]*60)
         except Exception as exc:
             scan_result(o,area,"Prüfung nicht vollständig · "+type(exc).__name__,delay=300)
             problem=scanner_case(area,exc)
             observe(o,area,[problem],cfg)
             row=read(o)["items"].get(digest([area,problem["key"]]))
-            if cfg["ai"]=="auto" and row and row["state"]=="review" and due(row,now):
+            if cfg["ai"]=="auto" and row and row["state"]=="review" and due(row,now,_ai_policy(ctx,row,ai_policies)):
                 assess(ctx,cfg,row,automatic=True)
             continue
         n=0
@@ -390,7 +481,7 @@ def tick(ctx,stop):
                        key=lambda r:(r["state"]!="approved",r["at"]))
         for row in pending:
             if stop.is_set() or n>=cfg["limit"]:break
-            if cfg["ai"]=="auto" and due(row,now):
+            if cfg["ai"]=="auto" and due(row,now,_ai_policy(ctx,row,ai_policies)):
                 if assess(ctx,cfg,row,automatic=True):n+=1
                 if n>=cfg["limit"] or stop.is_set():break
             if (area in VIDEO and row["state"] in ("review","approved","waiting")

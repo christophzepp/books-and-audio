@@ -439,7 +439,7 @@ def _busy(ctx):
 
 
 def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=False, refresh=False,
-             preview_routes=None, identity=False, case_scope=None, check=False, requested=None):
+             preview_routes=None, identity=False, case_scope=None, check=False, requested=None, requested_rev=None):
     """Charge the conservative upper bound while the request is in flight, also across workers."""
     system, prompt, ids = prepared
     started, now = time.monotonic(), int(time.time())
@@ -463,7 +463,7 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
                 current = _task(conn, task)
                 if identity:
                     requested = 'music.match.lidarr'
-                if requested and _owner(conn, requested) != task:
+                if requested and not _same_owner(conn, task, requested, requested_rev):
                     raise AIError('stale')
                 if current != options:
                     raise AIError('stale')
@@ -555,7 +555,7 @@ def _attempt(ctx, task, options, entry, route, deadline, prepared, *, testing=Fa
                         cap['stream'] = True
                 save(conn, 'profile:' + profile_id, current)
             elif (_task(conn, task) != options or
-                  requested and _owner(conn, requested) != task):
+                  requested and not _same_owner(conn, task, requested, requested_rev)):
                 raise AIError('stale')
             elif cache_key:
                 conn.execute('INSERT OR REPLACE INTO answers VALUES(?,?,?)',
@@ -603,7 +603,12 @@ def _matching_candidate(payload,result):
     return bool(shared) and all(norm(str(row[k]))==norm(str(payload[k])) for k in shared)
 
 
-def _classify(task,options,payload,prepared,result,ctx,*,test,requested=None):
+def _same_owner(conn, owner, requested, revision):
+    return (_owner(conn, requested) == owner
+            and (revision is None or _task(conn, requested)['revision'] == revision))
+
+
+def _classify(task,options,payload,prepared,result,ctx,*,test,requested=None,requested_rev=None):
     if result['mode']=='hint':
         return result
     if task=='music.discard' and result['mode']=='auto':
@@ -617,25 +622,44 @@ def _classify(task,options,payload,prepared,result,ctx,*,test,requested=None):
         return result
     # Keep one record for this exact input, policy, selected account and decision. Repeated UI
     # views and a cache hit must not create another request or act as a new approval.
-    pid=hashlib.sha256(_json([task,options,prepared,result['profile'],result['model'],
-                             result['candidate_id'],result['mode']]).encode()).hexdigest()
+    identity=[task,options,prepared,result['profile'],result['model'],result['candidate_id'],result['mode']]
+    # Model configuration may be inherited. A decision belongs to the requesting
+    # service, including when two services submit byte-identical candidates.
+    scope={}
+    if task in ARR_TASKS.values():
+        scope=dict(requested=requested or task,requested_rev=requested_rev if requested_rev is not None else options['revision'])
+        identity.append(scope)
+    pid=hashlib.sha256(_json(identity).encode()).hexdigest()
     candidate=next((x for x in payload.get('candidates',[]) if x.get('id')==result['candidate_id']),{})
     evidence={'title':_clean(str(payload.get('title') or '')), 'candidate':_clean(str(candidate.get('title') or '')),
               'reason':result['reason'], 'provider':result['provider'], 'model':result['model'],
               'confidence':result['confidence'], 'warning':result.get('warning',''),
-              'second':result.get('second',{}).get('reason','')}
+              'second':result.get('second',{}).get('reason',''), **scope}
     with database(ctx) as conn:
         conn.execute('BEGIN IMMEDIATE')
-        if _task(conn,task)!=options or (requested and _owner(conn, requested) != task):
+        if _task(conn,task)!=options or (requested and not _same_owner(conn,task,requested,requested_rev)):
             return _failed('stale')
         now=int(time.time())
+        conn.execute("DELETE FROM proposals WHERE state!='pending' AND at<?",(now-90*86400,))
         conn.execute('INSERT OR IGNORE INTO proposals(id,at,task,rev,state,sealed) VALUES(?,?,?,?,?,?)',
                      (pid,now,task,options['revision'],'verified' if exact else 'pending',ctx['seal'](_json(evidence))))
-        conn.execute("DELETE FROM proposals WHERE state!='pending' AND at<?",(now-90*86400,))
         result['review']=conn.execute('SELECT state FROM proposals WHERE id=?',(pid,)).fetchone()[0]
         if result['review']=='declined':
             result.update(mode='hint',candidate_id=None,confidence=0,reason='Vorschlag wurde verworfen.')
     return result
+
+
+def _review_stale(conn, row, evidence):
+    owner=row['task']
+    if owner not in TASKS or row['rev']!=_task(conn,owner)['revision']:
+        return True
+    if owner not in ARR_TASKS.values():
+        return False
+    # Older inherited proposals lack a provable service. Retain the history,
+    # allow dismissal, but never turn an ambiguous legacy row into a grant.
+    requested=evidence.get('requested')
+    return (requested not in TASKS or type(evidence.get('requested_rev')) is not int
+            or not _same_owner(conn,owner,requested,evidence['requested_rev']))
 
 
 def _reviews(conn,ctx):
@@ -643,8 +667,8 @@ def _reviews(conn,ctx):
     for row in conn.execute("""SELECT id,at,task,rev,state,sealed FROM proposals
                          ORDER BY (state='pending') DESC,at DESC LIMIT 100"""):
         data=json.loads(ctx['unseal'](row['sealed']))
-        result.append(dict(data,id=row['id'],at=row['at'],task=row['task'],state=row['state'],
-                           stale=row['rev']!=_task(conn,row['task'])['revision']))
+        result.append(dict(data,id=row['id'],at=row['at'],task=data.get('requested', row['task']),
+                           owner=row['task'],state=row['state'],stale=_review_stale(conn,row,data)))
     return result
 
 
@@ -671,6 +695,22 @@ def _destinations(options, profiles):
 
 def _preview_id(task, options, prepared, routes):
     return hashlib.sha256(_json([task, options, prepared, routes]).encode()).hexdigest()
+
+
+def diagnosis_policy(ctx, task):
+    """Local identity of the effective diagnostic grant. No probes or credentials."""
+    with database(ctx) as conn:
+        owner = _owner(conn, task)
+        rule = _task(conn, owner)
+        # A re-save or a repeated successful probe is not a new authorization.
+        rule.pop('revision')
+        targets = []
+        for entry in (rule['effective'], *rule['fallback'], rule['second']):
+            if entry:
+                p = load(conn, 'profile:' + entry['profile'], {})
+                caps = p.get('tested', {}).get(entry['model'], {})
+                targets.append([p.get('revision'), bool(caps.get('json')), bool(caps.get('stream')) if rule['stream'] else None])
+        return hashlib.sha256(_json([task,owner,rule,targets]).encode()).hexdigest()
 
 
 def _owner(conn, task):
@@ -760,6 +800,7 @@ def invoke(task, payload, ctx, *, refresh=False, preview_id=None, case=False, se
         with database(ctx) as conn:
             task = _owner(conn, requested)
             options = _task(conn, task)
+            requested_rev = _task(conn, requested)['revision'] if requested != task else options['revision']
             routes = _destinations(options, _profiles(conn)) if preview_id else None
             targets = [options['effective'], *options['fallback']]
             if explanation_route:
@@ -789,7 +830,8 @@ def invoke(task, payload, ctx, *, refresh=False, preview_id=None, case=False, se
         route = 'library' if explanation_route else 'primary'
         for entry in targets:
             result = _attempt(ctx, task, options, entry, route, deadline, prepared, refresh=refresh,
-                              preview_routes=routes, case_scope=case_scope, check=check, requested=requested)
+                              preview_routes=routes, case_scope=case_scope, check=check, requested=requested,
+                              requested_rev=requested_rev)
             if result.get('code') == 'stale':
                 return result
             if result['ok']:
@@ -799,7 +841,7 @@ def invoke(task, payload, ctx, *, refresh=False, preview_id=None, case=False, se
                     else:
                         second = _attempt(ctx, task, options, options['second'], 'second', deadline, prepared,
                                           refresh=refresh, preview_routes=routes, case_scope=case_scope,
-                                          check=check, requested=requested)
+                                          check=check, requested=requested, requested_rev=requested_rev)
                     if second.get('code') == 'stale':
                         return second
                     result['second'] = second
@@ -812,7 +854,8 @@ def invoke(task, payload, ctx, *, refresh=False, preview_id=None, case=False, se
                     if 'second' in result:
                         result['second'].update(mode='hint', candidate_id=None)
                     return result
-                return _classify(task,options,payload,prepared,result,ctx,test=refresh,requested=requested)
+                return _classify(task,options,payload,prepared,result,ctx,test=refresh,requested=requested,
+                                 requested_rev=requested_rev)
             route = 'fallback:' + result['code']
             if time.monotonic() >= deadline:
                 break
@@ -902,12 +945,12 @@ def _handle(action, data, ctx):
             return costs46.configure(conn, data)
         if action=='decide':
             conn.execute('BEGIN IMMEDIATE')
-            record=conn.execute('SELECT task,rev FROM proposals WHERE id=? AND state=?',
+            record=conn.execute('SELECT task,rev,sealed FROM proposals WHERE id=? AND state=?',
                                 (data.get('id'),'pending')).fetchone()
             decision=data.get('decision')
             if not record or decision not in ('accepted','declined'):
                 raise AIError('stale')
-            if decision=='accepted' and _task(conn,record['task'])['revision']!=record['rev']:
+            if decision=='accepted' and _review_stale(conn,record,json.loads(ctx['unseal'](record['sealed']))):
                 raise AIError('stale')
             conn.execute('UPDATE proposals SET state=?,decided=? WHERE id=?',
                          (decision,int(time.time()),data['id']))

@@ -142,7 +142,7 @@ def collect(relay, db, account, target, scope_key, pref, now, verified=None):
                                       snapshot=snapshot, now=now)
         if proof['target']['state'] == 'verified':
             # A vanished outbox item alone does not prove delivery to the target.
-            if verified is not None and event in existing:
+            if verified is not None:
                 verified.append(event)
             continue
         polls, eligible = poll_window(relay, cursor, enabled_since)
@@ -166,6 +166,29 @@ def collect(relay, db, account, target, scope_key, pref, now, verified=None):
     return cases, last_poll
 
 
+def _superseded(relay, confirmed):
+    """Only undelivered intermediates of the same play, never a reset or another episode."""
+    if not confirmed:
+        return []
+    return relay.execute("""
+        WITH RECURSIVE chain(id, final, episode, generation, seq, stamp) AS (
+            SELECT e.event_id,e.event_id,e.episode_id,e.generation,e.sequence,j.value
+            FROM json_each(?) j
+            JOIN native_tracking_events e ON e.event_id=j.key AND e.kind='play'
+            JOIN native_delivery_receipts r ON r.event_id=e.event_id AND r.acknowledged_at IS NOT NULL
+            JOIN native_floppy_polls p ON p.cursor=r.cursor
+            UNION ALL
+            SELECT prev.event_id,c.final,c.episode,c.generation,prev.sequence,c.stamp
+            FROM chain c JOIN native_tracking_superseded s ON s.successor=c.id
+            JOIN native_tracking_events prev ON prev.event_id=s.event_id
+            WHERE prev.kind='play' AND prev.episode_id=c.episode AND prev.generation=c.generation
+              AND prev.sequence<c.seq AND json_type(prev.payload,'$._tracking_completed')='false'
+              AND NOT EXISTS (SELECT 1 FROM native_delivery_receipts r WHERE r.event_id=prev.event_id)
+              AND NOT EXISTS (SELECT 1 FROM native_outbox o WHERE o.event_id=prev.event_id)
+        )
+        SELECT id,final,stamp FROM chain WHERE id!=final""", (json.dumps(confirmed),)).fetchall()
+
+
 def reconcile(store, env=None, now=None):
     env = os.environ if env is None else env
     now = int(time.time() if now is None else now)
@@ -183,10 +206,20 @@ def reconcile(store, env=None, now=None):
     with _LOCK, store.db() as db:
         pref = preference(db)
         verified = []
+        replaced = []
+        migrated = db.execute("SELECT value FROM settings WHERE key='floppy_backfill72'").fetchone()
         def read(relay):
             scope_key = relay_scope_key(relay, view, target['floppy_user'], target['relay_url'])
             active = bool(guard and pref.get('guard') == guard and pref.get('scope') == scope_key)
             cases, last_poll = collect(relay, db, account, target, scope_key, pref if active else {}, now, verified)
+            # Migrate only receipts that already carried proof from Floppy.
+            # Thereafter read the reverse index solely for newly confirmed events.
+            confirmed = {}
+            if not migrated or migrated[0] != scope_key:
+                confirmed.update(db.execute('SELECT event_id,verified_at FROM floppy_verified69 WHERE scope=? '
+                                            'AND verified_at BETWEEN ? AND ?', (scope_key,now-30*86400,now)))
+            confirmed.update(dict.fromkeys(verified, now))
+            replaced.extend(_superseded(relay, confirmed))
             return dict(state='ok', scope=scope_key, cases=cases, poll_id=last_poll,
                         guard=guard, notification_enabled=active)
         result = _read(path, account['upstream'], account['username'], account.get('user_id'), read)
@@ -197,6 +230,8 @@ def reconcile(store, env=None, now=None):
         cases, poll_id = result.pop('cases'), result.pop('poll_id')
         key = result['scope']
         db.execute('BEGIN IMMEDIATE')
+        if not migrated or migrated[0] != key:
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('floppy_backfill72',?)", (key,))
         if pref and not result['notification_enabled']:
             db.execute('DELETE FROM settings WHERE key=?', (SETTING,))
         db.execute('DELETE FROM floppy_monitor WHERE scope!=?', (key,))
@@ -210,10 +245,15 @@ def reconcile(store, env=None, now=None):
                 (key, event, row['episode_id'], json.dumps(row, ensure_ascii=False), int(eligible)))
         db.execute('DELETE FROM floppy_verified69 WHERE scope!=? OR verified_at<? OR verified_at>?',
                    (key, now-30*86400, now))
+        successors = {final for _,final,_ in replaced}
         db.executemany('INSERT OR REPLACE INTO floppy_verified69 VALUES(?,?,?)',
-                       [(key, event, now) for event in verified if event in old])
+                       [(key, event, now) for event in verified if event in old or event in successors])
         db.execute('DELETE FROM floppy_verified69 WHERE scope=? AND event_id IN '
                    '(SELECT event_id FROM floppy_cases WHERE scope=?)', (key, key))
+        db.execute('DELETE FROM floppy_superseded72 WHERE scope!=? OR verified_at<? OR verified_at>?',
+                   (key, now-30*86400, now))
+        db.executemany('INSERT OR REPLACE INTO floppy_superseded72 VALUES(?,?,?,?)',
+                       [(key,prior,final,stamp) for prior,final,stamp in replaced])
         # Track evidence readiness independently of push permissions. Idle polling stays read-only.
         heartbeat = now if any(row['poll_count'] == 2 for row, _ in cases.values()) else 0
         db.execute('INSERT INTO floppy_monitor VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET '

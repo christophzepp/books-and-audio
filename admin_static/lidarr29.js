@@ -50,10 +50,16 @@ window.BAlidarr29 = function(root) {
     current = data;
     edited = false;
     report.replaceChildren();
+    const search = data.search72;
+    if (search?.last) add(report,'p','Letzte Quellensuche · '+new Date(search.last*1000).toLocaleString('de-DE')+
+      (search.failures ? ' · HTTP '+search.code+' · '+search.failures+' Fehlversuche in Folge' : ' · erfolgreich')+
+      (search.failures && search.last_ok?' · Zuletzt erfolgreich '+new Date(search.last_ok*1000).toLocaleString('de-DE'):'')+
+      (search.retry_at*1000>Date.now()?' · Erneut ab '+new Date(search.retry_at*1000).toLocaleString('de-DE'):''),
+      search.failures?'warning':'help');
     if (mode !== 'live') note(report, 'Vergleiche die Albumsuche in Tidarr und die Audioprüfung für Tidarr und SABnzbd mit den bisherigen Diensten.');
     values([
       ['Betrieb', modes[mode] || 'Unbekannt'],
-      ['Modul', !available ? 'Fehlt auf dem Server' : mode === 'off' ? 'Installiert' : healthy ? 'Bereit' : 'Bitte prüfen'],
+      ['Modul', !available ? 'Fehlt auf dem Server' : mode === 'off' ? 'Installiert' : healthy && !search?.failures ? 'Bereit' : 'Bitte prüfen'],
       ['Parallelvergleich', comparison ? states[comparison.state] || 'Unbekannt' : 'Noch kein Vergleich']
     ]);
     if (!available) {

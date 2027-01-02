@@ -169,7 +169,7 @@ def handle(action, payload, ctx, db):
         if snap.proof != view['preview'] or name == cfg['leader'] and not snap:
             raise ValueError('Bestand geändert oder Quelle leer. Bitte neu prüfen.')
         db.execute('BEGIN IMMEDIATE')
-        put(db, _base(name), trust(snap, scope))
+        put(db, _base(name), dict(trust(snap, scope), approval72=digest([scope,snap.proof])))
         put(db, _uncertain(name), None)
         view.update(baseline=len(snap), issue='', preview='', checked=now, blocked=0,
                     samples=[], reason='Bestand bestätigt.')
@@ -339,6 +339,12 @@ def cycle(ctx, db, state, links, now, preview=False):
                                               'Mit der Bestätigung werden auch diese Titel geschützt.')
                             view['samples'] = _sample(extra)
             if target and (not source or views[leader]['issue']):
+                previous = state.get('views', {}).get(name, {})
+                view['comparison_pending'] = True
+                if not view['issue'] and previous.get('scope') == view.get('scope'):
+                    for field in ('blocked','missing','samples'):
+                        if field in previous:
+                            view[field] = previous[field]
                 wait = 'Abgleich und Korrektur warten auf eine verlässliche Quelle.'
                 view['reason'] = (view['reason'] + ' ' + wait) if preview and view['reason'] else wait
                 todo = []
@@ -357,7 +363,7 @@ def cycle(ctx, db, state, links, now, preview=False):
             else:
                 view.update(issue='Katalog nicht vollständig lesbar. Zugang und Dienst prüfen.', preview='')
             _event(state, now, name, view['issue'] + ' (' + type(error).__name__ + ')')
-        if not preview and ctx.get('notify') and (view['baseline'] is not None or not view['count']
+        if not preview and ctx.get('notify') and (view['issue'] or not view.get('comparison_pending')) and (view['baseline'] is not None or not view['count']
                                                   or get(db, _uncertain(name))):
             ctx['notify']('series22.catalog.' + name,
                           LABELS[name] + ' · ' + (view['issue'] or 'Katalogprüfung erfolgreich.'),

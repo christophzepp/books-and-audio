@@ -36,6 +36,7 @@ def inspection():
     return dict(scope=pod.scope_key(CONFIG), candidates=[
         dict(id=k, title="Example " + k, host="original.example.org") for k in ("a", "b")],
         conflicts=[dict(title="Pending", reason="No match")], routes={k: pin(k) for k in ("a", "b")},
+        bindings={k:pod.digest([k,5,42]) for k in ("a", "b")},
         stats=dict(feeds=3, matched=2, approved=0, conflicts=1))
 
 

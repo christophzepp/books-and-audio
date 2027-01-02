@@ -326,6 +326,8 @@ def _handle(action, payload, ops):
                 cfg.pop("oauth", None)
             else:
                 ops.put(_base(entity), {}, con)
+            for suffix in ("", ".drift"):
+                ops.retire(con, "dav26." + entity["id"] + suffix, "DAV-Verbindung entfernt.")
             del cfg[p["type"]][p["id"]]
             cfg["last"] = None
         elif action == "cancel":
@@ -415,22 +417,22 @@ def _finish(ops, job, result, *, base=None, error=None):
         ops.put(CFG, cfg, con)
         ops.put(JOB, {}, con)
         ops.log(con, "dav26", job["id"], op, "error" if error else "done")
-    channel = "dav26." + job["ref"]
-    ops.notify(
-        channel,
-        "Kalender und Kontakte · " + ("Auftrag prüfen" if error else "Auftrag erfolgreich"),
-        "critical" if error else "recovered",
-    )
-    if "counts" in event:
-        attention = any(
-            k in event["counts"] for k in ("missing", "conflict", "etag", "invitation", "manual", "drift")
+        channel = "dav26." + job["ref"]
+        ops.notice_in(con,
+            channel,
+            "Kalender und Kontakte · " + ("Auftrag prüfen" if error else "Auftrag erfolgreich"),
+            "critical" if error else "recovered",
         )
-        ops.notify(
-            channel + ".drift",
-            "Kalender und Kontakte · "
-            + ("Offene Unterschiede prüfen" if attention else "Keine offenen Konflikte"),
-            "critical" if attention else "recovered",
-        )
+        if "counts" in event:
+            attention = any(
+                event["counts"].get(k, 0) for k in ("missing", "conflict", "etag", "invitation", "manual", "drift")
+            )
+            ops.notice_in(con,
+                channel + ".drift",
+                "Kalender und Kontakte · "
+                + ("Offene Unterschiede prüfen" if attention else "Keine offenen Konflikte"),
+                "critical" if attention else "recovered",
+            )
 
 
 def _beat(ops):
@@ -501,6 +503,15 @@ async def _process(ops, claim):
 
 
 def _recover(ops):
+    with ops.transaction() as con:
+        cfg = ops.get(CFG, {}, con)
+        if "pairs" in cfg:
+            known = set(cfg["pairs"]) | set(cfg.get("accounts", {}))
+            keys = con.execute("SELECT k FROM incidents WHERE active=1 AND k LIKE ?", ("dav26.%",)).fetchall()
+            for (key,) in keys:
+                uid = key[6:].removesuffix(".drift")
+                if len(uid)==20 and uid not in known:
+                    ops.retire(con, key, "DAV-Verbindung entfernt.")
     previous = ops.get(JOB, {})
     if previous:
         _finish(

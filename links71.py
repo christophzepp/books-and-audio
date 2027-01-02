@@ -1,5 +1,6 @@
 """Stable identities for monitoring, case list and inbox. Never project raw message text."""
 import re
+import service_checks72 as checks
 from operations22 import digest
 
 SERVICES = {
@@ -30,14 +31,15 @@ def incident_rows(db, *, current=False, night=False, known=()):
             log = notices.setdefault(key, [])
             if len(log)<6:
                 log.append(dict(at=int(stamp), level=level))
-        sql = "SELECT k,active,stamp FROM incidents ORDER BY active DESC,stamp DESC"
-        for key, active, at in con.execute(sql):
+        sql = "SELECT k,active,stamp,message FROM incidents ORDER BY active DESC,stamp DESC"
+        for key, active, at, message in con.execute(sql):
             if key.startswith(("repair68.","found68.","repaired68.")):
                 continue
             if active and night and key.startswith("plan40."):
                 continue
             ident = digest(["monitor",key])
-            typed = key in SERVICES or key.startswith(("dav26.", "series22.catalog."))
+            route = checks.route(key)
+            typed = route or key in SERVICES or key.startswith(("dav26.", "series22.catalog."))
             if current and not typed and ident not in known:
                 continue
             if not active and ident not in known:
@@ -53,7 +55,15 @@ def incident_rows(db, *, current=False, night=False, known=()):
             title, reason = "Dienstmeldung · "+scope, "Der Dienst meldet einen aktiven Vorfall."
             evidence = dict(check="incident",status="active" if active else "closed",kind=scope,at=int(at))
             extra = {}
-            if key in SERVICES:
+            if route:
+                target,title = route
+                result = checks.status(db, key, con)
+                code = result.get("code")
+                reason = "Abfragelimit erreicht." if code == 429 else "Wiederholte Fehler beim Abruf."
+                if result and active:
+                    reason += f" {result['failures']} Fehlversuche · HTTP {code}."
+                    evidence.update(count=result['failures'],http=code)
+            elif key in SERVICES:
                 target,title,reason = SERVICES[key]
                 info = db.get("services71."+key, {}, con)
                 if info.get("status") == "failed":
@@ -69,16 +79,22 @@ def incident_rows(db, *, current=False, night=False, known=()):
                 target, title = "cardcal26","Kalender und Kontakte"
                 reason = "Offene Unterschiede prüfen." if key.endswith(".drift") else "DAV-Auftrag prüfen."
                 ref = key.split(".")[1]
-                if re.fullmatch("[0-9a-f]{20}", ref):
+                if active and re.fullmatch("[0-9a-f]{20}", ref):
                     extra["dav71"]=ref
             elif key.startswith("series22.catalog."):
                 title,reason="Buchkatalog","Katalogprüfung erfordert eine Entscheidung."
+            closed = message if message in ("DAV-Verbindung entfernt.", "Betroffene Sender aus der Überwachung entfernt.",
+                                           "Zugehöriges Dienstprofil entfernt oder geändert.") else "Behebung bestätigt."
             yield key, dict(key=ident,task="maintenance."+scope,category="incident",title=title,
-                            reason=reason if active else "Behebung bestätigt.",page71=target,
+                            reason=reason if active else closed,page71=target,
                             evidence=evidence, details={}, risk="read", cost="lokal", duration="Sekunden",
                             action="review", state="open" if active else "resolved", notices71=notices.get(key,[]),
                             proposal="Betroffenen Dienst öffnen und den letzten Auftrag prüfen.", **extra)
 
 
 def inbox(item):
-    return {key:item[key] for key in ("dav71","notices71","ref71") if key in item}
+    out = {key:item[key] for key in ("dav71","notices71","ref71") if key in item}
+    job = (item.get("details") or {}).get("job70")
+    if item.get("task") == "music.import" and isinstance(job,str) and re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}",job):
+        out["musicJob72"] = job
+    return out

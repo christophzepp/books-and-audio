@@ -44,7 +44,7 @@ def exception(row, config):
 def findings(rows, config=None):
     config = config or {}
     groups = defaultdict(list)
-    for row in rows.values():
+    for row in (rows.values() if hasattr(rows, "values") else rows):
         book = row.get('book') or {}
         if not str(row.get('id', '')).isdigit() or not row.get('series'):
             continue

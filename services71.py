@@ -76,32 +76,54 @@ def podcasts(store, profile):
         LOG.warning('rPodder-Status konnte nicht gespeichert werden.')
 
 
+def update_streams(ops, con, failed, *, retired=False):
+    count = sum(value >= 3 for value in failed.values())
+    cause = 'stream_unavailable' if count else ('retired' if retired else 'verified')
+    ops.put(STREAM_STATUS, failed, con)
+    ops.put('services71.' + STREAMS, dict(status='failed' if count else 'ok', cause=cause,
+                                         count=count, at=int(ops.clock())), con)
+    if cause == 'retired':
+        ops.retire(con, STREAMS, 'Betroffene Sender aus der Überwachung entfernt.')
+    else:
+        ops.notice_in(con, STREAMS, MESSAGES[STREAMS][cause], 'critical' if count else 'recovered')
+
+
+def reconcile_streams(ops, con, old, cfg):
+    failed = ops.get(STREAM_STATUS, {}, con)
+    same = cfg.get('enabled') and old.get('enabled') and cfg.get('source') == old.get('source')
+    keep = {digest(['channel71', slug]) for slug in cfg.get('selected', [])} if same else set()
+    retained = {k:v for k,v in failed.items() if k in keep}
+    if retained != failed:
+        update_streams(ops, con, retained, retired=True)
+
+
 class StreamChecks:
     """Track actual upstream requests, including fallback to stale playlists."""
-    def __init__(self, ops, valid=lambda: True):
+    def __init__(self, ops, valid=lambda: True, revision=None):
         self.ops = ops
         self.valid = valid
+        self.revision = revision
         self.lock = threading.Lock()
 
     def __call__(self, slug, ok):
         try:
-            with self.lock:
-                if not self.valid():
-                    return
+            if not self.valid():
+                return
+            with self.lock, self.ops.transaction() as con:
+                if self.revision is not None:
+                    from livetv26 import KEY
+                    cfg = self.ops.get(KEY, {}, con)
+                    if (cfg.get("revision") != self.revision or not cfg.get("enabled")
+                            or slug not in cfg.get("selected", [])):
+                        return
                 key = digest(['channel71', slug])
-                failed = self.ops.get(STREAM_STATUS, {})
-                if ok and key not in failed:
-                    return
+                failed = self.ops.get(STREAM_STATUS, {}, con)
                 previous = failed.get(key, 0)
                 if ok:
                     failed.pop(key, None)
                 else:
                     failed[key] = min(3, previous + 1)
                 if previous != failed.get(key, 0):
-                    self.ops.put(STREAM_STATUS, failed)
-                if previous >= 3 or failed.get(key, 0) >= 3:
-                    count = sum(value >= 3 for value in failed.values())
-                    _publish(self.ops, STREAMS, 'stream_unavailable', count)
+                    update_streams(self.ops, con, failed)
         except Exception:
-            # Observations never turn a valid media response into a failure.
             LOG.warning('LiveTV-Status konnte nicht gespeichert werden.')

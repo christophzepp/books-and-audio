@@ -40,7 +40,7 @@ def api_source(bridge, mapping, *, require_guid=False):
     This is sufficient to retain a *negative* retry deferral. Positive proofs,
     due probes and writes still obtain the complete local source below.
     """
-    from podcast_sync import build_mapping, settings
+    from podcast_sync import build_mapping, settings, verified_routes
     cfg = settings(bridge)
     if mapping.get('_pine_unavailable'):
         raise ValueError('PinePods source identity is unavailable')
@@ -52,7 +52,8 @@ def api_source(bridge, mapping, *, require_guid=False):
     matches = [row for row in episodes if isinstance(row, dict) and row.get('id') == mapping['episode_id']]
     if len(matches) != 1:
         raise ValueError('Audiobookshelf source identity changed')
-    fresh = build_mapping(item, matches[0], cfg)
+    routes = verified_routes(cfg, getattr(bridge,'pinepods',None), mapping['podcast_id'])
+    fresh = build_mapping(item, matches[0], cfg, routes=routes)
     if (fresh is None or any(fresh.get(key) != mapping.get(key) for key in SOURCE_MAPPING_KEYS)
             or require_guid and fresh.get('abs_guid') != mapping.get('abs_guid')):
         raise ValueError('Audiobookshelf source identity changed')

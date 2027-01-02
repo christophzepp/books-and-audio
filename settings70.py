@@ -88,6 +88,16 @@ def records(ops, readonly):
                         if module == "music" and name == "clients":
                             clients = data
                         yield module, name, data
+                if module == "series22":
+                    from catalog_links57 import LABELS
+                    for client in sorted(LABELS):
+                        field = "catalog57.trust." + client
+                        found = con.execute("SELECT value FROM meta WHERE key=?", (field,)).fetchone()
+                        trust = json.loads(found[0]) if found and found[0] else None
+                        if trust:
+                            # Only the salted comparison fingerprint is archived.
+                            yield module, field, {"approval": [trust["scope"], trust.get("approval72")
+                                or sorted(trust["known"])]}
                 if isinstance(clients, dict) and clients:
                     # Only the current profile per connection. Never archive its
                     # old credential scopes, test/live counters or pending files.

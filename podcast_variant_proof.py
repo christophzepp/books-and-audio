@@ -179,7 +179,7 @@ class VariantProof:
     def _inspect_source(self,mapping):
         # Preserve the metadata manager's evidence shape for existing proofs,
         # and additionally verify the current GUID, pinned in native binding.
-        from podcast_sync import build_mapping,settings
+        from podcast_sync import build_mapping,settings,verified_routes
         from io_metrics import increment
         increment(self.b,'podcast_variant_source_checks')
         cfg=settings(self.b)
@@ -188,7 +188,8 @@ class VariantProof:
         if not isinstance(episodes,list):raise ValueError('variant_source_incomplete')
         matches=[row for row in episodes if isinstance(row,dict) and row.get('id')==mapping['episode_id']]
         if len(matches)!=1:raise ValueError('variant_source_changed')
-        fresh=build_mapping(item,matches[0],cfg)
+        routes=verified_routes(cfg,getattr(self.b,'pinepods',None),mapping['podcast_id'])
+        fresh=build_mapping(item,matches[0],cfg,routes=routes)
         keys=('id','podcast_id','episode_id','abs_library','path','worker_path','size','duration','mtime',
               'fingerprint','feed_url','enclosure_url')
         if (fresh is None or any(fresh.get(key)!=mapping.get(key) for key in keys)

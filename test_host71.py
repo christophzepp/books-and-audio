@@ -54,7 +54,7 @@ class Host(unittest.TestCase):
         x = self.ops.night()
         x.snap.update(backup_finished=x.now-300)
         x.snap["night65"]["phases"] = {k:dict(state="verified") for k in night65.native.ORDER}
-        x.status["receipt59"] = dict(slot=x.jobs[plan40.ARRAY]["last_slot"],
+        x.status["receipt59"] = dict(slot=x.jobs[plan40.ARRAY]["last_slot"],checked=x.now,
             snapraid=dict(status="unchanged",equal=5,changed=0,restarted=1))
         return x
 

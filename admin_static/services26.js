@@ -48,9 +48,12 @@
   }
   function tracking(root,d,send) {
     const flag=!d.available?'Im Stack deaktiviert':d.enabled?
-      !d.ready?'Prüfung nötig':d.running?'Läuft':'Wird gestartet':d.running?'Wird angehalten':'Inaktiv';
+      !d.ready?'Prüfung nötig':d.fetch72?.failures?'Abruffehler':d.running?'Läuft':'Wird gestartet':d.running?'Wird angehalten':'Inaktiv';
     const box=panel(root,'BOOKS-AUDIO-TRACKING','PinePods → GPodder → Floppy',flag,
-      d.enabled && d.running && d.ready?'good':d.available&&!d.ready?'warning':'');
+      d.enabled && d.running && d.ready && !d.fetch72?.failures?'good':d.available&&(!d.ready||d.fetch72?.failures)?'warning':'');
+    if(d.fetch72?.last) add(box,'p','Floppy-Abruf · '+formatDate(d.fetch72.last)+
+      (d.fetch72.failures?' · '+d.fetch72.failures+' Fehlversuche in Folge · HTTP '+d.fetch72.code:' · erfolgreich'),
+      d.fetch72.failures?'warning':'muted');
     if(d.reason) add(box,'p',d.reason,'muted').setAttribute('role','status');
     if(!d.available) add(box,'p','Für die Übernahme zuerst den bisherigen Dienst anhalten, den Zustand sichern und BA_TRACKING im gemeinsamen Stack einschalten. Die Zustellhistorie lässt sich weiter separat einbinden.','help');
     if(d.mode) {

@@ -578,7 +578,8 @@ window.BAmaintenance22=async function(root,call){
     const facts=report.facts||{}, daily=report.daily||{};
     const status={verified:'bestätigt',synchronized:'synchronisiert',unchanged:'unverändert',
       unverified:'Beleg fehlt',expired:'Nachweisfenster beendet',disabled:'pausiert',pending:'Termin offen',idle:'eingeplant',
-      started:'übergeben',running:'läuft',failed:'Fehler',skipped:'übersprungen',archived:'früherer Abschluss belegt',deferred:'zurückgestellt'};
+      started:'übergeben',running:'läuft',failed:'Fehler',skipped:'übersprungen',archived:'früherer Abschluss belegt',deferred:'zurückgestellt',
+      blocked:'blockiert',not_run:'planmäßig entfallen'};
     const parts=[];
     if(Number.isFinite(facts.verified))parts.push(facts.verified+' Phasen bestätigt');
     if(Number.isFinite(facts.unresolved))parts.push(facts.unresolved+' ungeklärt');
@@ -588,6 +589,7 @@ window.BAmaintenance22=async function(root,call){
     if(facts.snapraid)parts.push('SnapRAID '+(status[facts.snapraid]||'offen'));
     if(facts.storage)parts.push('Speicherwartung '+(status[facts.storage]||'offen'));
     if(facts.lidarr_tail)parts.push('Lidarr-Nachlauf '+(status[facts.lidarr_tail]||'offen'));
+    if(facts.neutarr_tail)parts.push('NeutArr-Nachlauf '+(status[facts.neutarr_tail]||'offen'));
     if(parts.length)create(box,'p',parts.join(' · '));
     if(facts.receipts&&facts.receipts!=='current')help(box,'Der aktuelle Phasenbericht fehlt oder ist unvollständig.');
     function show(target,name,result){

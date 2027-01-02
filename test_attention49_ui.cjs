@@ -42,6 +42,22 @@ test('Handlungsbedarf zeigt geschützte Vorschauen. Bestätigungen sind an die A
   assert.ok(root.querySelector('a[href="#music22"]'));
 });
 
+test('Ein Import mit offenem Indexbefund hat beide Verweise auf einer Karte',async t=>{
+  const {root,w}=await fixture('attention49');
+  t.after(()=>w.close());
+  const item={title:'Musiktitel',state:'verified',job:'one',page:'music22',group:'decision',
+    reason:'Bestätigt',diagnostics72:[{title:'Medienindex',reason:'<img> fehlt',case70:'case'}]};
+  await w.BAattention49(root,async()=>({items:[item],counts:{decision:1},total:1,offset:0,window:false,
+    check:{ok:true,at:1,version:'50'},hours:24,stalled:0}));
+  assert.equal(root.querySelectorAll('article.case49').length,1);
+  assert.equal(root.querySelectorAll('img').length,0);
+  assert.match(root.textContent,/Medienindex/);
+  root.querySelector('a[href="#problems68"]').onclick();
+  root.querySelector('a[href="#music22"]').onclick();
+  assert.equal(w.BAcase70,'case');
+  assert.equal(w.BAfocusMusic70,'one');
+});
+
 test('Handlungsbedarf zeigt den Sperrgrund für die Musik separat als Text',async t=>{
   const {root,w}=await fixture('attention49');
   t.after(()=>w.close());

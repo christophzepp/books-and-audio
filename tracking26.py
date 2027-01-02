@@ -29,6 +29,8 @@ ROOT = Path("/tracking")
 PORT = 8791
 ALIAS = "books-audio-tracking"
 ENDPOINT = f"http://{ALIAS}:{PORT}"
+import service_checks72 as checks
+
 POLICY = "tracking26.policy"
 PREVIEW = "tracking26.preview"
 HEART = "heartbeat.tracking26"
@@ -341,6 +343,7 @@ def _handle(action, payload, ops, store):
     )
     if action == "disable":
         with ops.transaction() as con:
+            checks.retire(ops, con, checks.TRACK)
             ops.put(POLICY, {"enabled": False, "rev": _revision()}, con)
             ops.put(PREVIEW, {}, con)
             ops.log(con, "tracking26", _revision(), "disable", "done")
@@ -352,6 +355,7 @@ def _handle(action, payload, ops, store):
         "available": available(),
         "enabled": enabled,
         "running": running,
+        "fetch72": checks.status(ops, checks.TRACK) if enabled else {},
         "ready": False,
         "mode": None,
         "initial": False,
@@ -533,7 +537,9 @@ def _activate(ops, policy):
 def _serve(ops, policy):
     with _activate(ops, policy) as (relay, active):
         try:
-            server = Listener((_bind(True), PORT), handler(relay))
+            def observe(started, code):
+                checks.record(ops, checks.TRACK, active["rev"], started, code)
+            server = Listener((_bind(True), PORT), handler(relay, observe))
         except OSError:
             raise Problem("Floppy-Netz, privaten Tracking-Alias und freien Port 8791 prüfen.") from None
         with server:

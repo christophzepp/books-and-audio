@@ -118,14 +118,15 @@ class MinusPodRouteTests(unittest.TestCase):
         self.assertEqual(self.inspect()['routes'], {'show': pin()})
         self.assertEqual(self.calls.count('http://abs/api/items/show'), 1)
 
-    def test_manual_pin_and_gui_preserved_when_publisher_moved(self):
+    def test_manual_pin_and_gui_preserved_but_not_confirmed_if_subscription_missing(self):
         self.host['feed_routes'] = [pin(source='https://other.example.net/reviewed')]
         self.gui.append(pin())
         self.rows.append(item('other', BASE + '/another?key=private-value'))
         self.gui.append(pin('other', BASE + '/another?key=private-value', 'https://another.example.net/old'))
         self.pods = []
         view = self.inspect()
-        self.assertEqual(view['stats'], dict(feeds=1, matched=2, approved=2, conflicts=0))
+        self.assertEqual(view['stats'], dict(feeds=1, matched=0, approved=0, conflicts=2))
+        self.assertEqual(podcast27._get(self.store, podcast27.ROUTES)[self.scope], self.gui)
         self.assertFalse(view['routes'])
         self.assertFalse(view['candidates'])
 

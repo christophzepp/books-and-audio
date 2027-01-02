@@ -68,6 +68,20 @@ class Migration(unittest.TestCase):
                 self.assertEqual(
                     con.execute("INSERT OR IGNORE INTO deliveries VALUES(1,'id','sent',4)").rowcount, 0
                 )
+            import dav26
+            import service_checks72 as checks
+            import tracking26
+            key72 = "dav26." + "a"*20 + ".drift"
+            ops.put(dav26.CFG,dict(pairs={}, accounts={}))
+            ops.notify(key72,"check","critical")
+            dav26._recover(ops)
+            ops.put(tracking26.POLICY,dict(enabled=True,rev="profile"))
+            for started in range(3):
+                checks.record(ops,checks.TRACK,"profile",started,503)
+            self.assertTrue(checks.status(ops,checks.TRACK)["alarm"])
+            with ops.transaction(False) as con:
+                self.assertEqual([row[0] for row in con.execute("SELECT k FROM incidents WHERE active=1")],
+                                 [checks.TRACK])
             ops.prune()
             name = backup25.run(ops, "database")
             with zipfile.ZipFile(backup25.directory(ops) / name) as z:

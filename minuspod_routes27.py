@@ -1,7 +1,6 @@
 """Read-only, account-scoped MinusPod proposals. No activation or media access."""
 from __future__ import annotations
 
-from collections import Counter
 from contextlib import closing
 import hashlib
 import json
@@ -14,7 +13,8 @@ from cryptography.fernet import InvalidToken
 
 from abs_client import ABSClient, RequestError as ABSError
 from minuspod27 import MinusPodClient, MinusPodError, route_candidates
-from pinepods_client import PinepodsClient, RequestError as PineError, _url
+from pinepods_client import PinepodsClient, RequestError as PineError
+from operations22 import digest
 from podcast_sync import _feed_route_index, identifier, title
 
 
@@ -51,6 +51,15 @@ def _inventory(cfg, credentials):
         return result, names
 
 
+def personal_feeds(pine, *, fresh=False):
+    """Exactly one personal non-video subscription per URL, owner checked."""
+    from rpodder_catalog27 import _account, _feeds
+    user = _account(pine)
+    if fresh and user != pine._read_personal_id():
+        raise PineError('PinePods: Das persönliche Konto hat sich geändert.')
+    return {feed: (user, pod) for pod, feed in _feeds(pine, user).values()}
+
+
 def _subscriptions(cfg, credentials):
     settings = cfg['pinepods']
     with closing(PinepodsClient(settings['url'], settings['username'], credentials['pinepods_password'],
@@ -58,29 +67,23 @@ def _subscriptions(cfg, credentials):
                                  completion_margin_seconds=settings.get('completion_margin_seconds', 60),
                                  api_key=credentials['pinepods_api_key'],
                                  server_version=settings['server_version'])) as client:
-        user = client._ensure_native()
+        client._ensure_native()
         client._verify_sync_mode()
-        rows = client._request('GET', '/api/data/return_pods/' + str(user), native=True)['pods']
-        if not isinstance(rows, list) or len(rows) > 10_000:
-            raise MinusPodError('Die persönliche PinePods-Feedliste ist ungültig.')
-        ids, urls = set(), Counter()
-        for row in rows:
-            pod = row['podcastid']
-            if type(pod) is not int or pod <= 0 or pod in ids:
-                raise MinusPodError('Die persönliche PinePods-Feedliste ist nicht eindeutig.')
-            ids.add(pod)
-            _url(row['feedurl'])
-            urls[row['feedurl']] += 1
-        return urls
+        return personal_feeds(client)
 
 
-def _plan(feeds, base, library, pins, subscriptions, addresses, names, scope, token):
+def binding(library, key, pin, personal):
+    return digest([library, key, pin, personal])
+
+
+def _plan(feeds, base, library, pins, subscriptions, addresses, names, scope, token, reviewed):
     proposals = route_candidates(feeds, base, library, addresses)
     issues = {entry['podcast_id']: entry['reason'] for entry in proposals['issues']}
     proposed = {entry['podcast_id']: entry for entry in proposals['routes']}
     digests, targets = {v[0] for v in pins.values()}, {v[1] for v in pins.values()}
     direct = {url for url in addresses.values() if isinstance(url, str)}
     candidates, conflicts, routes = [], [], {}
+    bindings, stale = {}, []
     approved_count = 0
     for key in sorted(addresses):
         url = addresses[key]
@@ -92,12 +95,24 @@ def _plan(feeds, base, library, pins, subscriptions, addresses, names, scope, to
                 or re.search(r'https?://|\b(?:key|token)=|mp_[A-Za-z0-9_-]{43}', name, re.I)):
             name = 'Podcast'
         if key in pins:
-            # A reviewed target can differ from the current publisher address.
-            # An unchanged signed ABS URL preserves that explicit decision.
-            if pins[key][0] == hashlib.sha256(url.encode()).hexdigest():
+            pin = pins[key]
+            if pin[0] != hashlib.sha256(url.encode()).hexdigest():
+                reason = 'Die Adresse eines freigegebenen Feeds hat sich geändert.'
+            elif pin[1] not in subscriptions:
+                reason = 'Der freigegebene Feed fehlt im persönlichen PinePods-Konto oder ist nicht eindeutig.'
+            elif key not in reviewed or reviewed[key] == binding(library,key,pin,subscriptions[pin[1]]):
+                # Host pins are independent of GUI approvals.
                 approved_count += 1
                 continue
-            reason = 'Die Adresse eines freigegebenen Feeds hat sich geändert.'
+            else:
+                reason = 'Das persönliche Konto oder Abo muss erneut bestätigt werden.'
+                if key in proposed and proposed[key]['original_feed'] == pin[1] and pin[1] not in direct:
+                    row = proposed[key]
+                    if not ((secret and secret in pin[1]) or (token and token in pin[1])):
+                        bindings[key] = binding(library,key,pin,subscriptions[pin[1]])
+                        routes[key] = row
+                        stale.append(key)
+                        candidates.append(dict(id=key, title=name, host=urlsplit(pin[1]).hostname, renew=True))
         elif key in issues:
             reason = issues[key]
         else:
@@ -105,18 +120,20 @@ def _plan(feeds, base, library, pins, subscriptions, addresses, names, scope, to
             source = row['original_feed']
             if row['proxy_sha256'] in digests or source in targets or source in direct:
                 reason = 'Dieser Feed ist bereits einem anderen Podcast zugeordnet.'
-            elif subscriptions[source] != 1:
+            elif source not in subscriptions:
                 reason = 'Der Originalfeed fehlt im persönlichen PinePods-Konto oder ist dort mehrfach vorhanden.'
             elif (secret and secret in source) or (token and token in source):
                 reason = 'Der Originalfeed enthält private Zugangsdaten.'
             else:
                 routes[key] = row
+                bindings[key] = binding(library,key,(row['proxy_sha256'],source),subscriptions[source])
                 candidates.append(dict(id=key, title=name, host=urlsplit(source).hostname))
                 continue
         conflicts.append(dict(title=name, reason=reason))
     stats = dict(feeds=len(feeds), matched=approved_count + len(routes),
                  approved=approved_count, conflicts=len(conflicts))
-    return dict(stats=stats, candidates=candidates, conflicts=conflicts, routes=routes, scope=scope)
+    return dict(stats=stats, candidates=candidates, conflicts=conflicts, routes=routes, scope=scope,
+                bindings=bindings, stale=stale)
 
 
 def inspect_routes(store, profile):
@@ -144,7 +161,7 @@ def inspect_routes(store, profile):
         addresses, names = _inventory(cfg, creds)
         subscriptions = _subscriptions(cfg, creds)
         return _plan(feeds, profile['proxy_base'], podcasts['abs_library_id'], pins,
-                     subscriptions, addresses, names, scope, profile['secret'])
+                     subscriptions, addresses, names, scope, profile['secret'], podcasts.get('_reviewed72',{}))
     except MinusPodError:
         raise
     except ABSError:

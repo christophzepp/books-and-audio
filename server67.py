@@ -197,6 +197,15 @@ def _monitoring(db,add):
                     "Containerstatus und Docker-Ereignisse in ntfy prüfen.",not bad,metrics,"docker")
         if cfg["mode"] not in ("live","selective"):
             return
+        if runtime.get("overflow") or runtime.get("backlog72"):
+            backlog=runtime.get("backlog72",0)
+            congested=bool(backlog or len(runtime["queue"])>=ntfy35.MAX_QUEUE)
+            add(digest(["ntfy","backlog72"]),"ntfy-Versandrückstau",
+                "Warteschlange voll oder weitere Meldungen für den Versand vorgemerkt.",
+                "ntfy-Versand und Verlauf prüfen. Vorgemerkte Meldungen rücken automatisch nach.",
+                not congested,
+                dict(check="backlog",status="blocked" if congested else "ok",queued=len(runtime["queue"]),backlog=backlog,
+                     overflow=runtime.get("overflow",0)),"ntfy")
         # A retry is resolved only by a matching receipt. Discarding an item,
         # a successful test or an unrelated delivery cannot close the case.
         outstanding={r["id"] for r in runtime["queue"]}
@@ -220,6 +229,8 @@ def scan(db,ctx,opts):
         rows.append(dict(key=key,task="maintenance."+task,title=title,reason=reason if not ok else "Erfolg bestätigt",
                          proposal=proposal,details={},action="review",risk="read",cost="lokal",duration="Sekunden",
                          state="resolved" if ok else "open",evidence=details))
+        if task=="ntfy":
+            rows[-1]["page71"]="ntfy35"
     if os.getenv("BA_SERVER67_SOCKET"):
         add(digest(["host67"]),"Verbindung zur Hostbrücke","Keine gültige Antwort vom Host",
             "Socket und Systemdienst prüfen",s["connected"],dict(check="bridge",connected=s["connected"]))

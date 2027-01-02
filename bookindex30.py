@@ -385,6 +385,8 @@ def _rank(params, profile, fetch):
         return [], offset, limit
     if not valid_text(query) or len(query) > 512:
         raise ValueError("Ungültiger Suchbegriff")
+    if profile.get("_observed72"):
+        profile["_observed72"]()
     items = fetch(query)
     if not isinstance(items, (list, tuple)) or len(items) > 100:
         raise OSError("Ungültige Trefferliste")

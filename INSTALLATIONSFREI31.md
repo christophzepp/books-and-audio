@@ -1,8 +1,8 @@
 # Books & Audio aus dem Quell-ZIP starten
 
-**[v0.1.0-beta.71 · Sichere Übergaben zwischen den Modulen](BETA71.md)**
+**[v0.1.0-beta.72 · Verlässliche Übergaben und erneute Prüfungen](BETA72.md)**
 
-Podcast-Sperren, Importnachweise und Wartungsbelege bleiben über Modulgrenzen hinweg nachvollziehbar. Hinweise zur getrennten Aktualisierung der Hostkomponenten und zur isolierten Sicherungsprüfung stehen im [Versionsbericht](BETA71.md).
+Die neue Beta enthält Korrekturen für Hörstände, Musikimporte, Dienstmeldungen, Nachtlauf, Kataloge, zentrale Prüfungen und KI-Freigaben. Die Änderungen und Hinweise zum Update stehen im [Versionsbericht](BETA72.md).
 
 **[v0.1.0-beta.70 · Modulübergreifende Prüfungen](BETA70.md)**
 

@@ -1,5 +1,6 @@
 """Guarded copy of one independently confirmed archive track into an empty slot."""
 from collections import Counter
+import contextlib
 import os
 import re
 import subprocess
@@ -18,7 +19,8 @@ import safety50
 from music_archive44 import _source_name
 from music_recognition52 import normalize
 from music_lidarr import command, positive, upgrade
-from music_audio import Review, copy_checked, digest, mounted, relative, sha256_file, stamp
+from music_audio import Review, copy_checked, digest, mounted, opened, relative, sha256_file, stamp
+from music_activation53 import copy_id72, index_state72
 from music_orphans40 import need
 from music_recovery import album_open, begin_work, remember, cleanup_failed
 
@@ -105,7 +107,54 @@ def _slot(ctx, db, api, ref, z, *, intake=None):
     return taken, artist['qualityProfileId'], album.get('anyReleaseOk')
 
 
-def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False, previous=None, intake=None):
+def _resume_preview(ctx, db, api, saved, entry, z):
+    """Revalidate only a stale archive receipt. Never use a stale success as a new write grant."""
+    need(saved.get('archive52') is True and music22.same_target71(db, saved.get('config')),
+         'Früheres Zielprofil überprüfen. Keine erneute Übernahme.')
+    issue = index_state72(db, saved, include_purged=True)
+    if not issue:
+        return dict(state='previously_verified', command=saved['command'])
+    music22.require_window(ctx)
+    safety50.library(db, ctx)
+    ref = saved['row']
+    album, release, tracks, files = api.album(ref)
+    if issue != 'index_missing':
+        return dict(state='held', reason='Medienindex widersprüchlich oder nicht lesbar. Keine Wiederholung.')
+    try:
+        proof, = saved['evidence']
+        tid = positive(proof['track'])
+        record = saved['receipt'][str(tid)]
+        track, = (t for t in tracks if t['id'] == tid)
+        path = relative(record['path'], db.config['library'])
+        same = (saved['command'] and proof['original'] == entry['sha256']
+                and saved['id'] == copy_id72('archive52', proof['original'], proof['recording40'],
+                                              saved.get('previous72')) == saved['manifest40'] == ref['downloadId']
+                and ref['albumId'] == album['id'] == z['aid'] and ref['artistId'] == album['artistId'] == z['arid']
+                and saved['plan']['release'] == release['id'] == z['rid'] and tid == z['tid']
+                and track['foreignRecordingId'] == proof['recording40'] == z['rec'])
+        vacant = (track['hasFile'] is False and not track['trackFileId']
+                  and not any(f['id'] == record['id'] or f['path'] == record['path'] for f in files)
+                  and not any(t.get('trackFileId') and t.get('foreignRecordingId') == z['rec'] for t in tracks))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        same = vacant = False
+    if not same or not vacant:
+        return dict(state='held', reason='Lidarr-Ziel belegt oder Zuordnung geändert. Auftrag einzeln prüfen.')
+    # An unindexed file or a replaced symlink in the library must never be overwritten.
+    music22.require_window(ctx)
+    try:
+        with opened(music22.LIBRARY, path):
+            return dict(state='held', reason='Frühere Zieldatei noch vorhanden. Keine Wiederholung.')
+    except FileNotFoundError:
+        music22.mounted(music22.LIBRARY)
+    except OSError:
+        raise Review('Frühere Zieldatei nicht sicher prüfbar.') from None
+    return dict(state='resume_required', command=saved['command'], track=tid,
+                resume_proof=digest(['resume72', saved, entry, z, db.config, issue, track, release, files]),
+                reason='Ziel fehlt. Nur diesen Titel mit --track, --resume-proof und --confirm neu übernehmen.')
+
+
+def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False, previous=None,
+               intake=None, resume_proof=None):
     """Call only from an operator holding the media lock. Nothing is deleted from the source."""
     need(type(confirm) is bool and type(accept_lower) is bool, 'Freigaben prüfen')
     need(match.get('state') == 'candidate' and entry['status']=='audio', 'Unbestätigte Zuordnung')
@@ -125,11 +174,23 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
     if intake is not None:
         need(intake.source == digest([entry,z]) and not accept_lower and not previous,
              'Datei oder Ziel der Einzelübernahme geändert')
-    key = digest(['archive52' if intake is None else 'queue60',entry['sha256'],z['rec']])
+    base = copy_id72('archive52' if intake is None else 'queue60',entry['sha256'],z['rec'])
+    pointer = 'music72.resume.' + base
+    key = db.get(pointer, base) if intake is None else base
     saved = db.job(key)
+    need(key == base or (saved and saved['id'] == key), 'Beleg der Wiederaufnahme fehlt')
+    resume = None
     if saved and saved.get('status') == 'verified' and intake is None:
-        return dict(state='previously_verified', command=saved['command'])
-    need(not saved, 'Vorige Übertragung noch offen')
+        preview = _resume_preview(ctx, db, api, saved, entry, z)
+        if not resume_proof:
+            return preview
+        need(confirm and preview['state'] == 'resume_required' and preview['resume_proof'] == resume_proof,
+             'Wiederaufnahme nicht mehr aktuell. Neue Vorschau erforderlich.')
+        resume = key
+        key = copy_id72('archive52', entry['sha256'], z['rec'], resume)
+        need(not db.job(key), 'Diese Wiederaufnahme ist schon vorgemerkt')
+    else:
+        need(not saved and not resume_proof, 'Vorige Übertragung offen oder Wiederaufnahme nicht belegt')
     ref = dict(artistId=z['arid'], albumId=z['aid'], title=z['title'], downloadClient='Archiv', downloadId=key)
     def slot():
         if intake is None:
@@ -141,6 +202,8 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
     work = mounted(music22.STAGE) / token
     job = dict(id=key, config=digest(cfg), row=ref, work=token, evidence=[], prior40=prior, trial=False,
                archive52=True, archive_stamp=entry['stamp'], manifest40=key, backups=[])
+    if resume:
+        job['previous72'] = resume
     if intake is not None:
         job.pop('archive52')
         job['queue60'] = intake.parent
@@ -197,8 +260,23 @@ def import_one(ctx, db, api, entry, match, *, confirm=False, accept_lower=False,
         music22.require_window(ctx)
         with _source(root, path, entry['stamp']):
             pass
-        job.update(plan=plan,body=body,sent_at=int(time.time()),artist71=tags['artist'])
-        db.save(job,'sending','Geprüfte Archivkopie')
+        if resume:
+            need(db.job(resume) == saved and _resume_preview(ctx, db, api, saved, entry, z) == preview,
+                 'Nachweis für die Wiederaufnahme geändert')
+            music22.require_window(ctx)
+            # Keep the old job, receipt and work folder intact. Publish the retry
+            # pointer and sending state atomically before issuing any command.
+            need(not db.db.in_transaction, 'Freigabe erfordert einen abgeschlossenen Prüfstand')
+            with db.db:
+                db.db.execute('BEGIN IMMEDIATE')
+                need(db.get(pointer, base) == resume and not db.job(key), 'Andere Wiederaufnahme vorgemerkt')
+                claimed = dict(job,plan=plan,body=body,sent_at=int(time.time()),artist71=tags['artist'])
+                db.save(claimed,'sending','Bestätigte Wiederaufnahme einer fehlenden Archivdatei')
+                db.put(pointer, key)
+            job = claimed
+        else:
+            job.update(plan=plan,body=body,sent_at=int(time.time()),artist71=tags['artist'])
+            db.save(job,'sending','Geprüfte Archivkopie')
         job['command'] = positive(api.call('command',data=body)['id'])
         db.save(job,'sent','Warte auf Zielbeleg und Tonvergleich')
         until = time.monotonic()+120
@@ -229,7 +307,8 @@ def _copy_proof71(job, cfg):
         sent, = job['body']['files']
         ref, tid = job['row'], positive(proof['track'])
         link = job['receipt'][str(tid)]
-        key = digest([method, proof['original'], proof['recording40']])
+        from music_activation53 import copy_id72
+        key = copy_id72(method, proof['original'], proof['recording40'], job.get('previous72'))
         name = proof['path']
         source = _source_name(proof['source40'])
         checks = (
@@ -289,9 +368,12 @@ def finalize71(api, ctx, job):
     checks = dict(source=proof['source40'], sha256=proof['original'], pcm_equal=True, method=method)
     confirmed = dict(command=job['command'], at=job['verified40'], mode='copy', path=f['path'])
     prior = media48.get(ctx, 'music', source, item)
-    if prior and prior.get('confirmed'):
+    if prior and (prior.get('confirmed') or prior.get('last_confirmed')):
+        previous = prior.get('last_confirmed') or {}
         need(prior['mapping'] == binding and prior['checksum'] == proof['target40']
              and prior['fingerprint'] == proof['pcm'] and prior['path'] == str(target)
+             and previous.get('mapping') == binding and previous.get('checksum') == proof['target40']
+             and previous.get('fingerprint') == proof['pcm'] and previous.get('path') == str(target)
              and all(prior['checks'].get(k) == v for k, v in checks.items()), 'Abweichender früherer Medienbeleg')
         checks = dict(prior['checks'])
     mid = media48.record(ctx, 'music', source, item, path=str(target), stamp=identity,
@@ -329,6 +411,10 @@ def apply(args, ctx):
     from music_orphans40 import snapshot, write_line
 
     selected = set(args.track or ())
+    retry = getattr(args, 'resume_proof', None)
+    if retry is not None:
+        need(args.confirm and len(selected) == 1 and re.fullmatch('[a-f0-9]{64}', retry),
+             'Wiederaufnahme nur für eine einzelne Titel-ID mit aktueller Vorschau und Bestätigung.')
     need((args.limit is None or args.limit > 0) and all(t > 0 for t in selected),
          'Positive Titelnummern und Grenzen erforderlich')
     for path in (args.inventory, args.hints, args.catalog, args.guard):
@@ -378,8 +464,8 @@ def apply(args, ctx):
                 music22.require_window(scoped)
                 api = music22.Lidarr(db.config, scoped)
                 try:
-                    result = import_one(scoped, db, api, row, match,
-                                        confirm=args.confirm, accept_lower=args.accept_lower)
+                    result = import_one(scoped, db, api, row, match, confirm=args.confirm,
+                                        accept_lower=args.accept_lower, **({'resume_proof': retry} if retry else {}))
                 except Review as exc:
                     if db.pending() or not allowed():
                         write_line(out, dict(path=row['path'], state='interrupted', track=z['tid']))

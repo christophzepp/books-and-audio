@@ -518,7 +518,9 @@ window.BAai22 = async function (root, call, focusTask) {
     const labels={accepted:'Bestätigt',declined:'Verworfen',verified:'Zuordnung geprüft',pending:'Offen'};
     for(const r of state.reviews){
       const row=e(box,'article','','record');
-      e(row,'h4',title[r.task]+(r.title?' · '+r.title:''));
+      e(row,'h4',(title[r.task]||r.task)+(r.title?' · '+r.title:''));
+      if(r.owner&&r.owner!==r.task) help(row,'Übernimmt das Profil von '+(title[r.owner]||r.owner)+'. Die Entscheidung gilt nur für diese Dienstaufgabe.');
+      if(r.stale&&r.state==='pending') help(row,'Aufgabe, Profil oder Dienstzuordnung nicht mehr aktuell. Bitte erneut bewerten lassen.');
       help(row,date(r.at)+' · '+r.provider+' · '+r.model+' · '+labels[r.state]+(r.stale?' · Veraltet':''));
       if(r.candidate) e(row,'strong',r.candidate+' · '+Math.round(r.confidence*100)+' %');
       e(row,'p',r.reason);

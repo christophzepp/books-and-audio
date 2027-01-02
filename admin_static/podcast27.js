@@ -84,7 +84,7 @@
     }
     const all=tick(panel,'Alle eindeutigen Vorschläge auswählen');
     const list=add(panel,'ul','','service26-review');
-    const inputs=candidates.map(row=>tick(add(list,'li'),row.title+' → '+row.host));
+    const inputs=candidates.map(row=>tick(add(list,'li'),row.title+' → '+row.host+(row.renew?' · Erneut bestätigen':'')));
     const selected=()=>candidates.filter((_,index)=>inputs[index].checked).map(row=>row.id);
     const submit=action(panel,'Auswahl freigeben',async()=>{
       const ids=selected();
@@ -143,9 +143,15 @@
       if(!minus) {
         body.bidirectional=both.checked;
         const newTarget=!data.enabled||!data.bidirectional||body.url!==data.url||body.username!==data.username||body.secret!=='';
-        if(mode==='save' && both.checked && newTarget && !await confirmation('Beidseitigen Abgleich aktivieren?',
-          'Neue Hörstände werden zwischen rPodder und PinePods in beide Richtungen übertragen. Über PinePods können diese Änderungen auch in anderen verbundenen Apps ankommen. Der bisherige Verlauf wird nicht neu importiert.',
-          'Beidseitig abgleichen')) return;
+        if(mode==='save' && both.checked && newTarget) {
+          const resume=!data.enabled||!data.bidirectional||body.url!==data.url||body.username!==data.username;
+          const preview=resume?
+            'Der nächste Abruf erfasst beide Seiten als neuen Ausgangsstand. Frühere Beobachtungen ('+(data.observations72||0)+') und Änderungen aus der Pause werden nicht übertragen. Offene Schreibbestätigungen ('+(data.uncertain71||0)+') werden separat geprüft. ':
+            'Der bestehende Vergleichsstand bleibt erhalten. ';
+          if(!await confirmation('Beidseitigen Abgleich aktivieren?',preview+
+            'Künftige Hörstände werden zwischen rPodder und PinePods in beide Richtungen übertragen. Über PinePods können diese Änderungen auch in anderen verbundenen Apps ankommen.',
+            resume?'Mit neuem Ausgangsstand starten':'Beidseitig abgleichen')) return;
+        }
       }
       return send(mode,body,result);
     }
@@ -167,7 +173,7 @@
     add(title,'p',minus?'ORIGINALFEEDS':'gPodder','eyebrow');
     add(title,'h2',name);
     const probe=!data.configured && !!data.url;
-    const failed=data.error || data.healthy===false;
+    const failed=data.error || data.healthy===false || (minus && (data.review72 || data.stats?.conflicts));
     const flag=failed?'Prüfung nötig':data.enabled?(minus?'Aktiv':data.bidirectional?'Beidseitig':'Nur lesen'):data.configured?'Inaktiv':
       probe && data.healthy?'Erreichbar · Zugang fehlt':'Nicht eingerichtet';
     head.append(badge(flag,failed?'warning':data.enabled?'good':''));
@@ -175,8 +181,11 @@
       both?'Neue Hörstände zwischen PinePods und rPodder abgleichen. Gleichzeitige Änderungen und unklare Zuordnungen warten auf Prüfung.':
       'Abos mit PinePods vergleichen und neue Höraktionen prüfen. In den Einstellungen kannst du den beidseitigen Abgleich aktivieren.','muted');
     if(data.error) add(box,'p',data.error,'notice error').setAttribute('role','alert');
+    if(minus && (data.review72||data.stats?.conflicts)) add(box,'p','Unter „Feeds zuordnen“ die aktuelle Kontozuordnung prüfen. Frühere Freigaben ohne Kontonachweis bleiben bis zur Bestätigung gesperrt.','help');
     if(data.checked) add(box,'p','Erreichbarkeit geprüft · '+formatDate(data.checked),'help');
     if(data.last) add(box,'p','Letzter Abruf · '+formatDate(data.last),'help');
+    if(!minus && data.enabled && data.baseline72) add(box,'p','Neuer Ausgangsstand ausstehend. Bis zum vollständigen Vergleich bleiben Übertragungen gesperrt.','help');
+    if(!minus && data.observations72) add(box,'p','Nur beobachtete Höraktionen · '+data.observations72+'. Bei einem Wechsel auf beidseitigen Abgleich gilt der dann aktuelle Stand.','help');
     if(!minus && (data.uncertain71 || data.stats?.conflicts)) add(box,'p',data.uncertain71?
       'Unbestätigte Übertragungen · '+data.uncertain71:'Offene Hörstandskonflikte · '+data.stats.conflicts,'notice error').setAttribute('role','alert');
     stats(box,provider,data.stats);

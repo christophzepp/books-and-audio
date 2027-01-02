@@ -205,14 +205,18 @@ def exchange(store, bridge, report, profile):
 def _exchange(store, bridge, report, p, remote, identity):
     pine = bridge.pinepods
     stats = p.setdefault('stats',{})
-    page = remote.poll(stats.get('cursor'))
+    resume = p.get('_resume72') is True
+    page = remote.poll(None if resume else stats.get('cursor'))
     initial = page['initial']
-    previous = p.get('_baseline',{})
+    _check(not resume or initial)
+    previous = {} if initial else p.get('_baseline',{})
     blocked = _index(report,bridge)
-    receipts = list(p.get('_seen',()))
-    incoming = dict(p.get('_incoming',{}))
+    receipts = [] if initial else list(p.get('_seen',()))
+    incoming = {} if initial else dict(p.get('_incoming',{}))
+    if not initial and not p['bidirectional']:
+        incoming.update(p.get('_observed72',{}))
     uncertain = dict(p.get('_uncertain',{}))
-    _check(not initial or not uncertain)
+    _check(not initial or resume or not uncertain)
     subscribed = set(page['feeds'])
     newly = subscribed - set(p.get('_feeds',[]))
     # rPodder overlaps recent server receipts. Drain that overlap while
@@ -251,7 +255,7 @@ def _exchange(store, bridge, report, p, remote, identity):
         totals[field] += 0
     conflicts, differences, work = 0, [], 0
     start = int(bridge.clock())
-    floor = p.get('_floor',start)
+    floor = start if initial else p.get('_floor',start)
     keys = sorted(current.keys() | incoming.keys() | uncertain.keys())
     split = bisect_right(keys,p.get('_rotation',''))
     rotation = ''
@@ -263,7 +267,7 @@ def _exchange(store, bridge, report, p, remote, identity):
             conflicts += 1
             continue
         state = _local(row)
-        if initial or (key[:64] in newly and not flight):
+        if (initial or key[:64] in newly) and not flight:
             snapshot[key] = state
             incoming.pop(key,None)
             continue
@@ -294,6 +298,8 @@ def _exchange(store, bridge, report, p, remote, identity):
             latest = _snapshot(pine,row)
             _check(_state(latest)==local)
             if flight:
+                # This path only verifies the exact prior receipt. It cannot
+                # send a second request or adopt a later change from the pause.
                 _check(flight['goal']==local==desired and flight['identity']==state[:2]
                        and _reconciled(flight,pine,latest,other,row['duration']))
                 totals[flight['direction']] += 1
@@ -333,6 +339,9 @@ def _exchange(store, bridge, report, p, remote, identity):
             if len(differences) < 60:
                 differences.append(dict(title=_label(row,p),local=_status(local),remote=_status(desired)))
     totals['conflicts'] = conflicts
+    p.pop('_resume72', None)
     p.update(_account=identity,_rotation=rotation,_feeds=sorted(subscribed),_baseline=snapshot,
-             _incoming=incoming,_seen=receipts[-20000:],_floor=floor,_uncertain=uncertain,
+             _incoming=incoming if p['bidirectional'] else {},
+             _observed72={} if p['bidirectional'] else incoming,
+             _seen=receipts[-20000:],_floor=floor,_uncertain=uncertain,
              stats=dict(totals),differences=differences)

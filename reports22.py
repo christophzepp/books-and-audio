@@ -6,6 +6,8 @@ import datetime as dt
 import sqlite3
 import contextlib
 import notify24
+from urllib.parse import urlsplit
+from operations22 import digest
 from notify24 import send
 from maintenance22 import clock, ID
 
@@ -159,6 +161,43 @@ def summary(ops, now, period, sections=None):
     return details.compact(lines)
 
 
+def ntfy_target(endpoint,topic=""):
+    """Same destination for a direct topic URL and a base URL plus topics."""
+    url=urlsplit(endpoint)
+    path=url.path.rstrip("/")+("/"+topic if topic else "")
+    return digest([url.scheme,url.hostname,url.port or (443 if url.scheme=="https" else 80),path])
+
+
+def _ntfy_routes(ch):
+    topics=notify24._as_list(ch.get("options",{}).get("topics","")) or [""]
+    return {ntfy_target(ch["endpoint"],topic):topic for topic in topics}
+
+
+def covers_ntfy(ops,con,target):
+    return {level for ch in ops.get("schedule",{},con).get("reports",{}).get("channels",[])
+            if ch.get("kind")=="ntfy" and ch.get("enabled",True) and target in _ntfy_routes(ch)
+            for level in ch.get("levels",LEVELS)}
+
+
+def _reserve_ntfy(ops,con,seq,ch):
+    # One claim per actual topic, even when a channel carries multiple topics.
+    # The claim and the channel's sending record share one transaction. Unknown
+    # responses remain reserved, never replayed through another worker.
+    key="notify72."+str(seq)
+    owners=ops.get(key,{},con)
+    topics=[]
+    for target,topic in _ntfy_routes(ch).items():
+        if target not in owners:
+            owners[target]=dict(via="reports",id=ch["id"])
+            topics.append(topic)
+    if not topics:
+        return None
+    ops.put(key,owners,con)
+    if topics==[""]:
+        return ch
+    return dict(ch,options=dict(ch["options"],topics=",".join(topics)))
+
+
 def deliver(ctx,cfg,now,sender=send):
     ops=ctx["ops"]
     reports=cfg["reports"]
@@ -176,6 +215,13 @@ def deliver(ctx,cfg,now,sender=send):
             if not ch.get("enabled",True) or n["level"] not in ch["levels"]:
                 continue
             with ops.transaction() as con:
+                if ch.get("kind")=="ntfy":
+                    if con.execute("SELECT 1 FROM deliveries WHERE seq=? AND channel=?",
+                                   (n["seq"],ch["id"])).fetchone():
+                        continue
+                    ch=_reserve_ntfy(ops,con,n["seq"],ch)
+                    if ch is None:
+                        continue
                 if not con.execute("INSERT OR IGNORE INTO deliveries VALUES(?,?,'sending',?)",
                                    (n["seq"],ch["id"],ops.clock())).rowcount:
                     continue

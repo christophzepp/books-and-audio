@@ -80,7 +80,7 @@ def _group(item, state):
     status = item.get("evidence", {}).get("status")
     if state in ("failed", "uncertain"):
         return "critical"
-    if state in ("approved", "running"):
+    if state in ("approved", "running") or status=="running":
         return "running"
     if item.get("category") == "forecast":
         return "decision"
@@ -167,6 +167,9 @@ def records(db,book,snapshot=None):
 def status(db):
     import night69
     import problems68
+    import os
+    from pathlib import Path
+    import sync70
     host = managed40.selected()
     snapshot = night69.overview(db) if host else {}
     local = {} if host else db.get("timeline", {})
@@ -182,6 +185,7 @@ def status(db):
     cases = {}
     jobs = set()
     labels = {}
+    current_books = None
     for record in records(db,problems68.read(db),snapshot):
         if record["state"]=="resolved":
             continue
@@ -195,6 +199,18 @@ def status(db):
                           **links71.inbox(item),
                           group=_group(item,record["state"]),job=item.get("job",""),
                           status=item.get("evidence",{}).get("status",""),id=record["id"])
+        if item.get('evidence',{}).get('code') in ('audiobook_review','ebook_review'):
+            # Use the stable, fully scoped key for pre-upgrade records too.
+            entry = cases[record["id"]]
+            entry['ref71'] = item['key']
+            if current_books is None:
+                try:
+                    current_books = set(sync70.book_keys(Path(os.environ.get('ADMIN_STATE_DIR','/admin-state')) / 'control').values())
+                except (OSError,ValueError,TypeError,AttributeError,KeyError):
+                    current_books = False
+            if current_books and item['key'] not in current_books:
+                entry.update(reason='Früheres Konto oder frühere Zuordnung. Der ursprüngliche Fall bleibt offen.',
+                             page='problems68')
     entries = sorted(cases.values(), key=lambda r: (r["group"]!="critical", -r["at"], r["id"]))
     for r in entries:
         if r["area"] == "night":
@@ -221,6 +237,8 @@ def status(db):
             facts = snapshot.get("facts", {})
             states = {job: facts.get(key) for job,key in managed40.KEYS.items()}
             states["lidarr_tail"] = facts.get("lidarr_tail")
+            if facts.get("neutarr_tail")=="running":
+                states[managed40.MEDIA]="running"
             waiting_for.update(job for job,value in states.items() if value == "pending")
             host_jobs = dict(pending=sum(v=="pending" for v in states.values()),
                              running=sum(v in ("started","running") for v in states.values()),

@@ -121,6 +121,16 @@ window.BAattention49=async function(root,call){
       elem(info,'p',item.reason||'Im Modul prüfen.');
       if(item.due)elem(info,'p','Frühestens '+time(item.due),'help');
       if(item.job)details(info,item.job);
+      if(item.diagnostics72?.length){
+        const status={verified:'Import bestätigt',uncertain:'Import unbestätigt',held:'Album zurückgestellt'};
+        if(status[item.state])elem(info,'small',status[item.state]);
+      }
+      for(const issue of item.diagnostics72||[]){
+        elem(info,'p',issue.title+' · '+issue.reason);
+        const diagnosis=elem(info,'a','Befund öffnen →');
+        diagnosis.href='#problems68';
+        diagnosis.onclick=()=>{window.BAcase70=issue.case70;};
+      }
       const buttons=elem(card,'div','','caseactions49');
       if(item.approval){
         const label=elem(buttons,'label',item.tracks+' fehlende Titel');
@@ -132,7 +142,8 @@ window.BAattention49=async function(root,call){
         };
       }
       const link=elem(buttons,'a',pageNames[item.page]+' öffnen →');link.href='#'+item.page;
-      if(item.page==='music22'&&item.job&&['uncertain','held'].includes(item.state))
+      if(item.page==='music22'&&item.job&&(['uncertain','held'].includes(item.state)
+           ||(item.state==='verified'&&item.diagnostics72?.length)))
         link.onclick=()=>{window.BAfocusMusic70=item.job;};
       if(item.dav71)link.onclick=()=>{window.BAdavFocus71=item.dav71;};
       if(item.notices71?.length)elem(info,'small','Letzte Meldung · '+time(item.notices71[0].at));

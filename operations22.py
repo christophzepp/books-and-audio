@@ -274,6 +274,8 @@ class Operations:
                       (*sorted(READS), now-3600))
             c.execute("UPDATE jobs SET result=NULL WHERE updated<? AND result IS NOT NULL AND state='done'", (now-86400,))
             c.execute("DELETE FROM journal WHERE created<? AND state!='unknown'", (now-90*86400,))
+            c.execute("DELETE FROM kv WHERE k IN (SELECT 'notify72.' || CAST(seq AS TEXT) FROM notices "
+                      "WHERE stamp<? AND sent=1)", (now-90*86400,))
             c.execute("DELETE FROM notices WHERE stamp<? AND sent=1", (now-90*86400,))
             c.execute("DELETE FROM deliveries WHERE seq NOT IN (SELECT seq FROM notices)")
 
@@ -285,23 +287,34 @@ class Operations:
                 if not c.execute("SELECT 1 FROM incidents WHERE k=? AND active=1", (key,)).fetchone():
                     return
         with self.transaction() as c:
-            previous = c.execute("SELECT active,message,stamp FROM incidents WHERE k=?", (key,)).fetchone()
-            active = bool(previous and previous[0])
-            if level in ("critical", "error"):
-                if active:
-                    return
-                active, level = True, "critical"
-            elif level == "recovered":
-                if not active:
-                    return
-                active = False
-            elif active or (previous and previous[1] == message and previous[2] > now-86400):
+            self.notice_in(c, key, message, level, event_image=event_image)
+
+    def retire(self, c, key, reason):
+        """Keep the original notification history. Retirement is not a successful check."""
+        c.execute("UPDATE incidents SET active=0,stamp=?,message=? WHERE k=? AND active=1",
+                  (self.clock(),reason,key))
+
+    def notice_in(self, c, key, message, level, *, event_image=None):
+        """Record a state transition and its notice in the caller's write transaction."""
+        now = self.clock()
+        key, message = str(key)[:180], str(message)[:1400]
+        previous = c.execute("SELECT active,message,stamp FROM incidents WHERE k=?", (key,)).fetchone()
+        active = bool(previous and previous[0])
+        if level in ("critical", "error"):
+            if active:
                 return
-            c.execute("INSERT OR REPLACE INTO incidents VALUES (?,?,?,?)",(key,int(active),now,message))
-            c.execute("INSERT INTO notices(k,stamp,level,message) VALUES (?,?,?,?)",(key,now,level,message))
-            if event_image:
-                from care26_events import clean
-                image=clean(event_image)
-                if image:
-                    seq=c.execute("SELECT seq FROM notices WHERE k=? AND stamp=? ORDER BY seq DESC LIMIT 1",(key,now)).fetchone()[0]
-                    self.put("poster26."+str(seq),image,c)
+            active, level = True, "critical"
+        elif level == "recovered":
+            if not active:
+                return
+            active = False
+        elif active or (previous and previous[1] == message and previous[2] > now-86400):
+            return
+        c.execute("INSERT OR REPLACE INTO incidents VALUES (?,?,?,?)",(key,int(active),now,message))
+        c.execute("INSERT INTO notices(k,stamp,level,message) VALUES (?,?,?,?)",(key,now,level,message))
+        if event_image:
+            from care26_events import clean
+            image=clean(event_image)
+            if image:
+                seq=c.execute("SELECT seq FROM notices WHERE k=? AND stamp=? ORDER BY seq DESC LIMIT 1",(key,now)).fetchone()[0]
+                self.put("poster26."+str(seq),image,c)

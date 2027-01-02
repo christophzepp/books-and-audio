@@ -107,7 +107,9 @@ def same_target71(db, config):
         db.get('music71.scope.' + config) == target_profile71(db.config))
 
 
-def missing_index71(job):
+def missing_index71(job, db=None):
+    if db is not None:
+        return bool(music_activation53.index_state72(db, job))
     return (job.get('status') == 'verified' and not job.get('purged') and not job.get('media52')
             and (job.get('archive52') is True or 'queue60' in job))
 
@@ -206,7 +208,9 @@ def database(ctx, write=True):
             except BlockingIOError:
                 raise Review('Eine Musikprüfung läuft bereits') from None
         with contextlib.closing(pgmodules31.open_db(path / 'music.sqlite', isolation_level=None)) as con:
-            yield Store(con)
+            store = Store(con)
+            store.index_root = path
+            yield store
 
 
 def configure(db, payload, ctx):
@@ -660,7 +664,10 @@ def reconcile(db, api, ctx, job, now):
     settings = options(db)
     if not same_target71(db, job.get('config')):
         raise Review('Geändertes Lidarr-Zielprofil. Ursprüngliches Profil prüfen und wiederherstellen.')
-    reindex = missing_index71(job)
+    issue = music_activation53.index_state72(db, job)
+    if issue and issue != 'index_missing':
+        raise Review('Medienindex nicht lesbar oder widersprüchlich. Keine Zuordnung geändert.')
+    reindex = bool(issue)
     if reindex and not job.get('command'):
         raise Review('Ursprünglicher Kopierauftrag nicht belegt')
     if not job.get('command'):
@@ -911,13 +918,17 @@ def overview(db, payload):
     if type(page) is not int or not 1 <= page <= 10000:
         raise Review('Ungültige Seite')
     jobs = []
-    for job in db.jobs(limit=50, offset=(page - 1) * 50):
+    page_jobs = list(db.jobs(limit=50, offset=(page - 1) * 50))
+    with music_activation53.index_reader72(db) as reader:
+        issues = [music_activation53.index_state72(db, job, reader) for job in page_jobs]
+    for job, issue in zip(page_jobs, issues):
         plan = job.get('plan') or job.get('snapshot', {})
         jobs.append(
             dict(
                 id=job['id'],
                 status=job['status'],
-                missing_index71=missing_index71(job),
+                missing_index71=bool(issue),
+                index_issue72=issue,
                 time71=job.get('time71'),
                 title=job['row'].get('title', ''),
                 client=job['row']['downloadClient'],
@@ -1200,6 +1211,7 @@ def _handle(action, payload, ctx):
         if action == 'history':
             job['gapWatch'] = db.get('gapWatches', {}).get(job['id'], {})
             job['gapHistory'] = db.get('gaps:' + job['id'], [])
+            job['index_issue72'] = music_activation53.index_state72(db, job)
             return job
         if action == 'gaps':
             from music_catalog import gaps
@@ -1224,7 +1236,7 @@ def _handle(action, payload, ctx):
         elif action == 'purge':
             from music_recovery import release_storage
 
-            release_storage(db, job, int(time.time()))
+            release_storage(db, job, int(time.time()), api=api, ctx=ctx)
         elif action == 'restore':
             from music_defects import restore
 

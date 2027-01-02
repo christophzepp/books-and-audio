@@ -158,5 +158,19 @@ async function call(action,data){
   assert.ok(button('Ton prüfen und Medienindex ergänzen'));
   assert.equal(button(accept),undefined);
   assert.deepEqual(wire(checks.at(-1)),['resolution_preview',{id:'one',observe70:true}]);
+  for(const [initial,detail] of [['index_missing','index_missing'],['','index_conflict'],['','']]){
+    await ui.window.BAmusic22(root,async(action,data)=>{
+      if(action==='status'){
+        const d=await call('status');
+        Object.assign(d.jobs[0],{status:'verified',index_issue72:initial,missing_index71:!!initial});
+        return d;
+      }
+      if(action==='history')return {row:{warnings:[]},status:'verified',expires:1,index_issue72:detail};
+      throw Error('Unexpected '+action);
+    });
+    await button('Nachweise anzeigen').onclick();
+    assert.equal(!!button('Abgelaufene Arbeitskopien entfernen'),!detail);
+    assert.equal(!!button(compare),!!detail);
+  }
   console.log('Musikansicht, Zielprüfung und abgebrochene Freigabe ohne erneuten Import geprüft');
 })().catch(err=>{console.error(err);process.exitCode=1;});

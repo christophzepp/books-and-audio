@@ -227,6 +227,11 @@ class ModuleStores(unittest.TestCase):
             with series22.database(ctx) as db:
                 self.assertEqual(series22.get(db, "sample"), {"kind": "Reihe"})
                 series22.put(db, "sample", {"kind": "Neu"})
+                series22.save(db,dict(id="123",series="Serie",title="Folge 1",fileCount=0,
+                                      book={"seriesNumber":"1"},source="/media/Serie/1"))
+            import media69
+            self.assertEqual([x["evidence"]["code"] for x in media69._series(ops.root / "series22.sqlite")],
+                             ["series_empty"])
             self.assertIn("0.5", reports22.metrics(ops.root, 0, 500))
             self.assertTrue(backup25.export(ops)["music/config"]["enabled"])
             dest = base / "snapshot.zip"

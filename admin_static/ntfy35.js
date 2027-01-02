@@ -15,7 +15,7 @@ window.BAntfy35=async function(root,call){
   const modes={off:'Aus',observe:'Nur beobachten',selective:'Versand je Prüfung',live:'Versenden'};
   const canSend=mode=>mode==='live'||mode==='selective';
   const states={test:'Testversand',queued:'Eingereiht',waiting:'Wartet',failed:'Fehlgeschlagen',pending:'Ausstehend',
-    retry:'Erneuter Versuch',sent:'Gesendet',dismissed:'Verworfen',observed:'Beobachtet',blocked:'Gesperrt',
+    retry:'Erneuter Versuch',sent:'Gesendet',dismissed:'Verworfen',observed:'Beobachtet',blocked:'Gesperrt',backlog:'Vorgemerkt',
     covered:'Von Drydock gemeldet',
     sending:'Wird gesendet',error:'Fehler',deferred:'Zurückgestellt',skipped:'Übersprungen',unknown:'Unklar'};
   const maxWatches=256;
@@ -177,7 +177,8 @@ window.BAntfy35=async function(root,call){
     create(title,'h2',modes[next.config.mode]);
     button(head,'Neu laden',()=>send('state',{},dirty()?['Änderungen verwerfen?','Die gespeicherten Einstellungen werden erneut geladen.','Verwerfen']:null));
     const metrics=create(summary,'dl','','service26-values');
-    if(next.overflow)create(summary,'p','Warteschlange voll gewesen. '+next.overflow+' Meldungen konnten insgesamt nicht eingereiht werden. Bitte Verlauf und Quellen prüfen.','notice error');
+    if(next.backlog)create(summary,'p',next.backlog+' weitere Meldungen warten auf einen freien Platz. Sie rücken in der Reihenfolge ihrer Priorität automatisch nach.','notice error');
+    if(next.overflow)help(summary,'Insgesamt '+next.overflow+' Meldungen trafen bei voller Warteschlange ein.');
     const enabled=next.config.watches.filter(w=>w.enabled&&next.config.categories.some(c=>c.id===w.category&&c.enabled));
     for(const [caption,value] of [
       ['Prüfungen aktiviert',enabled.length+' von '+next.config.watches.length],
@@ -679,7 +680,8 @@ window.BAntfy35=async function(root,call){
     }
     const delivery=sections.queue.section;
     create(delivery,'h3','Warteschlange');
-    if(!next.queue.length)help(delivery,'Es stehen keine Meldungen aus.');
+    if(next.backlog)help(delivery,'Zusätzlich dauerhaft vorgemerkt · '+next.backlog);
+    if(!next.queue.length&&!next.backlog)help(delivery,'Es stehen keine Meldungen aus.');
     for(const entry of next.queue){
       const row=create(delivery,'article','','record');
       create(row,'h3',entry.title);
@@ -825,9 +827,10 @@ window.BAntfy35=async function(root,call){
       }
       if(c.clear_github)warnings.push('Der gespeicherte GitHub-Token wird entfernt.');
       if(s.auth!=='none'&&c.auth!==s.auth)warnings.push('Die bisherige ntfy-Anmeldung wird entfernt.');
-      if(next.queue.length)warnings.push(canSend(c.mode)?
+      const outstanding=next.queue.length+(next.backlog||0);
+      if(outstanding)warnings.push(canSend(c.mode)?
         'Bei geänderten Quellen, Zustellzielen oder entzogener Versandfreigabe werden betroffene ausstehende Nachrichten verworfen.':
-        'Alle '+next.queue.length+' ausstehenden Nachrichten werden verworfen.');
+        'Alle '+outstanding+' ausstehenden Nachrichten werden verworfen.');
       return send('save',{config:payload},warnings.length?['Änderungen speichern?',warnings.join('\n'),canSend(c.mode)?'Speichern und aktivieren':'Speichern']:null);
     }
     update=()=>{

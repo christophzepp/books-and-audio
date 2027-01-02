@@ -94,10 +94,17 @@ window.BAbookgui30 = function(root, current) {
       if (!profiles[id]) continue;
       const tag = mode(profiles[id]);
       const pending = tag==='live' && (!available || !live_allowed);
-      options[id] = label+' · '+(pending ? 'Livebetrieb vorgemerkt' : modes[tag]);
+      options[id] = label+' · '+(pending ? 'Livebetrieb vorgemerkt' : modes[tag])
+        +(data.search72?.[id]?.failures ? ' · Suchfehler' : '');
     }
     if (!options[service]) service = Object.keys(options)[0];
-    const p = profiles[service];
+    const p = profiles[service], lookupStatus = data.search72?.[service];
+    if (p.enabled && available && data.healthy72===false) add(body,'p','Buchquellen · Lebenszeichen fehlt.','warning');
+    if (lookupStatus?.last) add(body,'p', 'Letzte Suche · '+new Date(lookupStatus.last*1000).toLocaleString('de-DE')+
+      (lookupStatus.failures ? ' · HTTP '+lookupStatus.code+' · '+lookupStatus.failures+' Fehlversuche in Folge' : ' · erfolgreich')+
+      (lookupStatus.failures && lookupStatus.last_ok?' · Zuletzt erfolgreich '+new Date(lookupStatus.last_ok*1000).toLocaleString('de-DE'):'')+
+      (lookupStatus.retry_at*1000>Date.now()?' · Erneut ab '+new Date(lookupStatus.retry_at*1000).toLocaleString('de-DE'):''),
+      lookupStatus.failures?'warning':'help');
     const top = add(body, 'div', '', 'card-actions');
     const pick = choices(top, 'Buchdienst', options, service);
     const refresh = button(top, 'Profile neu laden');

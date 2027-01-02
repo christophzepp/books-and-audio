@@ -15,6 +15,7 @@ import time
 from urllib.parse import urlsplit
 
 from operations22 import Operations, digest
+import service_checks72 as checks
 
 PROFILE = "lidarr29.config"
 REPORT = "lidarr29.comparison"
@@ -154,6 +155,7 @@ def state(ops):
         extra=dict(desired,pending=desired!=tuning(profile,active))
     return dict(revision=profile['revision'],config=effective(profile,active) if live else profile['config'],tuning=extra,
                 credentials={k:k in secrets for k in KEYS},available=available(),
+                search72=checks.status(ops,checks.MUSIC) if live else {},
                 mode=mode(profile),healthy=running,ports=PORTS,counts=counts(ops.root),
                 comparison={k:report[k] for k in ('at','state','checks')} if report and report['revision']==profile['revision'] else None)
 
@@ -198,6 +200,7 @@ def handle(action,payload,ops):
             profile=dict(revision=revision+1,config=config,secrets=values)
             if config['enabled'] and (not available() or not set(KEYS[:2]).issubset(keys(profile))):
                 raise ValueError("Zuerst das Hostprofil und beide Schlüssel einrichten.")
+            checks.retire(ops, db, checks.MUSIC)
             ops.put(PROFILE,profile,db)
             ops.put(REPORT,None,db)
         else:
@@ -303,6 +306,9 @@ def worker(role,revision,parent):
         config.update({k:api_keys[k] for k in KEYS[:2]})
         config["studio_dir"]=os.environ.get("BA_LIDARR29_STUDIO_DIR",str(root/"studio"))
         config["music_root"]=ops.root
+        if not shadow:
+            config["observe72"] = lambda start, code, retry: checks.record(
+                ops, checks.MUSIC, revision, start, code, retry)
         indexer.serve(config,bind,PORTS["indexer"],root,shadow)
     else:
         gate167.serve(config,bind,PORTS["sab"],PORTS["tidarr"],root,shadow)

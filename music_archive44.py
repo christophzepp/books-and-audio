@@ -634,6 +634,7 @@ def main():
         apply_cmd.add_argument('--' + flag, action='store_true')
     apply_cmd.add_argument('--limit', type=int)
     apply_cmd.add_argument('--track', type=int, action='append', help='Nur diese Lidarr-Titel-ID, mehrfach möglich')
+    apply_cmd.add_argument('--resume-proof', help='Wiederaufnahme eines fehlenden Titels mit Nachweis aus der Vorschau, --track und --confirm')
     for action in ('scan', 'stage'):
         cmd = actions.add_parser(action)
         for key in ('root', 'guard', 'out', 'catalog', 'inventory' if action == 'scan' else 'manifest'):

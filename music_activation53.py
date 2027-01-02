@@ -5,10 +5,13 @@ approval to change an existing file, run a new source, or delete an original.
 """
 
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import sqlite3
+import stat
 import time
 
 from music_audio import Review, digest, relative
@@ -82,11 +85,33 @@ def _receipt(ctx, cfg, job):
         return dict(job=job['id'], command=job['command'], evidence=digest([job, index['last_confirmed']]))
 
 
+def copy_id72(method, checksum, recording, previous=None):
+    base = digest([method, checksum, recording])
+    if previous is None:
+        return base
+    if method != 'archive52' or not _hash(previous):
+        raise Review('Ungültiger Verweis auf die frühere Übernahme')
+    return digest(['resume72', base, previous])
+
+
+def _copy_kind(job):
+    if (job.get('archive52') is True) == ('queue60' in job):
+        raise Review('Herkunft der Arbeitskopie unklar')
+    return ('archive52', 'Lidarr-Archiv') if job.get('archive52') else ('queue60', 'Lidarr-Einzelimport')
+
+
 def archive_receipt(ctx, cfg, job, extension):
+    # A queue receipt never grants the WAV extension for the archive.
+    if job.get('archive52') is True and 'queue60' not in job:
+        return copy_receipt(ctx, cfg, job, extension)
+
+
+def copy_receipt(ctx, cfg, job, extension, *, lookup=None):
     """Check both the physical receipt and the independent media index entry."""
     import media48
     import music22
 
+    method, origin = _copy_kind(job)
     proof, = job['evidence']
     action, = job['plan']['actions']
     sent, = job['body']['files']
@@ -96,9 +121,9 @@ def archive_receipt(ctx, cfg, job, extension):
     item = '-'.join(map(str, (command, track, fid)))
     source = proof['source40']
     recording = proof['recording40']
-    key = digest(['archive52', proof['original'], recording])
+    key = copy_id72(method, proof['original'], recording, job.get('previous72'))
     if not (
-        job['status'] == 'verified' and job['archive52'] is True and job['config'] == digest(cfg)
+        job['status'] == 'verified' and job['config'] == digest(cfg)
         and key == job['id'] == job['manifest40'] == job['row']['downloadId']
         and all(_positive(n) for n in (track, command, fid, job['media52'], job['verified40']))
         and all(_hash(proof[k]) for k in ('original', 'copy', 'target40', 'pcm'))
@@ -114,7 +139,7 @@ def archive_receipt(ctx, cfg, job, extension):
         and '..' not in PurePosixPath(source).parts and relative(target, cfg['library']).suffix.lower() == extension
     ):
         return
-    index = media48.get(ctx, 'music', 'Lidarr-Archiv', item)
+    index = lookup(origin, item) if lookup else media48.get(ctx, 'music', origin, item)
     if not index:
         return
     receipt = index['last_confirmed']
@@ -126,7 +151,7 @@ def archive_receipt(ctx, cfg, job, extension):
         and index['fingerprint'] == receipt['fingerprint'] == proof['pcm']
         and index['checksum'] == receipt['checksum'] == proof['target40']
         and index['stamp'] == receipt['stamp'] and index['stamp'][2] > 0
-        and checks['method'] == 'archive52' and checks['pcm_equal'] is True
+        and checks['method'] == method and checks['pcm_equal'] is True
         and checks['sha256'] == proof['original'] and checks['source'] == source
         and receipt['state'] == dict(command=command, mode='copy', path=target, at=job['verified40'])
         and receipt['mapping'] == mapping and mapping['track'] == track and mapping['file'] == fid
@@ -134,6 +159,92 @@ def archive_receipt(ctx, cfg, job, extension):
         and mapping['artistId'] == job['row']['artistId'] and mapping['albumId'] == job['row']['albumId']
     ):
         return index
+
+
+@contextlib.contextmanager
+def index_reader72(db):
+    """One lazy, read-only index connection for a bounded page. Never open a media file."""
+    import media48
+    with contextlib.ExitStack() as stack:
+        con = None
+
+        def lookup(source, item, mid=None):
+            nonlocal con
+            if con is None:
+                root = Path(db.index_root)
+                path = root / 'media48' / 'media.sqlite'
+                if not root.is_absolute() or root.is_symlink() or path.parent.is_symlink():
+                    raise OSError('Unsicherer Indexpfad')
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    return None
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or (path.parent.stat().st_mode | info.st_mode) & 0o077):
+                    raise OSError('Ungültige Indexdatei')
+                reader = stack.enter_context(contextlib.closing(
+                    sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=.5)))
+                reader.execute('PRAGMA trusted_schema=OFF')
+                if reader.execute('PRAGMA user_version').fetchone()[0] != 1:
+                    raise OSError('Indexversion prüfen')
+                con = reader
+            expected = media48.unpack(con.execute(
+                media48.SELECT + 'WHERE kind=? AND source=? AND item=?', ('music', source, item)
+            ).fetchone())
+            if not expected and _positive(mid) and con.execute('SELECT 1 FROM media WHERE id=?', (mid,)).fetchone():
+                raise Review('Indexnummer verweist auf einen anderen Eintrag')
+            return expected
+        yield lookup
+
+
+def index_state72(db, job, lookup=None, *, include_purged=False):
+    """Return a reason only for incomplete copy receipts. No write permission follows from this status."""
+    import music22
+    if (job.get('status') != 'verified' or (job.get('purged') and not include_purged)
+            or not (job.get('archive52') or 'queue60' in job)):
+        return ''
+    if not music22.same_target71(db, job.get('config')):
+        return 'profile_changed'
+    if lookup is None:
+        with index_reader72(db) as reader:
+            return index_state72(db, job, reader, include_purged=include_purged)
+    try:
+        _, origin = _copy_kind(job)
+        proof, = job['evidence']
+        track = proof['track']
+        fid = job['receipt'][str(track)]['id']
+        item = '-'.join(map(str, (job['command'], track, fid)))
+        index = lookup(origin, item, job.get('media52'))
+        if not index:
+            return 'index_missing'
+        if job.get('media52') and job['media52'] != index['id']:
+            return 'index_conflict'
+        # A missing pointer alone can be repaired, but never silently override
+        # contradictory recording, file, or album evidence at that location.
+        mapped = index.get('mapping') or {}
+        expected = dict(track=track, recording=proof['recording40'], file=fid,
+                        release=job['plan']['release'], artistId=job['row']['artistId'],
+                        albumId=job['row']['albumId'])
+        last = index.get('last_confirmed') or {}
+        if any(k in binding and binding[k] != v for k, v in expected.items()
+               for binding in (mapped, last.get('mapping') or {})):
+            return 'index_conflict'
+        if any(value and value != wanted for field, wanted in
+               (('checksum', proof.get('target40')), ('fingerprint', proof.get('pcm')))
+               for value in (index.get(field), last.get(field)) if wanted):
+            return 'index_conflict'
+        if not (index.get('present') and index.get('confirmed') and job.get('media52')):
+            return 'index_missing'
+        # Scheduling changes neither invalidate the read-only status nor extend cleanup grants.
+        checked = dict(job, config=digest(db.config))
+        if not copy_receipt(None, db.config, checked, Path(proof['path']).suffix,
+                            lookup=lambda *_: index):
+            return 'index_conflict'
+        return ''
+    except (OSError, sqlite3.Error):
+        return 'index_unavailable'
+    except (AttributeError, IndexError, TypeError, KeyError, ValueError):
+        return 'index_conflict'
 
 
 def _preview(db, ctx):

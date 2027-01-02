@@ -327,7 +327,7 @@ class Relay:
                            (cursor, int(self.clock())))
 
 
-def handler(relay):
+def handler(relay, observe=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = 'BooksAudioTracking'
         def log_message(self, *args): pass  # Never log credentials, usernames or private feed URLs.
@@ -338,6 +338,7 @@ def handler(relay):
             self.end_headers(); self.wfile.write(body)
         def dispatch(self):
             floppy_actions = False
+            started = time.time()
             try:
                 parsed = urlsplit(self.path)
                 if self.command == 'GET' and parsed.path == '/health':
@@ -359,19 +360,24 @@ def handler(relay):
                     query = parse_qs(parsed.query, keep_blank_values=True)
                     if set(query) - {'since', 'device'} or any(len(v) != 1 for v in query.values()): raise ValueError('invalid_query')
                     since = int(query['since'][0]) if 'since' in query else None
-                    result = relay.actions(since, query.get('device', [''])[0], authorization)
                     floppy_actions = bool(re.fullmatch(r'Floppy/[0-9]+(?:\.[0-9]+)*(?: \(https://github\.com/dannyvfilms/Floppy\))?',
                                                        self.headers.get('User-Agent', '')))
+                    result = relay.actions(since, query.get('device', [''])[0], authorization)
                 else:
                     self.respond(404, {'error': 'unsupported_endpoint'}); return
             except PermissionError: self.respond(401, {'error': 'authentication_required'})
-            except Exception: self.respond(503, {'error': 'tracking_temporarily_unavailable'})
+            except Exception:
+                if floppy_actions and observe:
+                    observe(started, 503)
+                self.respond(503, {'error': 'tracking_temporarily_unavailable'})
             else:
                 try:
                     self.respond(200, result)
                 except (BrokenPipeError, ConnectionResetError):
                     return
                 if floppy_actions:
+                    if observe:
+                        observe(started, 200)
                     # The authenticated Floppy request was served; retransmitting
                     # a cursor is the same fetch round. Never count an aborted
                     # response, or emit a second HTTP status after a sent body.

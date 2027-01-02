@@ -78,7 +78,7 @@ def _follow71(receipt, proof, success, row, now, facts):
                   dict(status=code, **result), verified=verified)
 
 
-def _scheduler(status, snap, now, facts):
+def _scheduler(status, snap, now, facts, cfg=None):
     ready = status["ready"]
     facts["status"] = "ready" if ready else "unavailable"
     yield finding("schedule", "clock", "Wartungsplan", "Der Server hat den aktiven Zeitplan nicht bestätigt.",
@@ -102,7 +102,16 @@ def _scheduler(status, snap, now, facts):
             facts[key] = state if state in ("idle", "running", "started", "pending") else "idle"
             continue
         facts[key] = state
-        if state not in ("failed", "skipped", "done"):
+        tail = None
+        if job == "media-nightly" and row["last_slot"].endswith("T22:00"):
+            start = dt.datetime.fromisoformat(row["last_slot"]).replace(tzinfo=night65.native.ZONE)
+            configured = any(t["id"]=="neutarr_tail" and t["enabled"] and start.weekday() in t.get("days",range(7))
+                             for t in (cfg or {}).get("tasks",[]))
+            tail = night65.tail_status(snap,now,start.timestamp(),configured and state=="done")
+            if tail:
+                facts["neutarr_tail"] = tail
+        open_tail = tail in ("running","blocked","failed","deferred","unverified")
+        if state not in ("failed", "skipped", "done") and not (state=="running" and open_tail):
             continue
         evidence = dict(status=state)
         reason = "Auftrag fehlgeschlagen." if state == "failed" else "Auftrag übersprungen."
@@ -138,21 +147,25 @@ def _scheduler(status, snap, now, facts):
                 phases = report.get("phases") or {}
                 success = (night65.current(snap, now) and type(begin) in (float, int)
                            and start <= begin <= now and row["last_slot"].endswith("T22:00")
+                           and snap.get("inflight",False) is False and snap.get("legacy_active",False) is False
+                           and snap.get("last_ok",True) is True and tail in (None,"verified","not_run")
                            and all(phases.get(k, {}).get("state") == "verified" for k in night65.native.ORDER))
                 reason = "Es sind noch nicht alle Phasen des Nachtlaufs bestätigt."
             facts[key] = evidence["status"] = "verified" if success else "unverified"
         elif success and job == "storage-maintenance-retry":
             # The retry is a poll and may legitimately be a no-op. Its exit
             # alone says nothing about the array or outstanding storage work.
-            success = (_fresh(snap, now) and snap.get("storage") is False and snap.get("snapraid") is False
+            retry = dt.datetime.fromisoformat(row["last_slot"]).replace(tzinfo=night65.native.ZONE).timestamp()
+            checked = receipt.get("checked")
+            success = (_fresh(snap, now) and retry <= snap["timestamp"] <= now
+                       and type(checked) is int and retry <= checked <= now and (archival or now-checked<=180)
+                       and snap.get("storage") is False and snap.get("snapraid") is False
                        and receipt.get("slot") == _last_slot(now, status["jobs"]["snapraid-guard"]["times"])
+                       and receipt.get("slot") == _last_slot(retry, status["jobs"]["snapraid-guard"]["times"])
                        and bool(receipt.get("snapraid")))
             if success and archival:
-                retry = dt.datetime.fromisoformat(row["last_slot"]).replace(tzinfo=night65.native.ZONE).timestamp()
-                if receipt["checked"] >= retry:
-                    facts[key] = "archived"
-                    continue
-                success = False
+                facts[key] = "archived"
+                continue
             reason = "Abgleich oder Freigabe der Speicherwartung noch nicht bestätigt."
             facts[key] = evidence["status"] = "verified" if success else "unverified"
         elif success and task == "kopia":
@@ -166,6 +179,14 @@ def _scheduler(status, snap, now, facts):
             success = (type(end) in (float, int) and start <= end <= now and _fresh(snap, now))
             facts[key] = evidence["status"] = "verified" if success else "unverified"
             reason = "Die Zeitsteuerung ist fertig. Der aktuelle Kopia-Abschlussbeleg fehlt."
+        if open_tail and state not in ("failed","skipped"):
+            # One durable media job. A pending tail does not duplicate its
+            # incident or let an earlier completed parent trigger a recovery.
+            title = "NeutArr-Nachlauf"
+            reason = {"running":"Nachsuche läuft noch.", "blocked":"Nachsuche blockiert.",
+                      "failed":"Nachsuche fehlgeschlagen.", "deferred":"Nachsuche zurückgestellt."}.get(
+                          tail,"Kein gültiger Abschlussbeleg für die Nachsuche.")
+            evidence.update(phase="neutarr_tail",status=tail)
         name = managed40.job_key(job, row)
         item = finding(task, name, title if name == job else "Abendvorbereitung", reason,
                        "Aktuellen Abschlussbeleg und Wartungssperren prüfen.", evidence, verified=success)
@@ -248,7 +269,7 @@ def collect(db, ctx, cfg, snap=None, status=None, view=None, decisions=None):
         status = managed40.read(now, cfg)
     if view is None:
         view = night65.view(ctx, cfg, snap, status)
-    items = list(_scheduler(status, snap, now, facts))
+    items = list(_scheduler(status, snap, now, facts,cfg))
     if facts["status"] == "ready" and not cfg["paused"]:
         items.append(finding("server", "resources", "Ressourcenbericht", "Der Ressourcenbericht ist nicht aktuell.",
                              "Statusbrücke und Zeitpunkt der letzten Meldung prüfen.",

@@ -643,6 +643,8 @@ def _change(ops, action, p):
     with ops.transaction() as con:
         if cfg["revision"] != rev or ops.get(KEY, DEFAULTS, con)["revision"] != rev:
             raise ValueError
+        from services71 import reconcile_streams
+        reconcile_streams(ops, con, ops.get(KEY, DEFAULTS, con), cfg)
         cfg["revision"] = rev + 1
         ops.put(KEY, cfg, con)
         ops.log(con, "livetv26", str(rev + 1), action, "done")
@@ -668,13 +670,20 @@ def _check(ops, p):
         ):
             raise ValueError
         row = rows[slug]
-        body = fetch_master(row["master_url"], allowed, cfg["timeout"])
-        attrs = next(
-            attributes(line.split(":", 1)[1])
-            for line in body.decode().splitlines()
-            if line.startswith("#EXT-X-STREAM-INF:")
-        )
-        width, height = map(int, attrs["RESOLUTION"].split("x"))
+        from services71 import StreamChecks
+        observe = StreamChecks(ops, revision=cfg["revision"])
+        try:
+            body = fetch_master(row["master_url"], allowed, cfg["timeout"])
+            attrs = next(
+                attributes(line.split(":", 1)[1])
+                for line in body.decode().splitlines()
+                if line.startswith("#EXT-X-STREAM-INF:")
+            )
+            width, height = map(int, attrs["RESOLUTION"].split("x"))
+        except Exception:
+            observe(slug, False)
+            raise
+        observe(slug, height == row["expected_height"])
         return dict(
             width=width, height=height, matches=height == row["expected_height"]
         )
@@ -762,7 +771,7 @@ def listener(ops, cfg):
         return active.is_set() and _cfg(ops)["revision"] == cfg["revision"]
 
     from services71 import StreamChecks
-    cache.observe = StreamChecks(ops, valid)
+    cache.observe = StreamChecks(ops, valid, cfg["revision"])
     server = PrivateServer(
         (bind, port), make_handler(cache, m3u(rows, cfg["selected"]), valid)
     )
@@ -781,6 +790,10 @@ def healthy(ops, pid):
 
 
 def run(ops, stop):
+    from services71 import reconcile_streams
+    with ops.transaction() as con:
+        cfg = ops.get(KEY, DEFAULTS, con)
+        reconcile_streams(ops, con, cfg, cfg)
     server = None
     last = None
     next_scan = next_beat = next_retry = 0

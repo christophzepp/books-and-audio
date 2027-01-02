@@ -64,7 +64,7 @@ class Ops(unittest.TestCase):
         x.tick()
         self.assertEqual(self.notices(x.db,'plan40.stacks-backup'), ['critical','recovered'])
         self.assertEqual(self.notices(x.db,'plan40.snapraid-guard'), ['critical'])
-        x.status['receipt59']['slot']=x.jobs['snapraid-guard']['last_slot']
+        x.status['receipt59'].update(slot=x.jobs['snapraid-guard']['last_slot'],checked=x.now)
         x.snap['night65']['phases']={k:dict(state='verified') for k in night65.native.ORDER}
         x.snap['night65']['started']-=86400
         x.tick()

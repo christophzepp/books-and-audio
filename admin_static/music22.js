@@ -703,7 +703,12 @@ window.BAmusic22 = async function(root, call) {
     for(const item of d.jobs){
       const section=fold(list,(names[item.status]||item.status)+' · '+item.title);
       note(section,[item.client,item.download,date(item.updated),item.reason].join(' · '));
-      if(item.missing_index71)note(section,'Medienindex unvollständig. Die Arbeitskopie bleibt geschützt.');
+      if(item.missing_index71){
+        const warning={index_conflict:'Die Zuordnung im Medienindex widerspricht dem Import. Keine automatische Neuzuordnung.',
+          index_unavailable:'Der Medienindex ist nicht lesbar.',
+          profile_changed:'Das ursprüngliche Lidarr-Profil muss geprüft werden.'};
+        note(section,(warning[item.index_issue72]||'Medienindex unvollständig.')+' Die Arbeitskopie bleibt geschützt.');
+      }
       if(item.time71==='partial')note(section,'Zuordnung über Auftrag, Dateipfade und Importhistorie bei unvollständigen Zeitstempeln.');
       if(item.id!==focused&&(item.missing_index71||['uncertain','held'].includes(item.status)))checkTarget(section,item.id,d);
       const buttons=block(section,'card-actions'),more=block(section);
@@ -749,7 +754,11 @@ window.BAmusic22 = async function(root, call) {
               if(confirm('Die nachgewiesenen früheren Dateien erneut über Lidarr importieren?'))await run('rollback');
             });
           }
-          if(job.expires*1000<=Date.now())button(more,'Abgelaufene Arbeitskopien entfernen',async()=>{
+          if(job.index_issue72&&!item.missing_index71){
+            note(more,'Der Medienindex hat sich geändert. Die Arbeitskopie bleibt geschützt.');
+            checkTarget(more,item.id,d);
+          }
+          if(!item.missing_index71&&!job.index_issue72&&job.expires*1000<=Date.now())button(more,'Abgelaufene Arbeitskopien entfernen',async()=>{
             if(confirm('Nur die geprüften, abgelaufenen NVMe-Kopien dieses Imports endgültig löschen?'))await run('purge');
           });
         }

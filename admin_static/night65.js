@@ -25,7 +25,7 @@ window.BAnight65 = function(root, data, call, render) {
   const name = key => label[key] || key[0].toUpperCase()+key.slice(1).replace('_files',' · Ordner');
   const results = {
     verified:'Bestätigt', unverified:'Beleg offen', running:'Läuft oder wartet', uncertain:'Ausführung unklar',
-    deferred:'Zurückgestellt', blocked:'Abgebrochen', completed:'Bestätigt', not_run:'Nicht gestartet'
+    deferred:'Zurückgestellt', blocked:'Blockiert', failed:'Fehlgeschlagen', completed:'Bestätigt', not_run:'Planmäßig entfallen'
   };
   const panel = add(root,'section','','panel');
   add(panel,'h2','Laufzeit und Abhängigkeiten');
@@ -33,6 +33,8 @@ window.BAnight65 = function(root, data, call, render) {
   const measured = n.rows.filter(r=>r.samples).length;
   const verdict = n.stopped ? 'Lauf abgebrochen oder ungeklärt'
     : !n.ready ? 'Host nicht bereit' : data.config.paused ? 'Planung pausiert'
+    : n.same && !n.active && ['running','deferred','blocked','failed','unverified'].includes(n.extras.neutarr_tail)
+      ? 'Medienphasen beendet · Nachsuche '+results[n.extras.neutarr_tail]
     : n.same && !n.active ? 'Medienphasen beendet'
     : n.risks.length ? 'Zeitplan gefährdet' : n.playback || n.storage ? 'Freigabe offen' : 'Im Zeitfenster';
   add(panel,'p','Hauptlauf am '+date(n.start)+' · '+time(n.start)+' bis '+time(n.deadline)+' Uhr · Berliner Zeit','help');

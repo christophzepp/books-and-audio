@@ -17,7 +17,7 @@ from operations22 import digest
 CURSORS = 'media69.cursors'
 MAX_JSON = 8 * 1024 * 1024
 MUSIC_PAGE = 128
-SERIES_PAGE = 10000
+SERIES_PAGE = 256
 BOOK_CAUSES = {
     'identity': 'identity_changed', 'identität': 'identity_changed',
     'dauer': 'duration_mismatch', 'duration': 'duration_mismatch',
@@ -151,7 +151,7 @@ def _sync(control):
                                blocked=blocked, count=len(row.get('participants') or []), cause=cause,
                                status_only=row.get('pine_mode') == 'status_only', duration_seconds=row.get('duration'),
                                retryable=row.get('can_retry_conflict'))
-                item['ref71'] = digest(['sync71',kind,str(ident)])
+                item['ref71'] = item['key'] if kind == 'books' else digest(['sync71',kind,str(ident)])
                 if peer:
                     item['evidence']['source'] = 'pinepods' if peer=='pine' else 'abs_jellyfin'
                     if cause == guard.REASON:
@@ -187,14 +187,26 @@ def _delivery(control, now):
                     (now - 30*86400, now)):
                 yield _finding('podcasts.delivery', 'podcast_delivery', [scope, event], 'Podcast · Floppy',
                                '', '', {}, resolved=True, state='verified')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='floppy_superseded72'").fetchone():
+            for scope, event in db.execute('''SELECT s.scope,s.event_id FROM floppy_superseded72 s
+                    JOIN floppy_monitor m ON m.scope=s.scope
+                    JOIN floppy_verified69 v ON v.scope=s.scope AND v.event_id=s.successor
+                    WHERE s.verified_at BETWEEN ? AND ? AND v.verified_at=s.verified_at
+                    AND NOT EXISTS(SELECT 1 FROM floppy_cases f WHERE f.scope=s.scope AND f.event_id=s.event_id)''',
+                    (now - 30*86400, now)):
+                item = _finding('podcasts.delivery', 'podcast_delivery', [scope, event], 'Podcast · Floppy',
+                                '', '', {}, resolved=True, cause='superseded')
+                item['reason'] = 'Ersetzt. Floppy hat den neueren Hörstand desselben Hörvorgangs bestätigt.'
+                yield item
 
 
-def _series(path):
+def _series(path, progress=None):
     from audio66_series import findings
     from catalog_links57 import LABELS
     if not (_safe_file(path) or pgmodules31.present(path)):
         return
     with closing(pgmodules31.open_db(path, read=True, timeout=1)) as db:
+        db.execute("BEGIN" if isinstance(db, sqlite3.Connection) else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         row = db.execute("SELECT value FROM meta WHERE key='catalog57.state'").fetchone()
         if row:
             state = json.loads(row[0])
@@ -205,6 +217,10 @@ def _series(path):
                 if cfg and name not in selected:
                     continue
                 if name not in LABELS or not view.get('checked') or view.get('preview'):
+                    continue
+                pending = view.get('comparison_pending') or 'warten auf eine verlässliche Quelle' in (view.get('reason') or '')
+                if pending and not view.get('issue'):
+                    # Do not replace the last conflict or mark it fixed on a partial comparison.
                     continue
                 fixed = bool(view.get('count') and view.get('baseline') is not None
                              and not view.get('issue') and not view.get('blocked'))
@@ -222,36 +238,43 @@ def _series(path):
                     finding.update(page71='series22', monitor71=digest(['monitor', 'series22.catalog.' + name]))
                     yield finding
         # Compare whole seasons. A truncated page would introduce fictitious gaps.
-        rows = {}
         # Exclude package proofs and file lists. A single episode can contain many tracks.
         query = """SELECT id, json_extract(value,'$.series'),json_extract(value,'$.title'),
                   json_extract(value,'$.source'),json_extract(value,'$.fileCount'),json_extract(value,'$.book'),
                   json_extract(value,'$.decision'),json_extract(value,'$.target')
-                  FROM episodes WHERE json_extract(value,'$.series')<>'' ORDER BY id LIMIT ?"""
-        total = 0
-        for n, (ident, series, title, source, count, book, decision, target) in enumerate(db.execute(query, (SERIES_PAGE + 1,))):
-            if n == SERIES_PAGE:
-                return
-            if not str(ident).isdigit():
-                continue
-            total += len(book or '') + len(series) + len(title or '') + len(source or '') + len(decision or '') + len(target or '')
-            if total > 2 * MAX_JSON:
-                return
-            rows[ident] = dict(id=ident, series=series, title=title, source=source,
+                  FROM episodes WHERE id>? AND json_extract(value,'$.series')<>'' ORDER BY id LIMIT ?"""
+        seen = 0
+
+        def episodes():
+            nonlocal seen
+            last = ''
+            while True:
+                batch = db.execute(query, (last, SERIES_PAGE)).fetchall()
+                for ident, series, title, source, count, book, decision, target in batch:
+                    last = ident
+                    if not str(ident).isdigit():
+                        continue
+                    seen += 1
+                    yield dict(id=ident, series=series, title=title, source=source,
                                decision=json.loads(decision or 'null'), target=target,
                                fileCount=int(count) if count is not None else None, book=json.loads(book or '{}'))
-        if not rows:
-            return
+                if len(batch) < SERIES_PAGE:
+                    break
+                if progress and (seen == SERIES_PAGE or seen % (16*SERIES_PAGE) == 0):
+                    progress(seen)
+
         from series22 import get
         summary = get(db, 'summary', {})
         config = get(db, 'config', {})
         complete = (get(db, 'baseline', False) is True and summary.get('status') == 'completed'
                     and summary.get('more') is False and not get(db, 'wake', False))
-    counts, examples = Counter(), {}
-    for item in findings(rows, config):
-        code = item['code']
-        counts[code] += 1
-        examples.setdefault(code, item)
+        counts, examples = Counter(), {}
+        for item in findings(episodes(), config):
+            code = item['code']
+            counts[code] += 1
+            examples.setdefault(code, item)
+        if not seen:
+            return
     for code, (reason, proposal) in SERIES.items():
         if counts[code] or complete:
             yield _finding('series.numbering', code, 'series22', 'Hörspiele · ' + str(counts[code]) + ' Hinweise',
@@ -280,36 +303,63 @@ def _quality(path, cursors):
                        **{k: report.get(k) for k in ('cutoff_hz', 'hits', 'windows', 'crest_db')})
 
 
-def _music_targets(db, cursors, profile):
+def _music_targets(db, cursors, profile, existing=None):
     # A missing receipt is an issue even if analysis never created a case.
     # Bound both scans separately so receipt history cannot hide open jobs.
     from music22 import target_token70, same_target71, digest as music_digest
+    from music_activation53 import index_reader72, index_state72
+    unresolved_index = {key for key, case in (existing or {}).items() if case.get('state') != 'resolved'
+                        and ((case['item'].get('details') or {}).get('index72')
+                             or case['item'].get('evidence', {}).get('cause') == 'index_missing')}
+    # Keep unresolved submissions on a separate cursor. Even a very large
+    # archive should not delay the review of a timed-out Lidarr command.
     rows = db.execute("""SELECT id,status,json_extract(data,'$.config'),json_extract(data,'$.sent_at'),
         json_extract(data,'$.work'),substr(json_extract(data,'$.row.title'),1,180)
-        FROM jobs WHERE id>? AND (status IN ('uncertain','held') OR
-            (status='verified' AND json_extract(data,'$.media52') IS NULL
-             AND json_extract(data,'$.purged') IS NULL
-             AND (json_extract(data,'$.archive52') IS NOT NULL OR json_extract(data,'$.queue60') IS NOT NULL)))
+        FROM jobs WHERE id>? AND status IN ('uncertain','held')
         ORDER BY id LIMIT ?""",
         (cursors.get('musicTarget70', ''), MUSIC_PAGE)).fetchall()
     cursors['musicTarget70'] = rows[-1][0] if len(rows) == MUSIC_PAGE else ''
+    copies = db.execute("""SELECT id,data FROM jobs WHERE status='verified' AND id>?
+             AND (json_extract(data,'$.archive52') IS NOT NULL OR json_extract(data,'$.queue60') IS NOT NULL)
+             AND (json_extract(data,'$.purged') IS NULL OR json_extract(data,'$.index_recovered71') IS NOT NULL)
+             ORDER BY id LIMIT ?""", (cursors.get('musicIndex72', ''), MUSIC_PAGE)).fetchall()
+    cursors['musicIndex72'] = copies[-1][0] if len(copies) == MUSIC_PAGE else ''
+    with index_reader72(profile) as lookup:
+        for ident, raw in copies:
+            job = json.loads(raw)
+            parent = target_token70(ident, job.get('config'), job.get('sent_at'), job.get('work'))
+            token = music_digest(['index71', parent])
+            # A historical recovery marker is not evidence that the current index still matches.
+            key = digest(['music_target', token])
+            check_again = key in unresolved_index or (existing is None and job.get('index_recovered71'))
+            if job.get('purged') and not check_again:
+                continue
+            issue = index_state72(profile, job, lookup, include_purged=True)
+            if not issue and not check_again:
+                continue
+            unresolved_index.add(key)
+            text = {'profile_changed':'Ursprüngliches Lidarr-Profil prüfen.',
+                    'index_missing':'Medienbeleg fehlt. Auftrag und Zieldatei erneut vergleichen.',
+                    'index_unavailable':'Medienindex nicht lesbar. Zustandsspeicher prüfen.',
+                    'index_conflict':'Aufnahme oder Zieldatei widerspricht dem Medienindex. Keine Neuzuordnung.',
+                    '':'Medienindex und Zielbeleg stimmen wieder überein.'}[issue]
+            row = _finding('music.import', 'music_target', token, 'Musik · Medienindex prüfen',
+                           text, 'Zuordnung und Zielbeleg vergleichen. Kein neuer Import.',
+                           {'title': job.get('row', {}).get('title')}, state='hold' if issue else 'verified',
+                           cause=issue, resolved=not issue)
+            row['details'].update(job70=ident, index72=True)
+            yield row
     profiles = {}
     for ident, status, cfg, sent, work, title in rows:
         if cfg not in profiles:
             profiles[cfg] = same_target71(profile, cfg)
         matches = profiles[cfg]
         token = target_token70(ident, cfg, sent, work)
-        if status == 'verified':
-            # Pre-71 imports could have a receipt marker, but no matching index.
-            token = music_digest(['index71', token])
         held = status == 'held'
         text = ('Der Zielbeleg fehlt. Nur dieses Album bleibt gesperrt.' if held else
                 'Der Zielbeleg fehlt. Weitere Importe warten auf die Prüfung.')
         label, cause = 'Musik · Lidarr-Zielbeleg fehlt', 'receipt_missing'
         proposal = 'Auftrag, Importhistorie und Zieldateien erneut vergleichen. Kein neuer Import.'
-        if status == 'verified':
-            label, cause = 'Musik · Medienindex unvollständig', 'index_missing'
-            text = 'Kopie ohne vollständigen Medienindex. Die Arbeitskopie bleibt geschützt.'
         if not matches:
             label, cause = 'Musik · Lidarr-Zielprofil geändert', 'profile_changed'
             text = 'Der alte Import ist keinem bestätigten Zielprofil zugeordnet.'
@@ -323,6 +373,8 @@ def _music_targets(db, cursors, profile):
         ORDER BY k LIMIT ?""", (cursors.get('musicReceipt70', prefix), MUSIC_PAGE)).fetchall()
     cursors['musicReceipt70'] = receipts[-1][0] if len(receipts) == MUSIC_PAGE else prefix
     for key, raw in receipts:
+        if digest(['music_target', key[len(prefix):]]) in unresolved_index:
+            continue
         status = json.loads(raw)
         if status not in ('verified', 'closed'):
             continue
@@ -333,7 +385,7 @@ def _music_targets(db, cursors, profile):
         yield row
 
 
-def _music(path, cursors):
+def _music(path, cursors, *, existing=None):
     if not (_safe_file(path) or pgmodules31.present(path)):
         return
     from music22 import DEFAULT, Store
@@ -343,9 +395,10 @@ def _music(path, cursors):
             get = Store.get
         profile = ReadProfile()
         profile.db = db
+        profile.index_root = path.parent
         profile.config = DEFAULT | profile.get('config', {})
         scope = _scope(profile)
-        yield from _music_targets(db, cursors, profile)
+        yield from _music_targets(db, cursors, profile, existing)
         rows = db.execute("""SELECT k,v,j.status FROM meta LEFT JOIN jobs j
             ON j.id=substr(k,length('pipeline46.case.')+1)
             WHERE k>? AND k GLOB 'pipeline46.case.*' AND length(v)<=131072 ORDER BY k LIMIT ?""",
@@ -366,7 +419,7 @@ def _music(path, cursors):
                   'Eingang oder Dienst nicht bereit': 'unavailable'}
         proof = row.get('recognition') or {}
         examples = proof.get('examples') or []
-        yield _finding('music.import', 'music_import', [key, row.get('scope')], 'Musik · Importprüfung',
+        finding = _finding('music.import', 'music_import', [key, row.get('scope')], 'Musik · Importprüfung',
                        'Die Zuordnung zur Ausgabe ist noch offen.',
                        'Originalangaben, Fingerabdrücke und freie Positionen in Lidarr vergleichen.',
                        row, state='verified' if fixed else state, resolved=fixed, count=row.get('tracks'),
@@ -374,6 +427,9 @@ def _music(path, cursors):
                        recognized=proof.get('identified'), matches=sum(x.get('matches', 0) for x in examples),
                        aliases=sum(bool(x.get('corrected')) for x in examples),
                        fingerprint=any(x.get('sound') in ('indexed', 'cached') for x in examples))
+        if status:
+            finding['details']['job70'] = key.removeprefix('pipeline46.case.')
+        yield finding
 
 
 def scan(db, ctx, opts):
@@ -389,7 +445,7 @@ def scan(db, ctx, opts):
     limit = min(26, max(1, opts.get('limit', 12)))
     groups = {}
     for source in (_sync(control), _delivery(control, int(db.clock() if hasattr(db, 'clock') else time.time())),
-                   _series(root / 'series22.sqlite'), _music(root / 'music.sqlite', cursors),
+                   _series(root / 'series22.sqlite', ctx.get('series_progress72')), _music(root / 'music.sqlite', cursors, existing=existing),
                    _quality(root / 'media48' / 'media.sqlite', cursors)):
         for row in source:
             prev = existing.get(row['key']) or {}

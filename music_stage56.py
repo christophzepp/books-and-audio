@@ -1,4 +1,4 @@
-"""Expired archive52 work copies only. Called with the import and music locks held.
+"""Archive work copies and explicit single-track purges. Called with the import and music locks held.
 
 No directory discovery. Old imports, original downloads, repaired source files,
 backups and jobs without both receipts never qualify. An interrupted release
@@ -15,7 +15,7 @@ import time
 
 from library47_services import binding
 import music22
-from music_activation53 import archive_receipt
+from music_activation53 import copy_receipt, index_state72
 from music_audio import digest, mounted, opened, relative, stamp
 from music_orphans40 import need
 from music_recovery import album_open
@@ -29,11 +29,11 @@ INTERVAL = 120
 FORMATS = {'.mp3', '.wav', '.wma', '.flac', '.m4a'}
 
 
-def _enabled(db):
+def _enabled(db, *, manual=False):
     cfg = db.config
-    return (os.getenv(SWITCH) == '1' and cfg.get('url') and cfg.get('secret')
+    return ((manual or os.getenv(SWITCH) == '1') and cfg.get('url') and cfg.get('secret')
             and all(cfg.get(k) is True for k in ('enabled', 'gate_confirmed', 'sole_owner'))
-            and db.get('auto') is True and db.get('tested') == digest(cfg)
+            and (manual or db.get('auto') is True) and db.get('tested') == digest(cfg)
             and not db.get('error') and not db.pending() and not db.get('imports25.run'))
 
 
@@ -62,12 +62,13 @@ def _receipt(db, ctx, job, now):
     need(re.fullmatch('[a-f0-9]{32}', token) and ext in FORMATS and not job.get('purged')
          and 'release56' not in job and job['backups'] == [] and job['trial'] is False
          and not any(job.get(k) for k in ('rollback', 'defect', 'prep_error', 'undo', 'undo_for'))
-         and job['row']['downloadClient'] == 'Archiv' and job['body']['name'] == 'ManualImport'
+         and job['row']['downloadClient'] == ('Archiv' if job.get('archive52') else 'Einzelübernahme')
+         and job['body']['name'] == 'ManualImport'
          and sent['artistId'] == job['row']['artistId'] and sent['albumId'] == job['row']['albumId']
          and sent['albumReleaseId'] == job['plan']['release']
          and set(job['prep']['files']) == {name}
          and job['prep']['files'][name]['hash'] == proof['copy'], 'Keine einzelne belegte Arbeitskopie')
-    index = archive_receipt(ctx, cfg, job, ext)
+    index = copy_receipt(ctx, cfg, job, ext)
     need(index and len(index['stamp']) == 6 and len(job['archive_stamp']) == 6,
          'Unvollständiger Bibliotheksnachweis')
     return index
@@ -141,6 +142,8 @@ def _release(db, ctx, job, root, directory, copy_fd, target_fd, index):
         need(moved[:4] + moved[5:] == expected[:4] + expected[5:]
              and moved == stamp(os.stat(name, dir_fd=private, follow_symlinks=False)),
              'Arbeitsdatei beim Umbenennen geändert')
+        need(copy_receipt(ctx, db.config, job, Path(name).suffix) == index,
+             'Medienindex während der Bereinigung geändert. Arbeitskopie bleibt geschützt.')
         os.unlink(name, dir_fd=private)
         os.fsync(private)
     finally:
@@ -154,7 +157,7 @@ def _release(db, ctx, job, root, directory, copy_fd, target_fd, index):
     db.save(job, 'verified', 'Belegte Arbeitskopie nach Rücknahmefrist entfernt')
 
 
-def _one(db, api, ctx, job, now):
+def _one(db, api, ctx, job, now, *, manual=False):
     index = _receipt(db, ctx, job, now)
     proof, = job['evidence']
     token, name = job['work'], proof['path']
@@ -184,12 +187,23 @@ def _one(db, api, ctx, job, now):
                      'Lidarr-Ziel nicht mehr eindeutig bestätigt')
                 _idle(db, api, job)
                 _window(ctx)
-                need(_enabled(db) and db.job(job['id']) == job and _receipt(db, ctx, job, now) == index
+                need(_enabled(db, manual=manual) and db.job(job['id']) == job and _receipt(db, ctx, job, now) == index
                      and stamp(os.fstat(dest)) == index['stamp'], 'Nachweis nicht mehr aktuell')
                 _check_stage(root, directory, token, name, job, expected)
                 _release(db, ctx, job, root, directory, copy_fd, dest, index)
     finally:
         os.close(root)
+
+
+def manual(db, api, ctx, job, now):
+    """Same stage, index, physical target and Lidarr proof under the ordinary import locks."""
+    need(ctx and api and not index_state72(db, job), 'Medienindex prüfen. Arbeitskopie bleibt geschützt.')
+    need(_enabled(db, manual=True) and ctx.get('maintenance'), 'Musikprofil und Wartungsfenster prüfen')
+    _window(ctx)
+    try:
+        _one(db, api, ctx, job, now, manual=True)
+    except (KeyError, TypeError, IndexError, AttributeError, OSError):
+        raise music22.Review('Arbeitskopie oder Zielbeleg nicht vollständig. Bitte prüfen.') from None
 
 
 def tick(db, api, ctx, now):

@@ -14,6 +14,7 @@ from rpodder27 import RPodderClient, RPodderError
 
 PROVIDERS = ('rpodder', 'minuspod')
 ROUTES = 'podcast27.routes'
+BINDINGS = 'podcast27.bindings72'
 
 
 class Notice(ValueError):
@@ -65,6 +66,7 @@ def approved(store, cfg):
 def merge_approved(store, cfg):
     """Host pins are authoritative. GUI additions cannot replace their IDs or targets."""
     pod = cfg.get('podcasts') or {}
+    pod.pop('_reviewed72', None)
     if pod.get('pinepods_enabled') is not True:
         return
     extra = approved(store, cfg)
@@ -81,6 +83,12 @@ def merge_approved(store, cfg):
     merged = pod.get('feed_routes', []) + additional
     _feed_route_index(dict(pod, feed_routes=merged))
     pod['feed_routes'] = merged
+    if additional:
+        # A legacy approval has no evidence of the numeric PinePods account.
+        # Retain it encrypted and keep its proxy blocked until reviewed, never
+        # send the raw, signed proxy address as a fallback.
+        proofs = _get(store, BINDINGS).get(scope_key(cfg), {})
+        pod['_reviewed72'] = {r['podcast_id']:proofs.get(r['podcast_id']) for r in additional}
 
 
 def _read(store, provider):
@@ -95,8 +103,17 @@ def _save(store, provider, profile, action=None):
 def public(profile):
     fields = ('url', 'username', 'proxy_base', 'healthy', 'checked', 'error', 'last',
               'stats', 'bidirectional', 'differences')
-    return dict({k: profile[k] for k in fields if k in profile},
+    view = {k: profile[k] for k in fields if k in profile}
+    if 'proxy_base' in profile and profile.get('enabled') and (
+            not profile.get('_checked72') or not profile.get('healthy')):
+        # A previous build counted pins even when the subscription had gone.
+        view.pop('stats', None)
+        view['review72'] = True
+    return dict(view,
                 uncertain71=len(profile.get('_uncertain', {})),
+                observations72=len(profile.get('_observed72') or
+                                   (profile.get('_incoming') if profile.get('bidirectional') is False else {}) or {}),
+                baseline72=bool(profile.get('_resume72')),
                 enabled=bool(profile.get('enabled')), configured=bool(profile.get('secret')),
                 has_secret=bool(profile.get('secret')), interval=profile.get('interval', 900))
 
@@ -120,10 +137,19 @@ def _settings(provider, saved, body):
     same_mode = same and p.get('bidirectional') == saved.get('bidirectional')
     _check(not saved.get('_uncertain') or same_mode,
            'Zuerst den ausstehenden Schreibvorgang mit dem bisherigen Zugang prüfen.')
-    _check(not saved.get('_incoming') or same_mode,
+    # A read-only profile cannot have started an import. Older versions
+    # persisted its observations in the write-enabled inbox as well.
+    pending = saved.get('_incoming') and saved.get('bidirectional') is not False
+    _check(not pending or same_mode,
            'Zuerst die ausstehenden Höraktionen im bisherigen Konto prüfen.')
-    if same_mode and (saved.get('enabled') or saved.get('_uncertain') or saved.get('_incoming')):
+    if same_mode and (saved.get('enabled') or saved.get('_uncertain') or pending):
         p = {**saved, **p}
+    if provider == 'rpodder' and (not same_mode or not saved.get('enabled')):
+        # Preserve evidence until a complete, read-only baseline has succeeded,
+        # including legacy profiles disabled while an operation was still open.
+        p['_resume72'] = True
+        if same and (saved.get('_observed72') or saved.get('_incoming')):
+            p['_paused72'] = saved.get('_observed72') or saved['_incoming']
     p.pop('_preview', None)
     return dict(p, enabled=True)
 
@@ -152,14 +178,14 @@ def prefill(store, provider, url, proxy_base=None):
 def _inspect(store, p):
     from minuspod_routes27 import inspect_routes
     result = inspect_routes(store, p)
-    p.update(stats=result['stats'], last=int(time.time()), error='', healthy=True,
+    p.update(stats=result['stats'], last=int(time.time()), error='', healthy=True, _checked72=True,
              checked=int(time.time()))
     return result
 
 
 def _review(store, profile, result, action, payload):
     now = int(time.time())
-    signature = digest([result['scope'], result['candidates'], result['routes']])
+    signature = digest([result['scope'], result['candidates'], result['routes'], result['bindings']])
     if action == 'preview':
         token = secrets.token_hex(32)
         profile['_preview'] = dict(proof=digest(token), at=now, signature=signature)
@@ -173,10 +199,21 @@ def _review(store, profile, result, action, payload):
     ids = payload.get('ids')
     _check(isinstance(ids, list) and 0 < len(ids) <= 10000 and
            all(isinstance(i,str) and i in result['routes'] for i in ids) and len(ids) == len(set(ids)))
-    data = _get(store, ROUTES)
-    data.setdefault(result['scope'], []).extend(result['routes'][i] for i in ids)
-    _put(store, ROUTES, data, audit=dict(provider='minuspod',action='approve',count=len(ids)))
+    from admin_store import stamp
+    scope = result['scope']
+    data, proofs = _get(store, ROUTES), _get(store, BINDINGS)
+    old = {r['podcast_id']:r for r in data.get(scope, [])}
+    for key in ids:
+        old[key] = result['routes'][key]
+        proofs.setdefault(scope, {})[key] = result['bindings'][key]
+    data[scope] = list(old.values())
+    with store.db() as db:
+        db.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)',
+                       [(ROUTES,store.encode(data)), (BINDINGS,store.encode(proofs))])
+        db.execute('INSERT INTO audit(at,kind,detail) VALUES (?,?,?)',
+                   (stamp(), 'podcast27', json.dumps(dict(provider='minuspod',action='approve',count=len(ids)))))
     profile['stats']['approved'] += len(ids)
+    profile['stats']['conflicts'] -= len(set(ids).intersection(result.get('stale', ())))
 
 
 def _r_test(p, activate):

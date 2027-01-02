@@ -336,18 +336,6 @@ def validate(data, old):
 def _books(ops, cfg, w, old):
     from reports22 import LEVELS
 
-    topic = categories(cfg)[w["category"]]["topic"]
-    # Preserve the report worker's interactive actions and attachments. It owns
-    # a notice when its existing channel already covers this topic and level.
-    covered = set()
-    for ch in ops.get("schedule", {}).get("reports", {}).get("channels", []):
-        if ch.get("kind") != "ntfy" or not ch.get("enabled", True):
-            continue
-        options = ch.get("options", {})
-        url = ch.get("endpoint", "").rstrip("/")
-        topics = notify24._as_list(options.get("topics", ""))
-        if (url == cfg["url"] and topic in topics) or (not topics and url == cfg["url"] + "/" + topic):
-            covered.update(ch.get("levels", LEVELS))
     with ops.transaction(False) as con:
         if not old:
             newest = con.execute("SELECT MAX(seq) FROM notices").fetchone()[0] or 0
@@ -358,7 +346,7 @@ def _books(ops, cfg, w, old):
     events = []
     for n in rows[:50]:
         level = n["level"]
-        if level in covered or level in w["exclude"] or (w["include"] and level not in w["include"]):
+        if level in w["exclude"] or (w["include"] and level not in w["include"]):
             continue
         title = {
             "critical": "Alarm",
@@ -370,6 +358,7 @@ def _books(ops, cfg, w, old):
         events.append(
             dict(
                 id=digest(["books", n["seq"], n["stamp"]]),
+                notice72=n["seq"],level72=level,
                 title="Books & Audio · " + title,
                 message=n["message"],
                 priority={"critical": 5, "warning": 4}.get(level, 3),
@@ -380,12 +369,45 @@ def _books(ops, cfg, w, old):
         {"seq": rows[min(len(rows), 50) - 1]["seq"] if rows else old["seq"]},
         events,
         dict(
-            summary=f"{len(events)} neue Meldungen."
-            + (" Bestehende Berichtskanäle haben Vorrang." if covered else ""),
+            summary=f"{len(events)} neue Meldungen.",
             available=list(LEVELS),
             more=len(rows) > 50,
         ),
     )
+
+
+def _reserve_books(ops, con, cfg, w, updated, events):
+    """Read the other worker's actual claims under the queue's write lock."""
+    import reports22
+    if not events or not sends(cfg,w):
+        return events,False
+    topic=categories(cfg)[w["category"]]["topic"]
+    target=reports22.ntfy_target(cfg["url"],topic)
+    covered=reports22.covers_ntfy(ops,con,target)
+    waiting=False
+    chosen=[]
+    for event in events:
+        seq=event.get("notice72")
+        if seq is None:
+            chosen.append(event)
+            continue
+        key="notify72."+str(seq)
+        owners=ops.get(key,{},con)
+        if target in owners:
+            continue
+        if event["level72"] in covered and con.execute(
+                "SELECT 1 FROM notices WHERE seq=? AND sent=0",(seq,)).fetchone():
+            # Give an existing report channel priority for buttons and artwork.
+            # A configured channel alone is not proof of dispatch. Keep the
+            # cursor until a durable claim or a completed report pass exists.
+            updated["seq"]=min(updated["seq"],seq-1)
+            waiting=True
+            continue
+        event["delivery72"]=uuid.uuid4().hex
+        owners[target]=dict(via="ntfy",id=event["delivery72"])
+        ops.put(key,owners,con)
+        chosen.append(event)
+    return chosen,waiting
 
 
 def _https(w, old, now):
@@ -807,7 +829,7 @@ def snapshot(ops, message=""):
         allowed_hosts=allowed("BA22_NOTIFY_HOSTS"),
         https_hosts=allowed("BA35_HTTPS_HOSTS"),
         message=message,
-        overflow=rt.get("overflow", 0),
+        overflow=rt.get("overflow", 0),backlog=rt.get("backlog72",0),
         queue=[
             {k: x[k] for k in ("id", "category", "title", "attempts", "state", "next")} for x in rt["queue"]
         ],
@@ -867,7 +889,7 @@ def _record(rt, cfg, w, events, now, baseline, *, probe_alert=False):
             continue
         seen[key] = now
         item = dict(
-            id=uuid.uuid4().hex,
+            id=event.get("delivery72") or uuid.uuid4().hex,
             category=cat["id"],
             watch=w["id"],
             **({"probe_alert": True} if probe_alert else {}),
@@ -905,7 +927,7 @@ def _record(rt, cfg, w, events, now, baseline, *, probe_alert=False):
                 groups[-1]["body"] += "\n" + line
                 groups[-1]["priority"] = max(groups[-1]["priority"],item["priority"])
         items = groups
-    elif len(items) > 10 and not any("drydock" in item for item in items):
+    elif len(items) > 10 and w["kind"]!="books" and not any("drydock" in item or item["priority"]>=4 for item in items):
         first = items[0]
         first["title"] = KINDS[w["kind"]] + f" · {len(items)} Meldungen"
         first["priority"] = max(e["priority"] for e in items)
@@ -913,10 +935,45 @@ def _record(rt, cfg, w, events, now, baseline, *, probe_alert=False):
         items = [first]
     for item in items:
         if len(rt["queue"]) >= MAX_QUEUE:
-            history(rt, now, item, "blocked")
+            # The caller persists these in the same transaction as the source
+            # cursor. Keep the active queue bounded even during a long outage.
+            rt.setdefault("_spill72",[]).append(item)
+            history(rt, now, item, "backlog")
             rt["overflow"] = rt.get("overflow", 0) + 1
         else:
             rt["queue"].append(item)
+
+
+def _spill(ops,con,rt):
+    for item in rt.pop("_spill72",[]):
+        rt["serial72"]=rt.get("serial72",0)+1
+        key=f"backlog72.{5-item['priority']}.{rt['serial72']:020d}"
+        ops.put(key,item,con)
+        rt["backlog72"]=rt.get("backlog72",0)+1
+
+
+def _spooled(ops,con,limit):
+    cursor="backlog72."
+    while limit>0:
+        rows=con.execute("SELECT k,v FROM kv WHERE k>? AND k<'backlog72/' ORDER BY k LIMIT ?",
+                         (cursor,min(64,limit))).fetchall()
+        if not rows:
+            raise ValueError("Rückstau unvollständig. Datenbank prüfen.")
+        for key,blob in rows:
+            yield key,ops.decode(blob)
+            cursor=key
+            limit-=1
+
+
+def _refill(ops,con,rt):
+    slots=MAX_QUEUE-len(rt["queue"])
+    if slots<=0 or not rt.get("backlog72"):
+        return False
+    for key,item in _spooled(ops,con,min(slots,rt["backlog72"])):
+        rt["queue"].append(item)
+        con.execute("DELETE FROM kv WHERE k=?",(key,))
+        rt["backlog72"]-=1
+    return True
 
 
 def _source(w):
@@ -982,8 +1039,7 @@ def _save(ops, con, cfg, new, rt, now):
     for wid, w in after.items():
         if active(new, w) and w.get("start") and wid not in rt["status"]:
             rt["status"][wid] = {"next": _due_after(new, w, now), "summary": "Erste Prüfung geplant."}
-    pending = []
-    for item in rt["queue"]:
+    def retain(item):
         check(
             item["state"] != "sending", "Eine Nachricht wird gerade gesendet. Bitte gleich erneut speichern."
         )
@@ -992,9 +1048,15 @@ def _save(ops, con, cfg, new, rt, now):
             or route(cfg, item) != route(new, item))
         if changed_alert_route or item["watch"] in invalid or not _permitted(new, item):
             history(rt, now, item, "dismissed")
-        else:
-            pending.append(item)
-    rt["queue"] = pending
+            return False
+        return True
+    rt["queue"]=[item for item in rt["queue"] if retain(item)]
+    if rt.get("backlog72"):
+        for key,item in _spooled(ops,con,rt["backlog72"]):
+            if not retain(item):
+                con.execute("DELETE FROM kv WHERE k=?",(key,))
+                rt["backlog72"]-=1
+        _refill(ops,con,rt)
     ops.put(CONFIG, dict(config=new, revision=uuid.uuid4().hex), con)
 
 
@@ -1101,6 +1163,11 @@ def _observe(ops, cfg, revision, w, now, manual=False):
             rt["preview"][wid] = row
         else:
             rt["preview"].pop(wid, None)
+            if key=="books" and not failure and events:
+                events,waiting=_reserve_books(ops,con,cfg,w,updated,events)
+                row["summary"]=f"{len(events)} neue Meldungen." + (" Berichtsversand steht noch aus." if waiting else "")
+                if waiting:
+                    details["more"]=True
             next_at = now + 8 if pending else now + 2 if details.get("more") else _due_after(cfg, w, now)
             if provider == "github":
                 # One catch-up per failure streak, with a full minimum interval
@@ -1165,6 +1232,7 @@ def _observe(ops, cfg, revision, w, now, manual=False):
                     events.append(alert)
             rt["status"][wid] = row
             _record(rt, cfg, w, events, now, not old)
+            _spill(ops,con,rt)
         ops.put(RUNTIME, rt, con)
 
 
@@ -1180,7 +1248,7 @@ def _claim(ops, now):
     with ops.transaction() as con:
         cfg, _ = load(ops, con)
         rt = runtime(ops, con)
-        dirty = False
+        dirty = _refill(ops,con,rt)
         for item in rt["queue"]:
             if item["state"] == "sending" and now - item["next"] >= 120:
                 item["state"] = "unknown"
@@ -1231,6 +1299,7 @@ def _deliver(ops, now):
         history(rt, now, item, result)
         if result == "sent":
             rt["queue"].remove(row)
+            _refill(ops,con,rt)
         ops.put(RUNTIME, rt, con)
 
 
@@ -1242,7 +1311,7 @@ def tick(ctx):
         return 10
     now = ops.clock()
     rt = runtime(ops)
-    if any(
+    if (rt.get("backlog72") and len(rt["queue"])<MAX_QUEUE) or any(
         (x["state"] == "sending" and now - x["next"] >= 120)
         or (
             x["state"] == "waiting"
@@ -1298,12 +1367,13 @@ def handle(action, payload, ctx):
         rt = runtime(ops, con)
         if action == "save":
             new = validate(payload.get("config"), cfg)
-            count = len(rt["queue"])
+            count = len(rt["queue"])+rt.get("backlog72",0)
             _save(ops, con, cfg, new, rt, now)
             message = "Einstellungen gespeichert."
-            if count != len(rt["queue"]):
+            removed=count-len(rt["queue"])-rt.get("backlog72",0)
+            if removed:
                 message += (
-                    f" {count - len(rt['queue'])} ausstehende Nachrichten für bisherige Ziele verworfen."
+                    f" {removed} ausstehende Nachrichten für bisherige Ziele verworfen."
                 )
         elif action == "confirm_receipt":
             message = _confirm_receipt(rt, payload, now)
@@ -1313,6 +1383,7 @@ def handle(action, payload, ctx):
             if action == "dismiss":
                 rt["queue"].remove(item)
                 history(rt, now, item, "dismissed")
+                _refill(ops,con,rt)
                 message = "Nachricht verworfen."
             else:
                 check(item["state"] in ("failed", "unknown") and _permitted(cfg, item))

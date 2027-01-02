@@ -378,6 +378,11 @@ class PinepodsClient:
             raise RequestError('PinePods: native API verification is required for progress synchronization')
         if self._native_user_id is not None:
             return self._native_user_id
+        self._native_user_id = self._read_personal_id()
+        return self._native_user_id
+
+    def _read_personal_id(self):
+        """Check the current API owner without changing an existing account pin."""
         account = self._request('GET', '/api/data/get_user', native=True)
         try:
             if not isinstance(account, dict) or account.get('status') != 'success':
@@ -393,7 +398,6 @@ class PinepodsClient:
                 raise ValueError()
         except ValueError:
             raise RequestError('PinePods: personal native API account is not verified') from None
-        self._native_user_id = user_id
         return user_id
 
     def _native_catalog(self, feed_url, user_id, *, enclosures=None):

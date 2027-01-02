@@ -138,20 +138,51 @@ def versions(*fields):
     return set(_VERSION.findall(' '.join(str(v or '') for v in fields).lower().replace('_', ' ')))
 
 
+def identity_matches(tags, track, recordings):
+    """Explicit MusicBrainz IDs and an acoustic attribution must agree for both intake paths."""
+    return (not recordings or recordings == {track['rec']}) and all(
+        not tags.get(tag) or tags[tag] == track.get(field)
+        for tag, field in (('musicbrainz_trackid', 'rec'), ('musicbrainz_albumid', 'rel'),
+                           ('musicbrainz_releasetrackid', 'ft'), ('musicbrainz_releasegroupid', 'gid')))
+
+
+def artist_names(value):
+    from music_audio import norm
+    text = norm(value)
+    return {normalize(text), normalize(re.split(r', | feat[.]? | featuring | x ', text, 1)[0])} - {''}
+
+
+def corroborates(tags, hint, artist, title, *, fix=None):
+    """Missing tags are neutral. Only a source-bound correction can supersede an explicit tag."""
+    fix = fix or {}
+    name = fix.get('artist') or tags.get('artist') or tags.get('albumartist')
+    names = artist_names(name)
+    if not fix:
+        names.update(normalize(v) for v in (hint.get('local66') or {}).get('aliases', ()) if v)
+        if tags.get('artist'):
+            names.update(normalize(v) for v in hint.get('artist_aliases72', ()) if v)
+        if not names:
+            names.update(normalize(v) for v in hint.get('confirmed_aliases', ()) if v)
+    label = normalize(fix.get('title') or tags.get('title'))
+    return (not label or label == title) and (not names or artist in names)
+
+
 def resolve_one(entry, hint, candidates, occupied, reserved, excludes):
     """Require corroboration. A model or one shared intro is never sufficient."""
     tags = entry.get('tags') or {}
     artists, titles = forms(entry, hint)
     original = tags.get('musicbrainz_trackid')
-    if original and original in occupied:
-        return dict(state='present')
-    musical = set(hint.get('acoustic', {}).get('recordings', []))
+    musical = set((hint.get('acoustic') or {}).get('recordings') or ())
     model = hint.get('status') == 'ok' and hint.get('confidence', 0) >= 65
     model_artists = {normalize(v) for v in [hint.get('artist'), *hint.get('aliases', [])] if v}
     model_title = normalize(hint.get('title'))
     proposals = []
     matches = set()
     present = False
+    conflict = False
+    fix = hint.get('correction69') or (hint.get('local66') or {}).get('fix') or {}
+    markers = versions(Path(entry['path']).stem, tags.get('title'), tags.get('album'), hint.get('title'),
+                       fix.get('title'))
     for t in candidates:
         title = normalize(t['title'])
         artist = normalize(t['tart'] or t['artist'])
@@ -164,8 +195,15 @@ def resolve_one(entry, hint, candidates, occupied, reserved, excludes):
         if not (original_id or supported or direct or by_sound):
             continue
         delta = abs(t['ms'] - entry['ms']) if t.get('ms') else 10**8
+        compatible = (identity_matches(tags, t, musical)
+                      and corroborates(tags, hint, artist, title, fix=fix)
+                      and markers == versions(t['title'], t['album'], t.get('edition')))
         if t['file'] or t['rec'] in occupied:
-            present |= original_id or by_sound or ((direct or supported) and delta <= 5000)
+            # A different recording on a live album does not occupy a studio slot.
+            if compatible:
+                present |= original_id or by_sound or ((direct or supported) and delta <= 5000)
+            elif original_id or by_sound or (direct and supported):
+                conflict = True
             continue
         if t['aid'] in reserved or not t['active'] or t['state'] != 'Official':
             continue
@@ -176,15 +214,11 @@ def resolve_one(entry, hint, candidates, occupied, reserved, excludes):
         if any(normalize(s) and normalize(s) in normalize(' '.join([t['title'],t['album'],tags.get('title') or '']))
                for s in excludes):
             continue
-        if len(matches) < 30:
+        if compatible and len(matches) < 30:
             matches.add(t['rec'])
-        consistent = (not original or original_id) and (not hint.get('correction69') or direct)
+        consistent = compatible and (not fix or direct)
         agree = (direct and supported and delta <= 2400) or (by_sound and len(musical)==1 and (supported or direct))
-        markers = versions(Path(entry['path']).stem, tags.get('title'), tags.get('album'), hint.get('title'),
-                           (hint.get('correction69') or {}).get('title'))
-        target_markers = versions(t['title'], t['album'])
-        same_edition = markers == target_markers
-        exact = bool(same_edition and consistent and (original_id and (direct or supported) or agree)
+        exact = bool(consistent and (original_id and (direct or supported) or agree)
                      and not entry.get('ambiguous') and (not musical or by_sound))
         score = (exact, original_id, by_sound, tags.get('musicbrainz_albumid') == t['rel'],
                  normalize(t['album']) == normalize(tags.get('album')), -delta, -t['tid'])
@@ -192,7 +226,7 @@ def resolve_one(entry, hint, candidates, occupied, reserved, excludes):
     if present:
         return dict(state='present')
     if not proposals:
-        return dict(state='unresolved')
+        return dict(state='review' if conflict else 'unresolved')
     proposals.sort(key=lambda p: p[0], reverse=True)
     best, track = proposals[0]
     # Conflicting recording IDs and album versions remain review-only.
@@ -222,7 +256,8 @@ def resolve(catalog, pairs, reserved=(), excludes=()):
         hits = ((row[0],) for row in db.execute('SELECT Id,Title,ForeignRecordingId FROM Tracks')
                 if row[2] in recs or normalize(row[1]) in keys)
         db.executemany('INSERT INTO shortlist VALUES(?)', hits)
-        for t in db.execute(QUERY+'WHERE t.Id IN (SELECT id FROM shortlist) AND (r.Monitored=1 OR t.TrackFileId>0)'):
+        query = QUERY.replace("SELECT ", "SELECT r.Title edition,", 1)
+        for t in db.execute(query+'WHERE t.Id IN (SELECT id FROM shortlist) AND (r.Monitored=1 OR t.TrackFileId>0)'):
             row = dict(t)
             by_title[normalize(t['title'])].append(row)
             if t['rec'] in recs:

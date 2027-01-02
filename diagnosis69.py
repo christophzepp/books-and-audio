@@ -20,7 +20,7 @@ PRIVATE_KEY = re.compile(r"(?:^|_)(?:id|ids|uid|uuid|user|host|path|url|name|fil
                          r"address|author|service|version|provider|model|metadata|ref)(?:_|$)")
 SYMBOLS = {"status", "code", "check", "master", "phase", "stage", "result", "type", "language",
            "kind", "state", "operation", "reason", "format", "source", "quality", "mode", "error",
-           "forecast", "receipts", "backup", "snapraid", "storage", "media", "lidarr_tail",
+           "forecast", "receipts", "backup", "snapraid", "storage", "media", "lidarr_tail", "neutarr_tail",
            "first_risk", "first_issue", "category", "method", "scope", "outcome", "action", "risk", "cause"}
 METADATA = {"name", "title", "author", "artist", "album", "series", "year", "number", "season", "episode",
             "language", "format", "edition", "publisher", "quality", "track", "duration"}

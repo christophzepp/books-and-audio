@@ -28,6 +28,7 @@ def ensure_schema(db, pending, blocked, last_poll):
     db.execute('''CREATE TABLE IF NOT EXISTS native_floppy_polls(
         id INTEGER PRIMARY KEY, cursor INTEGER NOT NULL UNIQUE, polled_at INTEGER NOT NULL)''')
     db.execute('CREATE INDEX IF NOT EXISTS native_receipt_cursor ON native_delivery_receipts(cursor)')
+    db.execute('CREATE INDEX IF NOT EXISTS native_successor72 ON native_tracking_superseded(successor)')
     db.execute('''CREATE TABLE IF NOT EXISTS native_outbox_stats (
         id INTEGER PRIMARY KEY CHECK(id=1), plays INTEGER NOT NULL)''')
     if db.execute('SELECT 1 FROM native_outbox_stats WHERE id=1').fetchone() is None:

@@ -23,7 +23,7 @@ import music_routes52 as routes
 import music_watch45 as watch
 from music_activation53 import intake_formats
 from music_archive44 import _source
-from music_archive52 import QUERY, versions
+from music_archive52 import QUERY, versions, artist_names as _artists, identity_matches, corroborates
 from music_audio import (
     IMPORT_AUDIO,
     Review,
@@ -36,15 +36,6 @@ from music_audio import (
 )
 from music_orphans40 import need
 from music_recognition52 import normalize
-
-
-def _artists(value):
-    # Keep the entire name as well as a leading co-credit. No substring matches.
-    text = norm(value)
-    return {
-        normalize(text),
-        normalize(re.split(r", | feat[.]? | featuring | x ", text, 1)[0]),
-    } - {""}
 
 
 def mapping_only(preview, result, row, entries, files):
@@ -154,17 +145,9 @@ def _choice(entry, hint, candidates, exclude, tolerance, shift=0):
             or artist in ("variousartists", "unknown", "anonymous")
         ):
             continue
-        if original and original != t["rec"] or sounds and t["rec"] not in sounds:
+        if not identity_matches(tags, t, sounds):
             continue
-        if any(
-            tags.get(k) and tags[k] != t[v]
-            for k, v in (
-                ("musicbrainz_albumid", "rel"),
-                ("musicbrainz_releasetrackid", "ft"),
-            )
-        ):
-            continue
-        if versions(*labels) != versions(t["title"], t["edition"]):
+        if versions(*labels) != versions(t["title"], t["edition"], t.get("album")):
             continue
         if any(
             normalize(e)
@@ -210,8 +193,7 @@ def _choice(entry, hint, candidates, exclude, tolerance, shift=0):
             and (by_id or exact and pos and delta <= 500)
             or by_id
             and model
-            and not tags.get("title")
-            and not artists
+            and corroborates(tags, hint, artist, title, fix=fix)
         ):
             continue
         if t["file"] or t.get("occupied"):

@@ -55,6 +55,9 @@ class AdminStore:
               CREATE TABLE IF NOT EXISTS floppy_verified69 (
                 scope TEXT NOT NULL, event_id TEXT NOT NULL, verified_at INTEGER NOT NULL,
                 PRIMARY KEY (scope,event_id));
+              CREATE TABLE IF NOT EXISTS floppy_superseded72 (
+                scope TEXT NOT NULL, event_id TEXT NOT NULL, successor TEXT NOT NULL,
+                verified_at INTEGER NOT NULL, PRIMARY KEY (scope,event_id));
               CREATE TABLE IF NOT EXISTS floppy_cases (
                 scope TEXT NOT NULL, event_id TEXT NOT NULL, episode_id TEXT NOT NULL,
                 report TEXT NOT NULL, eligible INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0,

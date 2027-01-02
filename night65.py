@@ -142,6 +142,42 @@ def forecast(now, report, graph):
                 active=same and open_count > 0)
 
 
+def tail_status(snap, now, start, configured=False):
+    """Display-only status for after_main. Never add a phase to the 25-step host plan."""
+    report = snap.get("night65") or {}
+    began = report.get("started")
+    if not current(snap, now) or type(began) not in (int,float) or not start <= began <= now:
+        return None
+    phase = "neutarr_tail"
+    night = str(dt.datetime.fromtimestamp(start, native.ZONE).date())
+    state = (snap.get("phase_states") or {}).get(phase)
+    closed = {s for s in ("completed","deferred") if phase in (snap.get(s) or {}).get(night, [])}
+    if state is None and len(closed)==1:
+        state = next(iter(closed))
+    if closed and closed != {state}:
+        return "unverified"
+    if state in ("blocked", "failed", "running", "waiting"):
+        return "running" if state=="waiting" else state
+    settled = (snap.get("inflight",False) is False and snap.get("legacy_active",False) is False
+               and snap.get("last_ok",True) is True)
+    if not settled:
+        return "unverified" if state is not None or configured else None
+    stamp = (snap.get("phase_ends40") or {}).get(phase)
+    if stamp and (stamp.get("night")!=night or stamp.get("state")!=state
+                  or type(stamp.get("at")) not in (float,int) or not began<=stamp["at"]<=now):
+        return "unverified"
+    if state=="not_run":
+        return "not_run"
+    if state=="completed":
+        return "verified"
+    if state=="deferred":
+        # host_probe22.runner retains the primary end alongside a deferred
+        # tail only for outside_post_backup_window. Other deferrals stay open.
+        end=snap.get("media_finished")
+        return "not_run" if type(end) in (float,int) and began<=end<=now else "deferred"
+    return "unverified" if configured or state is not None else None
+
+
 def view(ctx, cfg, snap, status):
     if not status:
         return None
@@ -151,11 +187,16 @@ def view(ctx, cfg, snap, status):
     try:
         with control() as (_, graph):
             result = forecast(now, snap["night65"], graph)
+        slot = dt.datetime.fromtimestamp(now,native.ZONE).replace(hour=22,minute=0,second=0,microsecond=0)
+        if slot.timestamp()>now:
+            slot-=dt.timedelta(days=1)
+        tail=tail_status(snap,now,slot.timestamp())
         result.update(edges=graph, version=digest(graph), ready=status["ready"],
                       playback=bool(set(snap.get("busy", ())) & {"gpu", "media", "jellyfin", "audiobookshelf"}),
                       storage=any(snap.get(k) is not False for k in ("backup", "snapraid", "storage")),
                       confirmed=snap.get("backup_finished"), extras={
-                          k: snap.get("phase_states", {}).get(k) for k in ("neutarr_evening", "neutarr_tail")})
+                          "neutarr_evening":snap.get("phase_states", {}).get("neutarr_evening"),
+                          "neutarr_tail":tail})
         return result
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         return {"error": "Nachtbericht oder Abhängigkeiten ungültig. Hostkonfiguration prüfen."}

@@ -57,6 +57,62 @@ def header(bridge, last):
     return dict(scope=current, run=data['id'], at=data['at'])
 
 
+def matching_report(last, header, audio, ebooks):
+    """Keep title-level alerts only for the run and edition that produced them."""
+    if 'sync70' not in last:
+        # Older reports can still show local warnings, but they must never
+        # offer a decision about a previous account's playback.
+        if not any(r.get('initial_review') for r in last.get('blocked', []) +
+                   last.get('ebooks', {}).get('blocked', [])):
+            return last
+        return {}
+    if not header.get('run'):
+        # A failed run still needs its global failure banner.
+        return {key:last[key] for key in ('at','fatal') if key in last} if last.get('fatal') else {}
+    actions = last['sync70']['rows']
+
+    def filtered(source, field, kind, mappings, key, expected):
+        matching = {(m[key],m['title']) for m in mappings if actions.get(identity(kind,m)) == expected}
+        return [r for r in source.get(field,[]) if (r.get(key),r.get('title')) in matching]
+
+    result = dict(last)
+    result['blocked'] = filtered(last,'blocked','audiobook',audio,'abs_id','blocked')
+    if 'native_readalong' in last:
+        result['native_readalong'] = filtered(last,'native_readalong','audiobook',audio,'abs_id','waiting')
+    if 'ebooks' in last:
+        result['ebooks'] = dict(last['ebooks'], blocked=filtered(last['ebooks'],'blocked','ebook',ebooks,'file_id','blocked'))
+    return result
+
+
+def book_keys(control, snapshot=None):
+    """Project the exact existing media69 case keys into a read-only overview."""
+    from operations22 import digest as case_digest
+    limit = 8 * 1024 * 1024
+    def read(name):
+        path = control / name
+        if path.is_symlink() or control.is_symlink() or path.stat().st_size > limit:
+            raise ValueError('Ungültiger lokaler Bericht')
+        return json.loads(path.read_bytes())
+    if snapshot is None:
+        snapshot = read('status.json')
+    active = {k:[] for k in ('audiobookshelf','jellyfin','bookorbit')}
+    if (control / 'connections-public.json').is_file():
+        for profile in read('connections-public.json').get('profiles',[]):
+            if profile.get('active') and profile.get('kind') in active:
+                active[profile['kind']].append(str(profile.get('id')))
+    scope = case_digest([snapshot.get('bookorbit_scope'),{k:sorted(v) for k,v in active.items()}])
+    keys = {}
+    for row in snapshot.get('books') or []:
+        ident = row.get('id') or row.get('abs_id')
+        if not ident or row.get('type') not in ('ebook','audiobook'):
+            continue
+        target = [scope,ident]
+        if row.get('sync_scope'):
+            target.append(row['sync_scope'])
+        keys[ident] = case_digest([row['type'] + '_review',target])
+    return keys
+
+
 def attach(row, mapping, last, header):
     key = identity(row['type'], mapping)
     row['sync_scope'] = digest(header['scope'], key)

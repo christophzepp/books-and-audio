@@ -2,6 +2,7 @@
 HTTP and the provider cooldown are based on the private Listenarr adapter.
 """
 import contextlib
+import service_checks72 as checks
 import email.utils
 import hmac
 import http.client
@@ -80,7 +81,12 @@ def endpoint(client):
 
 def state(ops):
     row = ops.get(PROFILE, IDLE)
+    processes = ops.get("processes", {})
+    pid = processes.get("pids",{}).get("booksources30") if processes else ops.get(BEAT,{}).get("pid")
+    with ops.transaction(False) as con:
+        searches = {k: checks.status(ops,checks.BOOK+k,con) for k in CLIENTS if row["profiles"].get(k,{}).get("enabled")}
     return dict(revision=row["revision"],available=available(),live_allowed=live_allowed(),
+                healthy72=healthy(ops,pid),search72=searches,
                 profiles={k:row["profiles"].get(k,default(k)) for k in CLIENTS},
                 credentials={k:bool(row["secrets"].get(k)) for k in CLIENTS},
                 endpoints={k:dict(indexer=endpoint(k),sab=endpoint(k)+"/sab") for k in CLIENTS})
@@ -111,6 +117,8 @@ def save(ops, data):
                 for n,p in old["profiles"].items()):
             raise ValueError("Diese SABnzbd-Kategorie wird schon verwendet.")
         new["profiles"][client] = profile
+        if profile != old["profiles"].get(client) or new["secrets"].get(client) != old["secrets"].get(client):
+            checks.retire(ops,con,checks.BOOK+client)
         ops.put(PROFILE,new,con)
         ops.log(con,"book30",client,"save","done")
     return state(ops)
@@ -347,11 +355,37 @@ def handle(action, data, ops):
             p,provider,fetch=client_profile(ops,row,client)
         if client=="listenarr":
             p = dict(p,library=library())
-        return dict(results=bookindex30.preview(dict(t="search",q=q.strip()),p,fetch))
+        with search_observation(ops,row,client,p):
+            return dict(results=bookindex30.preview(dict(t="search",q=q.strip()),p,fetch))
     except RateLimit as exc:
         raise ValueError(f"Tidarr begrenzt die Abfragen. Bitte in {exc.retry_after} Sekunden erneut versuchen.") from None
     except Exception:
         raise ValueError("Quellenprüfung fehlgeschlagen. Dienst, Verbindung und Zugangsprofil prüfen.") from None
+
+
+@contextlib.contextmanager
+def search_observation(ops, row, name, profile):
+    # A capabilities probe, empty RSS response or version request proves no recovery.
+    started = time.time()
+    queried = False
+    def mark():
+        nonlocal queried
+        queried = True
+    if profile.get("enabled") and "revision" in row:
+        profile["_observed72"] = mark
+    try:
+        yield
+    except Exception as exc:
+        if queried:
+            code = exc.status if isinstance(exc, (RateLimit, booksab30.Fault)) else (
+                400 if isinstance(exc, ValueError) else 503)
+            checks.record(ops, checks.BOOK+name, row["revision"], started, code, getattr(exc,"retry_after",0))
+        raise
+    else:
+        if queried:
+            checks.record(ops, checks.BOOK+name, row["revision"], started, 200)
+    finally:
+        profile.pop("_observed72", None)
 
 
 def authorize(record,requested,key):
@@ -427,7 +461,8 @@ def dispatch(ops,method,target,headers,body,gate):
             raise ValueError("Invalid search")
         if name=="listenarr" and params["t"]!="caps" and any(params.get(k) for k in ("q","author","title")):
             p["library"]=library()
-        return bookindex30.respond(params,p,fetch,lambda rel,qty:remember(root,p,rel,qty)), "application/xml; charset=utf-8"
+        with search_observation(ops,record,name,p):
+            return bookindex30.respond(params,p,fetch,lambda rel,qty:remember(root,p,rel,qty)), "application/xml; charset=utf-8"
     if (method=="POST") != (params["mode"]=="addfile"):
         raise ValueError("Invalid submission method")
     if gate is not None and p["live"]:

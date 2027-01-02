@@ -433,6 +433,7 @@ class Administration:
             # Source identities come from host pins or separately reviewed
             # MinusPod proposals. Generic connection profiles cannot supply them.
             value.pop('feed_routes', None)
+            value.pop('_reviewed72', None)
             if 'feed_routes' in static:
                 value['feed_routes'] = copy.deepcopy(static['feed_routes'])
             for key in ('abs_root', 'jellyfin_root', 'worker_root', 'expected_abs_username', 'expected_abs_user_id', 'settle_seconds'):
@@ -781,7 +782,7 @@ class Administration:
         if self.folders: self.publish_changed('folders-public.json', self.folders.public())
         try: last = json.loads((self.root / 'last-run.json').read_text())
         except (OSError, ValueError): last = {}
-        issues = list(last.get('blocked', []))
+        issues = []
         paused = self.store.paused()
         podcast_cfg = self.manager.public().get('podcasts', {})
         try: podcasts = json.loads((self.root / 'last-podcast-run.json').read_text())
@@ -791,7 +792,11 @@ class Administration:
         receipt = sync70.header(bridge, last) if bridge is not None else {}
         if bridge is not None:
             try:
-                for mapping in bridge.list_mappings():
+                audio_mappings = list(bridge.list_mappings())
+                ebook_mappings = [] if bridge.config.get('mapping_provider') == 'bookbridge' else bridge.config.get('jellyfin', {}).get('ebooks', []) + bridge.load('_ebook_discovery').get('mappings', [])
+                last = sync70.matching_report(last, receipt, audio_mappings, ebook_mappings)
+                issues = list(last.get('blocked', []))
+                for mapping in audio_mappings:
                     ident, title = mapping['abs_id'], mapping['title']
                     bad = next((x for x in issues if x.get('abs_id',ident) == ident and x.get('title') == title), None)
                     pause = bridge.config.get('paused_mappings', {}).get(ident)
@@ -810,7 +815,6 @@ class Administration:
                         'position': state.get('position'), 'progress_status': state.get('status')})
                     sync70.attach(rows[-1], mapping, last, receipt)
                 issues = [dict(x, abs_id=x.get('abs_id') or next((r['id'] for r in rows if r['title'] == x.get('title')), None)) for x in issues]
-                ebook_mappings = [] if bridge.config.get('mapping_provider') == 'bookbridge' else bridge.config.get('jellyfin', {}).get('ebooks', []) + bridge.load('_ebook_discovery').get('mappings', [])
                 for mapping in ebook_mappings:
                     bad = next((x for x in last.get('ebooks', {}).get('blocked', [])
                                 if x.get('file_id',mapping['file_id']) == mapping['file_id'] and x.get('title') == mapping['title']), None)
@@ -827,7 +831,10 @@ class Administration:
                         'detail': {k: info[k] for k in ('title', 'direction', 'seconds', 'status', 'reason', 'progress_unchanged') if k in info}})
                 self.publish_changed('sync-events.json', recent)
             except Exception:
+                last = {key:last[key] for key in ('at','fatal') if key in last}
                 issues.append({'title': 'Zuordnungen', 'reason': 'Gespeicherte Zuordnungen konnten nicht vollständig gelesen werden'})
+        elif 'sync70' in last:
+            last = {key:last[key] for key in ('at','fatal') if key in last}
         ebooks = last.get('ebooks', {})
         try: import_report=(bridge.load('_ebook_discovery').get('report') or ebooks.get('discovery',{})) if bridge else ebooks.get('discovery',{})
         except Exception:import_report={}

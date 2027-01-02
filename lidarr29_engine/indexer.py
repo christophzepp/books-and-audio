@@ -762,6 +762,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self):
         extra_headers = {}
+        observe = None
         try:
             if len(self.path) > 4096:
                 raise Problem(414, "Request too long")
@@ -799,6 +800,10 @@ class Handler(BaseHTTPRequestHandler):
                 retry = lowered.pop("retry-after", 0)
                 extra_headers = lowered
             elif self.command == "GET":
+                if (not self.server.shadow and fields.get("t", ["search"])[0] in ("music","audio","search")
+                        and any(fields.get(k, [""])[0].strip() for k in ("q","artist","album"))):
+                    observe = getattr(self.server, "observe72", None)
+                    started = time.time()
                 body = self.server.search.run({k: v[0].strip() for k, v in fields.items()})
                 if self.server.shadow:
                     body = comparison_feed(body, self.server.search.native.key)
@@ -810,6 +815,8 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, LookupError, TypeError, AttributeError, ET.ParseError, sqlite3.Error, OSError,
                 ArithmeticError, RecursionError):
             code, body, mime, retry = 503, b"Search data unavailable", "text/plain", 5
+        if observe:
+            observe(started, code, retry)
         self.send_response(code)
         for name, value in extra_headers.items():
             self.send_header(name, value)
@@ -866,6 +873,7 @@ def listeners(config, bind, port, state_dir, shadow):
             server.access_key = tidarr.key.encode()
             server.shadow = shadow
             server.search = search
+            server.observe72 = config.get("observe72")
             servers.append(server)
         yield servers
 

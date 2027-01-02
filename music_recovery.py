@@ -32,7 +32,7 @@ def files(job):
     return paths
 
 
-def release_storage(db, job, now):
+def release_storage(db, job, now, *, api=None, ctx=None):
     if (
         job['status'] not in ('verified', 'closed')
         or job.get('purged')
@@ -41,6 +41,10 @@ def release_storage(db, job, now):
         or db.pending()
     ):
         raise Review('Nur abgelaufene Kopien bestätigter Importe entfernen')
+    if 'archive52' in job or 'queue60' in job or 'media52' in job:
+        # Never let a manually triggered purge use the legacy unindexed path.
+        import music_stage56
+        return music_stage56.manual(db, api, ctx, job, now)
     paths = files(job)
     if paths:
         for path in paths:
@@ -247,7 +251,7 @@ def album_open(db, album):
     from music22 import target_token70, missing_index71
     job = db.job(owner) if isinstance(owner, str) else None
     if (job and job.get('id') == owner and job.get('row', {}).get('albumId') == album
-            and not missing_index71(job)
+            and not missing_index71(job, db)
             and ((job['status'] == 'verified' and job.get('receipt'))
                  or (job['status'] == 'closed' and job.get('resolution', {}).get('outcome') == 'closed'))):
         token = target_token70(owner, job.get('config'), job.get('sent_at'), job.get('work'))
@@ -260,13 +264,19 @@ def album_open(db, album):
 
 
 def resolution(db, api, ctx, job, p, confirm):
-    from music22 import require_window, reconcile, same_target71, missing_index71
+    from music22 import require_window, reconcile, same_target71
+    from music_activation53 import index_state72
     from music_lidarr import MissingResource
 
     cfg = db.config
-    reindex = missing_index71(job)
+    issue = index_state72(db, job)
+    reindex = bool(issue)
     if not same_target71(db, job.get('config')):
         raise Review('Geändertes Lidarr-Zielprofil. Ursprüngliches Profil prüfen und wiederherstellen.')
+    if issue == 'index_unavailable':
+        raise Review('Medienindex nicht lesbar. Keine Zuordnung geändert.')
+    if issue == 'index_conflict' and confirm:
+        raise Review('Widersprüchliche Zuordnung im Medienindex. Keine automatische Änderung.')
     if not job.get('body') or not job.get('sent_at'):
         raise Review('Nicht übermittelte Arbeitskopie. Vorbereitung und Dateien prüfen.')
     if (job['status'] not in ('uncertain', 'held') and not reindex) or not cfg['enabled']:
@@ -333,6 +343,10 @@ def resolution(db, api, ctx, job, p, confirm):
         album = {'title': job['plan'].get('album', '')}
         affected, files, history = [], [], []
         complete = failed = False
+    if issue == 'index_conflict':
+        return dict(title=album.get('title') or source.get('title', ''), command=command_id,
+                    status=state, tracks=affected, outcome='conflict', events=len(history),
+                    unavailable='Widerspruch im Medienindex. Zuordnung einzeln prüfen. Keine Änderung.')
     if reindex and not complete:
         raise Review('Kein eindeutiger Zielbeleg für den Medienindex. Arbeitskopie bleibt erhalten.')
     waiting = not complete and not failed and now - job['sent_at'] < 1800

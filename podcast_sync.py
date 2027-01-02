@@ -264,6 +264,25 @@ def _feed_route_index(cfg):
     return index
 
 
+def verified_routes(cfg, pine, only=None):
+    """Recheck personal GUI routes in one inventory. Never fall back to a signed URL."""
+    routes = _feed_route_index(cfg)
+    reviewed = cfg.get('_reviewed72') or {}
+    if not reviewed or only is not None and only not in reviewed:
+        return routes
+    from minuspod_routes27 import binding, personal_feeds, PineError
+    try:
+        subscriptions = personal_feeds(pine, fresh=True) if pine else {}
+    except (PineError, ValueError, AttributeError, OSError):
+        subscriptions = {}
+    for key, proof in reviewed.items():
+        pin = routes.get(key)
+        personal = subscriptions.get(pin[1]) if pin else None
+        if not personal or proof != binding(cfg['abs_library_id'], key, pin, personal):
+            routes[key] = (None, None)
+    return routes
+
+
 def original_feed(feed_url, podcast_id, cfg, *, routes=None):
     """Authenticate the exact ABS proxy URL on discovery and every fresh read.
 
@@ -271,6 +290,8 @@ def original_feed(feed_url, podcast_id, cfg, *, routes=None):
     a redirect or forward a configured proxy's access key to PinePods.
     """
     selected = (_feed_route_index(cfg) if routes is None else routes).get(podcast_id)
+    if podcast_id in cfg.get('_reviewed72', {}) and (routes is None or not selected or not selected[0]):
+        raise FeedRouteError('MinusPod · Persönliches PinePods-Konto und Abo erneut prüfen und freigeben.')
     if selected is None:
         return feed_url
     from pinepods_client import _url
@@ -670,7 +691,7 @@ class PodcastCoordinator:
         inventory = self.jf.items(parent=self.cfg['jellyfin_library_id'], types='AudioBook')
         inventory_by_path = {}
         for row in inventory:inventory_by_path.setdefault(row.get('Path'), []).append(row)
-        routes = _feed_route_index(self.cfg)
+        routes = verified_routes(self.cfg, self.pine)
         for entry in self.b.abs.inventory(self.cfg['abs_library_id']):
             item = self.b.abs.item(identifier(entry.get('id')))
             episodes = item.get('media', {}).get('episodes')
@@ -732,7 +753,8 @@ class PodcastCoordinator:
         item = self.b.abs.item(mapping['podcast_id'])
         found = [e for e in item.get('media', {}).get('episodes', []) if e.get('id') == mapping['episode_id']]
         if len(found) != 1: raise ValueError('Podcast episode disappeared or became ambiguous')
-        fresh = build_mapping(item, found[0], self.cfg)
+        fresh = build_mapping(item, found[0], self.cfg,
+                              routes=verified_routes(self.cfg, self.pine, mapping['podcast_id']))
         if fresh is None or fresh['fingerprint'] != mapping['fingerprint']:
             raise ValueError('Podcast episode media changed')
         if mapping.get('_pine_selected', bool(self.pine)) and (fresh['feed_url'], fresh['enclosure_url']) != (mapping['feed_url'], mapping['enclosure_url']):

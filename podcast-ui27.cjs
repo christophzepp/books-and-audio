@@ -200,6 +200,8 @@ test('Schreibabgleich nach beidseitiger Freigabe mit getrennter Anzeige beider R
   assert.match(rp.textContent,/Nur lesen/);
   button(rp,'Prüfen und speichern').click();
   assert.match(d.getElementById('confirm-description').textContent,/anderen verbundenen Apps/);
+  assert.match(d.getElementById('confirm-description').textContent,/neuen Ausgangsstand/);
+  assert.match(d.getElementById('confirm-description').textContent,/Änderungen aus der Pause werden nicht übertragen/);
   d.getElementById('confirm-cancel').click();
   await wait();
   assert.equal(calls.length,2);

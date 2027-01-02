@@ -127,6 +127,7 @@ window.BAproblems68=async function(root,call){
       allow_refresh:'Katalogeinträge und Metadaten aktualisieren'})){labels[key]=title;inputs[key]=check(rights,title,cfg[key]);}
     note(form,'Nachtlauf und Bibliotheken lesen vorhandene Prüfberichte. Änderungen bleiben in den jeweiligen Modulen geregelt.');
     note(form,'Die automatische KI-Bewertung berücksichtigt auch beobachtete Bereiche. Sie sendet den Befund, freigegebene Messwerte und den Verlauf an das gewählte Modell. Bei aktivem Nachtlauf gehört die Tagesauswertung dazu. Modelle und Datenarten pro Aufgabe stellst du unter KI ein.');
+    note(form,'Nach einer Änderung des wirksamen Modells oder der Datenfreigabe bewertet die Automatik offene Fälle bei der nächsten regulären Prüfung erneut. Es gelten weiterhin die Kosten- und Auftragsgrenzen.');
     note(form,'Ein KI-Hinweis erteilt keine Freigabe. Eine bereits erlaubte Maßnahme kann auch bei ausgefallener KI anlaufen.');
     form.oninput=()=>{dirty=true;};
     const bar=div(form,'bar68');

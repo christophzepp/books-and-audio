@@ -138,7 +138,9 @@ def _recognize(items, aliases, fp, key, observe, identify):
                 acoustic['status'] = 'held'
         if row['filename']:
             row['matches'] = list(acoustic.get('matches') or [])[:4]
+        # A filename or folder alias must never override a contradictory artist tag.
         proof[ident] = dict(acoustic=acoustic, confirmed_aliases=explicit,
+                            artist_aliases72=_choices([item.get('artist')], aliases),
                             file_artist=raw_artist, file_title=raw_title)
         data.append(row)
     result = identify(data)
