@@ -650,11 +650,16 @@ browser('Bestand filtert alle Einträge über Seiten hinweg, kennzeichnet Inakti
   const inventory=Array.from({length:41},(_,i)=>({image:'test/app:'+i,containers:['svc-'+i],inactive:[],
     state:'Aktuell',platform:'linux/arm64',last:1700000000,detail:''}));
   Object.assign(inventory[39],{state:'Ohne Registry',inactive:['svc-39'],detail:'<img src=x>'});
-  s.status.fleet={inventory,more:true};
+  Object.assign(inventory[0],{state:'Prüffehler',retries:[
+    {check:'Version',failures:2,at:1700001200},{check:'Manifest',failures:1,at:1700002400}]});
+  s.status.fleet={inventory,more:true,retry_at:1700001200,next:1700014400};
   const {root,press,row,input}=await mount(t,s);
   const el=row('fleet');
   assert.equal(input('include',el),null);
   assert.equal(el.querySelectorAll('tbody tr').length,25);
+  assert.match(el.textContent,/Nächste Wiederholung ab .* · Regulär /);
+  assert.match(el.textContent,/Version · 2 Fehlversuche · Wiederholung ab /);
+  assert.match(el.textContent,/Manifest · 1 Fehlversuch · Wiederholung ab /);
   await press('Weitere Images anzeigen',el);
   assert.equal(el.querySelectorAll('tbody tr').length,41);
   const filter=el.querySelector('input[type=search]');

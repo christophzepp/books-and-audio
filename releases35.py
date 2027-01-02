@@ -192,7 +192,10 @@ class _Client:
                     if host == _GITHUB:
                         raise GitHubRateLimit("Abfragelimit des Anbieters erreicht.",
                                               max(self.interval, self.delay or 60), provider="github")
-                    raise ReleaseError("Abfragelimit des Anbieters erreicht.", self.delay or 6 * 3600)
+                    # The six-hour anonymous Docker Hub window does not apply
+                    # to GHCR. Respect explicit limits from either registry.
+                    fallback = 900 if host == _GHCR else 6 * 3600
+                    raise ReleaseError("Abfragelimit des Anbieters erreicht.", max(self.interval, self.delay or fallback))
                 if status in (401, 403, 404):
                     raise ReleaseError("Quelle oder Tag nicht verfügbar. Schreibweise und Leserechte prüfen.",
                                        self.delay or (60 if status == 403 else 0))

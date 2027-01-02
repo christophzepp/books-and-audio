@@ -52,9 +52,12 @@ class Reconcile:
         ]
 
     def docker(self, data, prev):
+        from dockge62 import Catalogue
+        self.catalogue = Catalogue(data, self.now)
         rows, services = data["rows"], data["services"]
         current_targets = {v["target"] for v in rows.values() if v["target"]}
         recent = {event[2] for event in data["events"]}
+        observed_ids = {row["id"] for row in rows.values()} | {event[1] for event in data["events"]}
         self.scan.recheck = set(self.old) | set(self.review) | set(self.scan.old.get("candidates61", {}))
         inactive = set()
         for name, record in self.old.items():
@@ -74,6 +77,17 @@ class Reconcile:
                 continue
             if name in rows or target in current_targets:
                 continue
+            if record["mode"] in ("dockge", "gone") and self.catalogue.declared(target):
+                prev.setdefault(name, dict(old, down=False, missing=self.now))
+                continue
+            if record["mode"] == "dockge":
+                # Restore monitoring if the declaration comes back *before*
+                # its container, or automatic cleanup has been disabled.
+                if self.active:
+                    self.keep(name, record["reason"], "dockge", old)
+                else:
+                    prev.setdefault(name, dict(old, down=False, missing=self.now))
+                continue
             if self.active and record["mode"] == "gone":
                 self.keep(name, record["reason"], "gone", old)
             elif record["mode"] == "gone":
@@ -90,18 +104,30 @@ class Reconcile:
             if proof and not reviewed:
                 self.review.pop(name, None)
             if (name in recent or target in services or name in services.values()
-                    or (row and not dormant(row, old)) or (not row and target in current_targets)):
+                    or (row and not dormant(row, old))
+                    or (not row and (target in current_targets or ident in observed_ids
+                                     or self.catalogue.declared(target)))):
                 self.review.pop(name, None)
                 continue
             test = TEST.fullmatch(target)
             temporary = (test and name == "-".join(test.groups()) + "-1" and not row)
             if (not self.complete or not self.scan.watches(name, target) or old.get("oom")
-                    or old.get("fault61") or old.get("seen_error") or old.get("planned") or old.get("expected")
-                    or not (temporary or reviewed)):
+                    or old.get("fault61") or old.get("seen_error") or old.get("planned") or old.get("expected")):
                 continue
-            if not self.confirmed(name, [ident, target, mode]):
+            key = [ident, target, mode]
+            if not (temporary or reviewed):
+                token = None if row else self.catalogue.removal(old)
+                if not token:
+                    continue
+                mode = "dockge"
+                key = [ident, target, mode, token]
+                if self.now - self.scan.old.get("since", 0) > self.scan.fresh_for:
+                    self.candidates[name] = key
+                    continue
+            if not self.confirmed(name, key):
                 continue
             reason = ("Nie gestartete Instanz" if row else
+                      "Aus Dockge entfernt" if mode == "dockge" else
                       "Entfernte Testinstanz" if temporary else "Aus dem Stack entfernt")
             self.keep(name, reason, mode, old)
             if row:

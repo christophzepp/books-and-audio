@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from operations22 import dump, digest
 import host38
 import managed40
+import music_limit62
 
 DEFAULTS = dict(zone="Europe/Berlin", start="22:00", media_end="00:00", heavy_end="02:30",
                 latest="03:15", end="03:30", tdarr_queue="23:15", tdarr_encode="23:50",
@@ -149,7 +150,7 @@ def _socket_request(path,req):
 def host(req):
     observer=os.getenv("BA22_HOST_SOCKET","/host-bridge/agent.sock")
     execution=os.getenv("BA38_EXEC_SOCKET","")
-    if req["op"] in ("night36","ntfy35"):
+    if req["op"] in ("night36","ntfy35","media62"):
         return _socket_request(observer,req)
     if managed40.selected():
         if req!={"op":"status"}:
@@ -741,8 +742,8 @@ def handle(action,payload,ctx):
                 "fingerprints":{t["id"]:digest(template(t)) for t in cfg["tasks"]},
                 "host":{k:snap.get(k) for k in ("timestamp","approved","approved_tasks","containers","owner","timer_active","last_ok",
                          "free_gib","backup","snapraid","storage","busy","heavy_busy","all_drives_running",
-                         "downloads40","compare_only40")},
-                "night36":data,"managed40":status40,
+                         "downloads40","compare_only40","night62")},
+                "night36":data,"managed40":status40,"media62":music_limit62.view(ops),
                 "execution38":None if status40 else execution_status(cfg,snap,runs,checks,ops),
                 "protected":{"backup":protected["backup_time"],"snapraid":protected["snapraid_time"],
                              "storage":protected["retry_start"]},"today":str(night(now)),"decisions":decisions,"runs":runs,

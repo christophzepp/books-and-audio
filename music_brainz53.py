@@ -4,6 +4,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+import music_limit62 as guard
 from email.utils import parsedate_to_datetime
 
 UA = 'Books-and-Audio/0.1.0 (https://github.com/christophzepp/books-and-audio)'
@@ -31,6 +32,7 @@ class Catalog:
                'release-group': 'artist-credits+releases'}[kind]
         url = f'https://musicbrainz.org/ws/2/{kind}/{key}?inc={inc}&fmt=json'
         time.sleep(max(0, self.next - time.monotonic()))
+        guard.before(url)
         self.next = time.monotonic() + 1.15
         try:
             req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept': 'application/json'})
@@ -41,10 +43,13 @@ class Catalog:
                 data = json.loads(raw)
                 if not isinstance(data, dict) or data.get('id') != key:
                     raise ValueError('Katalogkennung stimmt nicht überein')
+            guard.response(url, 200, {})
             self.failures = 0
             return data
         except (OSError, ValueError) as err:
-            if getattr(err,'code',0) != 404:
+            code = getattr(err, 'code', 0)
+            guard.response(url, code, getattr(err, 'headers', None))
+            if code not in (404, 429, 503):
                 self.failures += 1
                 delay = min(90, 2 ** min(7, self.failures))
                 retry = getattr(err, 'headers', {}).get('Retry-After', '')

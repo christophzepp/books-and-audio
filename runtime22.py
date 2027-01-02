@@ -241,6 +241,12 @@ def worker(peer):
                         ops.prune()
                         gc=time.monotonic()+3600
                     mod.tick(ctx)
+                    # Observation is never part of a maintenance decision or its lock.
+                    import music_limit62
+                    try:
+                        music_limit62.observe(ops,host)
+                    except (ValueError,TypeError,OSError,RuntimeError):
+                        pass  # The GUI marks the previous observation stale.
                 else:
                     with heavy(ctx,peer) as acquired:
                         if not acquired or pressure()["busy"]:

@@ -510,6 +510,20 @@ def _sab_container_stopped(ops, cfg, now):
                     ("created", "paused", "exited", "restarting", "dead", "removing"))
 
 
+def _inventory_due(row, now):
+    """Keep the regular slot independent of failed manifest/version catch-ups."""
+    regular = row.get("next", 0)
+    retry = row.get("retry_at", 0)
+    gap = MIN_RELEASE_MINUTES * 60
+    if ("retry_at" not in row and row.get("error") and not row.get("more")
+            and any(r.get("state") == "Prüffehler" for r in row.get("inventory", []))):
+        # A complete pre-62 scan can already contain an outstanding failure.
+        retry = row.get("last", 0) + gap
+    if retry and max(now, retry) + gap <= regular:
+        return retry
+    return regular
+
+
 def probe(ops, cfg, w, old, now, *, preview=False):
     key = w["kind"]
     if key == "inventory":
@@ -517,8 +531,13 @@ def probe(ops, cfg, w, old, now, *, preview=False):
 
         sources = [d for d in cfg["watches"] if d["kind"] == "docker" and active(cfg, d)]
         rt = runtime(ops)
-        return images38.poll(ops, sources, old, now, rt["cooldown"], preview, status=rt["status"],
-                             hibiscus_reference=w.get("hibiscus_reference", ""))
+        row = rt["status"].get(w["id"], {})
+        retry = not preview and _inventory_due(row, now) <= now < row.get("next", 0)
+        updated, events, details = images38.poll(
+            ops, sources, old, now, rt["cooldown"], preview, status=rt["status"],
+            hibiscus_reference=w.get("hibiscus_reference", ""), retry_only=retry)
+        details["retry_only"] = retry
+        return updated, events, details
     if key == "books":
         return _books(ops, cfg, w, old)
     if key == "sabnzbd" and w.get("local_sab") and _sab_container_stopped(ops, cfg, now):
@@ -772,7 +791,7 @@ def snapshot(ops, message=""):
     for wid, row in rt["status"].items():
         statuses[wid] = {
             k: row[k]
-            for k in ("summary", "available", "last", "next", "error", "pending", "images", "inventory", "more", "backups", "retired61", "retired_backups")
+            for k in ("summary", "available", "last", "next", "error", "pending", "images", "inventory", "more", "backups", "retired61", "retired_backups", "retry_at")
             if k in row
         }
     for wid, row in rt["preview"].items():
@@ -1074,6 +1093,7 @@ def _observe(ops, cfg, revision, w, now, manual=False):
         if key == "inventory":
             row["inventory"] = details.get("inventory", previous.get("inventory", []))
             row["more"] = bool(details.get("more"))
+            row["retry_at"] = details.get("retry_at", 0)
             for registry, until in details.get("registry_pauses", {}).items():
                 rt["cooldown"][registry] = max(rt["cooldown"].get(registry, 0), until)
         if manual:
@@ -1099,10 +1119,20 @@ def _observe(ops, cfg, revision, w, now, manual=False):
                 else:
                     next_at = min(next_at, previous["resume_at"])
             row["next"] = max(now + delay, next_at)
+            if details.get("retry_only"):
+                row["next"] = previous["next"]
+                if "inventory" not in details:
+                    # The host snapshot is stale. Wait for fresh evidence while
+                    # keeping the original cursor and full-scan appointment.
+                    row["retry_at"] = now + max(60, delay)
+                elif row["retry_at"]:
+                    row["retry_at"] = max(now + 2, row["retry_at"])
             row["pending_count"] = previous.get("pending_count", 0) + 1 if pending and not deferred else 0
             failures = previous.get("failures", 0)
-            interim = key == "inventory" and details.get("more") and not failure
-            row["failures"] = failures if pending or interim else failures + 1 if failure else 0
+            # Individual registry errors already carry a one-shot problem and
+            # recovery. Keep the separate host alert for snapshot outages only.
+            source_failure = "" if key == "inventory" and "inventory" in details else failure
+            row["failures"] = failures if pending else failures + 1 if source_failure else 0
             if not pending and (not failure or details.get("partial")):
                 if updated != old:
                     ops.put(source, updated, con)
@@ -1118,14 +1148,16 @@ def _observe(ops, cfg, revision, w, now, manual=False):
             # backup or failure reason into the infrastructure health topic.
             health = w.get("health_category")
             limit = 1 if health else 2
-            if (row["failures"] == limit and failure) or (failures >= limit and not pending and not interim and not failure):
+            if not pending and ((row["failures"] == limit and source_failure) or
+                                (failures >= limit and not source_failure)):
                 label = KINDS[key] + " · " + (w["target"] or wid)
                 alert = dict(
-                    id=digest([wid, now, failure]),
-                    kind="problem" if failure else "recovery",
-                    priority=4 if failure else 3,
-                    title=("Prüfung gestört · " if failure else "Prüfung wieder verfügbar · ") + label,
-                    message=failure or "Die Quelle konnte wieder abgefragt werden.",
+                    id=digest([wid, now, source_failure]),
+                    kind="problem" if source_failure else "recovery",
+                    priority=4 if source_failure else 3,
+                    title=("Prüfung gestört · " if source_failure else "Prüfung wieder verfügbar · ") + label,
+                    message=source_failure or ("Der Docker-Bestand ist wieder verfügbar. Image-Prüfungen laufen separat."
+                                               if key == "inventory" else "Die Quelle konnte wieder abgefragt werden."),
                 )
                 if health:
                     _record(rt, cfg, w, [alert], now, not old, probe_alert=True)
@@ -1224,6 +1256,8 @@ def tick(ctx):
 
     def due(w):
         row = rt["status"].get(w["id"], {})
+        if w["kind"] == "inventory":
+            return _inventory_due(row, now)
         when = max(rt["cooldown"].get(_provider(w), 0), row.get("next", 0))
         # A later provider pause or a restart can move the retry too close
         # to its regular slot. Coalesce them instead of polling twice.

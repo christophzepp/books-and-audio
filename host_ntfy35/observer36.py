@@ -101,7 +101,19 @@ def load(base):
         cfg.get("nextcloud_container", "nextcloud")
     ):
         raise ValueError("Ungültiger Container")
+    if "dockge62" in raw:
+        private(base / "dockge62.py", stat.S_IFREG, 0o600)
+        if not isinstance(raw["dockge62"], str) or not ntfy_host35.NAME.fullmatch(raw["dockge62"]):
+            raise ValueError("Dockge-Container prüfen")
+        cfg["dockge62"] = raw["dockge62"]
+    if type(raw.get("media62", False)) is not bool:
+        raise ValueError("Für media62 ist ein Schalter erforderlich")
     loaded = ntfy_host35.Observer({"ntfy35": cfg})
+    if raw.get("media62", False):
+        private(base / "brainz62.py", stat.S_IFREG, 0o600)
+        import brainz62
+        loaded.media62 = brainz62.Collector()
+
     loaded.night36 = None
     if night:
         import night_host36
@@ -119,6 +131,8 @@ def peer_uid(conn):
 
 def dispatch(observer, data):
     req = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+    if req == {"op": "media62"}:
+        return observer.media62.request() if hasattr(observer, "media62") else {}
     # No execution API or scheduler status is available on this socket.
     if req == {"op": "status"}:
         return {"night36": True} if observer.night36 is not None else {}

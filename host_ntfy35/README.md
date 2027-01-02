@@ -64,3 +64,9 @@ Der Kopia-Bericht erwartet root-eigene, gegen fremde Schreibzugriffe geschützte
 ```sh
 setfacl -m u:1000:r-x,g::---,m::r-x,o::---,d:u::rwx,d:u:1000:r--,d:g::---,d:m::r--,d:o::--- /var/lib/books-kernel35
 ```
+
+## Optionale Beobachtungen ab Beta 62
+
+Im Objekt `ntfy35` der privaten `host.json` aktiviert `"dockge62": "dockge-dockge-1"` den Abgleich über den angegebenen lokalen Dockge-Container. Dazu `dockge62.py` neben `ntfy_host35.py` ablegen. Die Prüfung verwendet nur Bestandsdaten. Die Bestätigung über `confirm_inventory` bleibt erforderlich.
+
+`"media62": true` aktiviert für einen lokalen Container namens `jellyfin` den Zugriff auf dessen Tagesprotokolle unter `/config/log/log_YYYYMMDD.log` in Berliner Zeit. Dazu `brainz62.py` neben dem Beobachter ablegen. Der Beobachter liest beim ersten Abruf maximal 16 MiB je Tagesdatei, danach nur neue Daten mit Überlappung. Er übermittelt dem angemeldeten Dienst Zeiten, Zähler, Fehlerart, gekürzte Dateinamen und gekürzte Pfadprüfsummen. Eine fehlende oder abgeschnittene Messung ist kein fehlerfreier Befund. Beide optionalen Dateien benötigen Modus 0600. Nach der Prüfung mit `--check` den Beobachter neu starten.

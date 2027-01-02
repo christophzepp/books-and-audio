@@ -11,6 +11,7 @@ from operations22 import digest
 # version family. No credentials, image layers, Docker mutations, or tag guessing.
 PLATFORM = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
 PIN = re.compile(r"sha256:[a-f0-9]{64}")
+RETRY_DELAYS = (900, 1800, 3600, 7200, 14400, 21600)
 
 
 def plan(rows, containers=(), *, hibiscus_reference=""):
@@ -146,6 +147,15 @@ def _view(plan, statuses, results, remaining, pauses, now):
         changed = []
         keys = [key] + ([version] if version else [])
         waiting = any(k in remaining for k in keys)
+        retries = []
+        for k in keys:
+            if k in remaining:
+                continue
+            result = results.get(k, {})
+            retry_at = _retry_at(plan["tasks"][k], result, pauses)
+            if retry_at:
+                retries.append(dict(check="Manifest" if k == key else "Version",
+                                    failures=result.get("failures", 1), at=retry_at))
         if current.get("config_id"):
             changed = [n for n in names if _differs(plan["installed"][n], current)]
             if changed:
@@ -165,8 +175,10 @@ def _view(plan, statuses, results, remaining, pauses, now):
             detail.append("GitHub-Release " + stable["latest"] + " mit GHCR-Manifest bestätigt")
         elif stable.get("newer"):
             detail.append("Neuere stabile Version " + stable["latest"])
-        if problem:
-            detail.append(problem)
+        if current.get("error"):
+            detail.append("Manifest · " + current["error"])
+        if stable.get("error"):
+            detail.append("Version · " + stable["error"])
         if any(u in remaining and _available(plan["tasks"][u], pauses) > now for u in keys):
             detail.append("Abfragepause der Quelle")
         state = ("Ausstehend" if waiting else "Prüffehler" if problem else
@@ -174,7 +186,10 @@ def _view(plan, statuses, results, remaining, pauses, now):
                  "Update" if changed or stable.get("newer") else "Aktuell")
         rows.append(dict(image=image, platform=platform, containers=names,
                          inactive=[n for n in names if statuses.get(n) not in (None, "running")],
-                         state=state, detail=" · ".join(detail), last=current.get("last", 0)))
+                         state=state, detail=" · ".join(detail),
+                         last=max(current.get("last", 0), stable.get("last", 0))))
+        if retries:
+            rows[-1]["retries"] = retries
     for name in plan["unverified"]:
         rows.append(dict(image="Lokal / privat / unbelegt", platform="", containers=[name],
                          inactive=[name] if statuses.get(name) not in (None, "running") else [],
@@ -195,7 +210,17 @@ def _available(task, pauses):
     return until
 
 
-def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None, hibiscus_reference=""):
+def _retry_at(task, result, pauses):
+    """Derive the next catch-up from durable evidence, including pre-62 errors."""
+    if not result.get("error") or not _provider(task):
+        return 0
+    failures = result.get("failures", 1)
+    delay = RETRY_DELAYS[min(failures, len(RETRY_DELAYS)) - 1]
+    return max(result.get("last", 0) + delay, _available(task, pauses))
+
+
+def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None, hibiscus_reference="",
+         retry_only=False, clock=None):
     """Advance exactly one job, persisting progress and retiring obsolete jobs."""
     p = plan(rows, containers, hibiscus_reference=hibiscus_reference)
     tasks = p["tasks"]
@@ -203,7 +228,7 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None,
     cycle = old.get("cycle", 0)
     if old.get("recheck"):
         results = {k: dict(v, cycle=-1) if v.get("error") else v for k, v in results.items()}
-    elif not old.get("more") and not preview:
+    elif not old.get("more") and not preview and not retry_only:
         cycle += 1
     remaining = {k for k in tasks if results.get(k, {}).get("cycle") != cycle}
     pauses = dict(cooldown)
@@ -223,12 +248,19 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None,
                                      ", ".join(sorted(selection))))
     # Oldest first, regardless of inventory order or restarts. A provider with a
     # cooldown cannot starve independent registries.
-    eligible = [k for k in remaining if _available(tasks[k], pauses) <= now]
+    if retry_only:
+        # A new container, or the successful half of a versioned image, must
+        # never turn a retry into a fleet-wide scan. Re-read shared limits now.
+        eligible = [k for k, result in results.items() if k not in remaining
+                    and 0 < _retry_at(tasks[k], result, pauses) <= now]
+    else:
+        eligible = [k for k in remaining if _available(tasks[k], pauses) <= now]
     if eligible and not preview:
         k = min(eligible, key=lambda x: (results.get(x, {}).get("last", 0), bool(tasks[x].get("stable")), x))
         task, old_result = tasks[k], results.get(k, {})
         provider = _provider(task)
         ref = task["target"] + (":" + task["tag"] if task["tag"] else "@" + task["pin"])
+        check_label = "Version" if task.get("stable") else "Manifest"
         published = None
         if task.get("stable") and (project := releases35.stable_project(task["target"], task["tag"])):
             # Share only a recent successful observation in this inventory pass.
@@ -240,27 +272,32 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None,
         try:
             result, extra, delay = _query(task, p["installed"], old_result, published=published)
             github_wait = result.pop("github_retry_after", 0)
-            if github_wait:
-                pauses["github"] = max(pauses.get("github", 0), now + github_wait)
             if extra and task.get("stable") and not task.get("reference"):
                 members = [name for name, row in p["installed"].items() if row["version"] == k]
                 claim = receipt_target(task["target"], task["tag"], "tag", result["latest"], members)
                 extra = [dict(e, drydock=claim) if e["kind"] == "update" else e for e in extra]
             events.extend(extra)
             if old_result.get("error"):
-                events.append(_event([k, now, "ok"], "Image-Prüfung wieder verfügbar", ref, "recovery"))
+                events.append(_event([k, now, "ok"], "Image-Prüfung wieder verfügbar",
+                                     ref + " · " + check_label, "recovery"))
         except releases35.ReleaseError as exc:
             delay = exc.retry_after
             provider = exc.provider or provider
-            if exc.github_retry_after:
-                pauses["github"] = max(pauses.get("github", 0), now + exc.github_retry_after)
-            result = dict(old_result, error=str(exc)[:180])
+            github_wait = exc.github_retry_after
+            failures = old_result.get("failures", 1 if old_result.get("error") else 0) + 1
+            result = dict(old_result, error=str(exc)[:180], failures=failures)
             if not old_result.get("error"):
-                events.append(_event([k, now, "error"], "Image-Prüfung fehlgeschlagen", ref + " · " + result["error"], "problem"))
+                events.append(_event([k, now, "error"], "Image-Prüfung fehlgeschlagen",
+                                     ref + " · " + check_label + " · " + result["error"], "problem"))
+        # Count provider pauses from receipt even after a slow paginated poll.
+        if clock:
+            now = max(now, clock())
+        if github_wait:
+            pauses["github"] = max(pauses.get("github", 0), now + github_wait)
         if delay and provider:
             pauses[provider] = max(pauses.get(provider, 0), now + delay)
         results[k] = dict(result, cycle=cycle, last=now)
-        remaining.remove(k)
+        remaining.discard(k)
     view, updates = _view(p, containers, results, remaining, pauses, now)
     for row in view:
         if row["state"]=="Ohne Registry" and row["containers"][0] in (local_ids or {}):
@@ -286,8 +323,9 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None,
                f"{len(p['unverified'])} ohne Registry · {len(tasks)-len(remaining)}/{len(tasks)} Prüfungen, "
                f"{sum(r['state'] == 'Update' for r in view)} Updates, "
                + (f"{apps} Programm-Update{'s' if apps != 1 else ''}, " if apps else "") + f"{errors} Fehler.")
-    more = bool(remaining)
-    details = dict(inventory=view, summary=summary, more=more, registry_pauses=pauses)
+    more = bool(remaining) and (not retry_only or bool(old.get("more")))
+    retry_at = min((entry["at"] for row in view for entry in row.get("retries", [])), default=0)
+    details = dict(inventory=view, summary=summary, more=more, registry_pauses=pauses, retry_at=retry_at)
     if pauses.get("github", 0) > cooldown.get("github", 0):
         # The controller applies a new delay from completion of the network call.
         details["github_retry_after"] = pauses["github"] - now
@@ -298,7 +336,8 @@ def step(rows, containers, old, now, cooldown, preview=False, *, local_ids=None,
     return dict(cycle=cycle, more=more, identities=identities, results=results, updates=changes), events, details
 
 
-def poll(ops, watches, old, now, cooldown, preview=False, *, status=None, hibiscus_reference=""):
+def poll(ops, watches, old, now, cooldown, preview=False, *, status=None, hibiscus_reference="",
+         retry_only=False):
     """Read only complete Docker snapshots. A gap must never remove containers."""
     rows, statuses, local_ids = [], {}, {}
     with ops.transaction(False) as con:
@@ -318,7 +357,7 @@ def poll(ops, watches, old, now, cooldown, preview=False, *, status=None, hibisc
         return old, [], dict(more=True, retry_after=60, partial="Zuerst eine Docker-Prüfung aktivieren.")
     try:
         return step(rows, statuses, old, now, cooldown, preview, local_ids=local_ids,
-                    hibiscus_reference=hibiscus_reference)
+                    hibiscus_reference=hibiscus_reference, retry_only=retry_only, clock=ops.clock)
     except (ValueError, KeyError, TypeError):
         # Two overlapping Docker filters may briefly straddle a replacement.
         return old, [], dict(more=True, retry_after=60, partial="Docker-Bestand unvollständig oder widersprüchlich.",

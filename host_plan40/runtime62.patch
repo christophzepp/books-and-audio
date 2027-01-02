@@ -1,0 +1,219 @@
+--- a/jellyfin_adapter.py
++++ b/jellyfin_adapter.py
+@@ -108,16 +108,16 @@
+ def _task(value, task_id, key):
+     if (not isinstance(value, dict) or value.get('Id') != task_id
+             or value.get('Key') != key or value.get('State') not in STATES):
+         raise ValueError('Task identity or state changed')
+-    return {'State': value['State'],
++    return {'State': value['State'], 'progress62': value.get('CurrentProgressPercentage'),
+             'LastExecutionResult': _result(value.get('LastExecutionResult'), task_id, key)}
+
+
+ def run_task(key, *, request, app_epoch, deadline, minimum_start_seconds=0,
+              now=time.time, sleep=time.sleep, checkpoint=lambda: None,
+              on_receipt=lambda receipt: None, poll_interval=2.0,
+-             cancel_timeout=60.0):
++             cancel_timeout=60.0, budget62=None):
+     """Return a freshly correlated Completed receipt, otherwise raise.
+
+     A running task is followed without POST only when its previous task result
+     supplies a known baseline ID/start timestamp. Its next result must have a new
+@@ -191,8 +191,10 @@
+                    'task_id': task_id, 'mode': mode, 'app_epoch_sha256': epoch_hash,
+                    'may_be_running': in_flight and not terminal,
+                    'cancellation_confirmed': cancellation_confirmed,
+                    'terminal_status': terminal_status, **details}
++        if budget62 is not None:
++            receipt['budget62'] = budget62.summary()
+         try:
+             on_receipt(receipt)
+         except Exception:
+             fail('receipt_persistence_failed')
+@@ -351,8 +353,15 @@
+                     return receipt
+                 fail('task_' + terminal_status.lower())
+             if current['State'] == 'Running' and first_running_at is None:
+                 first_running_at = clock()
++            if (key == 'RefreshLibrary' and mode == 'submitted' and budget62 is not None
++                    and current['State'] == 'Running'):
++                at = clock()
++                proposed = budget62.observe(at, current.get('progress62'))
++                if deadline < proposed <= budget62.limit and clock() < deadline:
++                    deadline = proposed
++                    record('observing', task_state=current['State'])
+             if current['State'] != last_state:
+                 last_state = current['State']
+                 record('observing', task_state=last_state)
+             sleep(min(poll_interval, guard()))
+--- a/runner.py
++++ b/runner.py
+@@ -27,8 +27,10 @@
+ from tubearchivist_adapter import TubeArchivistAdapter, parse_output
+ from playback_preference import Preference
+ from process_scope import isolated_snapraid
+ from tdarr_adapter import run_tdarr, TdarrRunError
++import night_budget62
++from brainz62 import pressure62
+
+ STATE = Path('/var/lib/media-nightly')
+ BERLIN = ZoneInfo('Europe/Berlin')
+ STOP = False
+@@ -296,8 +298,13 @@
+         atomic_json(self.path, self.record)
+         atomic_json(STATE / 'active.json', self.record)
+
+     def receipt(self, value):
++        if self.phase.get('name') == 'tdarr_video' and (value.get('may_be_running') is True
++                or value.get('reason') == 'launch_intent'):
++            self.phase['launch_seen62'] = True
++        if self.phase.get('name') == 'jellyfin_library' and 'budget62' in value:
++            self.phase['budget62'] = value['budget62']
+         if type(value.get('may_be_running')) is bool:
+             self.phase['may_be_running'] = value['may_be_running']
+         self.phase['receipt'] = value
+         self.save()
+@@ -382,13 +389,52 @@
+             if epoch('tubearchivist') != identity:
+                 raise Blocked('ta_instance_changed')
+             self.receipt({**result, 'epoch': identity})
+
++    def available62(self):
++        # A fresh try-lock supplements the existing admission. No lock is
++        # retained for a scan, playback delay or the Tdarr processing run.
++        if STOP or maintenance_busy():
++            return False
++        state = command(['systemctl', 'show', 'stacks-backup.service',
++                         '-p', 'ActiveState', '--value'], timeout=3).strip()
++        if state != 'inactive':
++            return False
++        try:
++            with janitorr_state_change_lock(timeout=0):
++                return not STOP
++        except Blocked:
++            return False
++
++    def request62(self, app):
++        if app in ('bookshelf', 'chaptarr'):
++            from book_pilot_nightly import BookPilotTransport
++            return BookPilotTransport(app, self.checkpoint,
++                lambda: janitorr_state_change_lock(timeout=0), 0)
++        return Transport(app)
++
++    def deferred_tdarr62(self, result):
++        limits = windows(self.window['start'])
++        if not night_budget62.retry_tdarr(result, self.phase.get('launch_seen62', False),
++                                          time.time(), limits):
++            return False
++        self.phase['before_retry62'] = dict(result)
++        self.save()
++        def available():
++            return self.preference.check() is False and self.available62()
++        try:
++            return night_budget62.wait_idle(available,
++                until=min(limits['tdarr_admission_end'] - 300, limits['tdarr_encoder_end'] - 600,
++                          limits['tdarr_end'] - 1200), stopped=lambda: STOP)
++        except Exception:
++            return False
++
+     def run_tdarr(self):
+         # Derive from the original night start, also for a reviewed continuation
+         # of a TA run whose older persisted window predates Tdarr integration.
+         limits = windows(self.window['start'])
+-        deadline = min(time.time() + 3600, limits['tdarr_end'])
++        first = datetime.fromisoformat(self.phase['started']).timestamp()
++        deadline = min(first + 3600, limits['tdarr_end'])
+         encoder_deadline = min(deadline - 600, limits['tdarr_encoder_end'])
+         return run_tdarr(deadline=deadline,
+             admission_deadline=min(limits['tdarr_admission_end'], encoder_deadline),
+             encoder_deadline=encoder_deadline,
+@@ -661,8 +707,13 @@
+                     self.phase.update(status='running',
+                         started=datetime.now(timezone.utc).isoformat())
+                     self.save()
+                     result = self.run_tdarr()
++                    if self.deferred_tdarr62(result):
++                        self.checkpoint()
++                        self.phase['retry62'] = True
++                        self.save()
++                        result = self.run_tdarr()
+                     self.phase.update(status=('completed' if result['status'] == 'completed'
+                         else 'deferred_tdarr'), may_be_running=False,
+                         reason=result['reason'], finished=datetime.now(timezone.utc).isoformat())
+                     self.receipt(result)
+@@ -716,10 +767,14 @@
+                     self.save()
+                     continue
+                 self.checkpoint()
+                 if (name, kind, task) == ('jellyfin_library', 'jf', 'RefreshLibrary'):
+-                    deadline = library_deadline(time.time(), minutes, self.window['tdarr_end'],
++                    start = time.time()
++                    deadline = library_deadline(start, minutes, self.window['tdarr_end'],
+                                                 self.window['finish'])
++                    allowance = night_budget62.LibraryBudget(start, minutes, self.window, deadline,
++                        pressure=pressure62, available=self.available62)
++                    self.phase['budget62'] = allowance.summary()
+                 else:
+                     deadline = min(time.time() + minutes * 60,
+                                    self.window['heavy_end'] if heavy else self.window['finish'])
+                 self.phase['status'] = 'running'
+@@ -746,9 +801,10 @@
+                     elif kind == 'jf':
+                         run_task(task, request=self.jf, app_epoch=lambda: epoch('jellyfin'),
+                             deadline=deadline, minimum_start_seconds=60,
+                             checkpoint=lambda: self.jf_checkpoint(heavy), on_receipt=self.receipt,
+-                            poll_interval=5, cancel_timeout=300 if task == 'RefreshLibrary' else 60)
++                            poll_interval=5, cancel_timeout=300 if task == 'RefreshLibrary' else 60,
++                            budget62=allowance if name == 'jellyfin_library' else None)
+                     elif kind in ('bazarr', 'bazarr_health', 'bazarr_missing', 'bazarr_upgrade'):
+                         self.run_bazarr(kind, task, deadline)
+                     else:
+                         self.run_book(task, deadline)
+@@ -799,8 +855,9 @@
+                     raise
+                 self.phase.update(status='completed', may_be_running=False,
+                                   finished=datetime.now(timezone.utc).isoformat())
+                 self.save()
++            night_budget62.probe_folders(self, self.request62, epoch)
+             self.record['status'] = 'completed_with_deferrals' if any(
+                 p['status'].startswith('deferred') for p in self.record['phases']) else 'completed'
+         except Exception as error:
+             if isinstance(error, (JellyfinRunError, BazarrRunError, ArrRunError, JanitorrRunError, TdarrRunError)):
+--- a/night_host.py
++++ b/night_host.py
+@@ -245,10 +245,22 @@
+         return {"status":"deferred","reason":"lidarr_sync_unavailable"}
+
+
+ def phase(ctx,name):
+-    try:
+-        permitted=can_start(ctx,name)
++    # Reconsider a transient gate before the first attempt only. The original
++    # phase still fences its search and sync via both journals and the lease.
++    import night_budget62
++    waited = []
++    def admission(ctx, name):
++        try:
++            ok = can_start(ctx, name)
++        except Exception:
++            ok = False
++        if not ok:
++            waited.append(True)
++        return ok
++    try:
++        permitted=night_budget62.admit_neutarr(ctx,name,admission,sync_window,local)
+     except Exception:
+         permitted=False
+     if not permitted:
+         return {"status":"deferred","reason":"backup_storage_or_capacity"}
+@@ -318,8 +330,10 @@
+     if (p.returncode==0 and before.get("status")=="completed"
+             and receipt.get("state")!="already_finished"
+             and phase_outcome(name,receipt)=="completed"):
+         receipt["lidarr_after"]=lidarr_sync(ctx,name,"after")
++    if waited:
++        receipt['retry62'] = True
+     return receipt
+
+
+ def evening(ctx):

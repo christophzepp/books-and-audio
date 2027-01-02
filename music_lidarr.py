@@ -37,10 +37,12 @@ class MissingResource(RuntimeError):
 
 def request(url, params, headers, data=None, method=None, auth=None, *, status_only=False, read_timeout=20):
     import care25_transport
+    import music_limit62 as guard
     with requests.Session() as session:
-        care25_transport.configure(session, readonly=data is None and method in (None, 'GET'))
+        care25_transport.configure(session, readonly=not guard.applies(url) and data is None and method in (None, 'GET'))
         read_timeout = care25_transport.timeout(read_timeout)
         session.trust_env = False
+        guard.before(url)
         with session.request(
             method or ('GET' if data is None else 'POST'),
             url,
@@ -52,6 +54,8 @@ def request(url, params, headers, data=None, method=None, auth=None, *, status_o
             allow_redirects=False,
             timeout=(4, read_timeout),
         ) as response:
+            if guard.applies(url):
+                guard.response(url, response.status_code, response.headers)
             if status_only:
                 return response.status_code
             if response.status_code == 404:

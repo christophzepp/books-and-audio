@@ -528,6 +528,14 @@ def snapshot(cfg, now, read=document, unit=service, *, backup_journal=None):
             except (OSError, ValueError, TypeError, KeyError):
                 pass  # An optional observation never grants anything on its own.
     state.update(runner(report, now, zone, sidecar, watch))
+    # Additional display evidence only. Never feed native end timestamps or
+    # retry proposals into phase_states, execution grants or dependencies.
+    if "night_budget62.py" in cfg.get("native_hashes40", {}):
+        try:
+            import night_budget62
+            state["night62"] = dict(night_budget62.summary(report), started=timestamp(report["started"]))
+        except (ImportError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            pass
     recovered = (path == Path("/var/lib/media-nightly/active.json")
                  and apply_recovery(state, report, read, current, now, zone))
     if not _successful(current) and not recovered:

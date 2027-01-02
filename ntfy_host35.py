@@ -547,6 +547,16 @@ class Observer:
                 data["drydock"] = {"state":"unavailable"}
         if len(json.dumps(data)) > 258000:
             data.update(images=[], images_unavailable=True)
+        if self.cfg.get("dockge62"):
+            # A local, explicit grant only. Never let a busy or unavailable
+            # Dockge interrupt Docker health, events or registry monitoring.
+            try:
+                from dockge62 import inventory
+                require(data.get("verified") is True)
+                data["dockge62"] = inventory(rows, self.run, self.cfg["dockge62"], now)
+                require(len(json.dumps(data)) <= 258000)
+            except Exception:
+                data["dockge62"] = {"state": "unavailable"}
         return data
 
 
@@ -700,6 +710,7 @@ class Scan:
         self.events = []
         self.details = {}
         self.cleanup = options.get("auto_cleanup", True) is True
+        self.fresh_for = max(300, int(options.get("minutes", 1)) * 120)
         self.include = set(options.get("include", []))
         self.exclude = set(options.get("exclude", []))
 
@@ -725,7 +736,8 @@ class Scan:
         now = self.stamp
         from retirement61 import Reconcile
         prev = dict(self.old.get("containers", {}))
-        inactive = Reconcile(self, data).docker(data, prev)
+        reconcile = Reconcile(self, data)
+        inactive = reconcile.docker(data, prev)
         current = self.new["containers"] = {}
         rows, services = data["rows"], data["services"]
         known = {row["target"]: name for name, row in rows.items() if row["target"]}
@@ -756,8 +768,11 @@ class Scan:
             restart = raised or ("restart" in recent and not same.get("just_restarted") and not planned)
             checkpoint = dict(id=ident, target=target, count=row["restarts"], oom=row["oom"], expected=target in services,
                               persistent=row["persistent"], down=was_down)
+            if same.get("managed62") or (reconcile.complete and reconcile.catalogue.declared(target)):
+                checkpoint["managed62"] = True
             if row["oom"] or (status in ("exited", "dead") and row["exit"] != 0 and not planned) or (
-                    old.get("fault61") and (status != "running" or health not in ("healthy", ""))):
+                    old.get("fault61") and (status != "running" or health not in ("healthy", ""))) or (
+                    not planned and (health == "unhealthy" or status in ("dead", "restarting", "paused"))):
                 checkpoint["fault61"] = True
             if raised:
                 checkpoint["just_restarted"] = True
@@ -894,6 +909,11 @@ class Scan:
                             (" Drydock-Belege nicht lesbar." if data.get("drydock",{}).get("state")=="unavailable" else "") +
                             (" Image-Bestand nicht lesbar." if data.get("images_unavailable") else "") +
                             (" Compose-Bestand wird ergänzt." if data["pending"] else ""))
+        if "dockge62" in data:
+            snapshot = self.details["dockge62"] = reconcile.catalogue.summary()
+            self.details["summary"] += (
+                f" Dockge · {snapshot['projects']} Projekte geprüft, {snapshot['excluded']} ausgenommen."
+                if snapshot["state"] == "ready" else " Dockge-Bestand unbestätigt, automatische Zuordnung pausiert.")
 
     def systemd(self, data):
         units = data["units"]

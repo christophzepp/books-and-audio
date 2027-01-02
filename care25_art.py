@@ -53,10 +53,12 @@ def validate(link, extra=()):
 
 
 def fetch(url, extra=()):
+    import music_limit62 as guard
     with requests.Session() as s:
         s.trust_env = False
         for _ in range(4):
             validate(url, extra)
+            guard.before(url)
             with s.get(
                 url,
                 timeout=(4, 8),
@@ -66,6 +68,8 @@ def fetch(url, extra=()):
                     "User-Agent": "BooksAndAudio/25 (https://github.com/christophzepp/books-and-audio)"
                 },
             ) as r:
+                if guard.applies(url):
+                    guard.response(url, r.status_code, r.headers)
                 if r.is_redirect:
                     url = urljoin(url, r.headers["Location"])
                     continue

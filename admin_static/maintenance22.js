@@ -369,6 +369,70 @@ window.BAmaintenance22=async function(root,call){
     }
     if(last.inflight)create(parent,'p','Ein Auftrag ist möglicherweise noch aktiv. Prüfe den Dienst vor einem erneuten Start.','notice');
   }
+  function followUp62(parent,report){
+    if(!report?.started)return;
+    const b=report.budget,items=report.items||{};
+    const names={tdarr_video:'Tdarr',neutarr_evening:'NeutArr vorab',neutarr_tail:'NeutArr Nachsuche',
+      lidarr_files:'Lidarr',readarr_files:'Readarr',chaptarr_files:'Chaptarr',bookshelf_files:'Bookshelf',
+      jellyfin_library:'Jellyfin-Bibliothek'};
+    const labels={caught_up:'Nachgeholt',native_success:'Eigener Dienstplan erfolgreich',
+      native_end_only:'Dienst meldet Ende, Erfolg offen',next_slot:'Im nächsten regulären Fenster erneut prüfen',
+      review:'Freigabe oder Rückmeldung prüfen'};
+    const rows=Object.entries(items).filter(([k,v])=>Object.hasOwn(names,k)&&Object.hasOwn(labels,v));
+    if(!b&&!rows.length)return;
+    create(parent,'h3','Laufzeit und Nachholung');
+    help(parent,'Medienlauf vom '+date(report.started));
+    if(b){
+      const info={fixed:'Volles Zeitfenster bereits eingeplant.',watching:'Fortschritt wird berücksichtigt.',
+        no_progress:'Kein neuer Fortschritt für eine Verlängerung.',locked:'Verlängerung gesperrt.',
+        extended:'Zeit bei bestätigtem Fortschritt verlängert.'};
+      create(parent,'p','Jellyfin-Bibliothek · '+b.steps+' Verlängerungen · Frist '+date(b.deadline)+' · Grenze '+date(b.limit));
+      help(parent,(info[b.reason]||'')+(b.pressure?' MusicBrainz begrenzt die Abfragen.':''));
+    }
+    if(rows.length)table(parent,['Aufgabe','Nachweis oder nächster Schritt'],rows.map(([k,v])=>[names[k],labels[v]]));
+  }
+  function mediaReport62(parent,report){
+    if(!report)return;
+    const box=create(parent,'section','','record');
+    const title=create(box,'h3','Jellyfin und MusicBrainz');
+    title.id='media62-report';
+    box.setAttribute('aria-labelledby',title.id);
+    const zone=data.config.zone;
+    const formatter=new Intl.DateTimeFormat('de-DE',{timeZone:zone,dateStyle:'medium',timeStyle:'medium'});
+    const validTime=t=>Number.isSafeInteger(t)&&t>0&&t<=8640000000000;
+    const format=t=>validTime(t)?formatter.format(t*1000):'Unbekannt';
+    const count=value=>Number.isSafeInteger(value)&&value>=0?value.toLocaleString('de-DE'):'–';
+    const pause=report.pause;
+    if(pause===0||validTime(pause)&&pause<=Date.now()/1000){
+      help(box,'Keine Abfragepause für MusicBrainz aktiv.');
+    }else if(validTime(pause)){
+      create(box,'p','Books & Audio pausiert MusicBrainz-Abfragen bis '+format(pause)+' ('+zone+').','notice');
+    }else{
+      create(box,'p','Abfragepause für MusicBrainz unbekannt.','notice');
+    }
+    if(!validTime(report.at)){
+      help(box,'Noch kein Protokollbericht von Jellyfin verfügbar.');
+      return;
+    }
+    help(box,'Jellyfin-Protokoll bis '+format(report.at)+' ('+zone+')');
+    if(report.stale)create(box,'p','Der Bericht ist veraltet. Die Werte beziehen sich auf den letzten erfassten Stand.','notice');
+    if(report.partial)create(box,'p','Das Protokoll ist unvollständig. Die tatsächlichen Zahlen können höher liegen.','notice');
+    create(box,'p','MusicBrainz-Überlastungen · '+count(report.limits)+' in 24 Stunden · '+count(report.recent)+' in den letzten 5 Minuten');
+    if(validTime(report.last))help(box,'Letzte Überlastung am '+format(report.last));
+    const files=Array.isArray(report.files)?report.files.slice(0,100).filter(f=>
+      typeof f?.name==='string'&&f.name.length>0&&f.name.length<=160&&!/[\/\\]/.test(f.name)):[];
+    if(!files.length){
+      help(box,report.total===0?'Im erfassten Zeitraum sind keine auffälligen Dateien verzeichnet.':'Dateihinweise nicht verfügbar.');
+      return;
+    }
+    const reasons={probe:'Keine Streams erkannt',invalid:'Ungültige Daten',truncated:'Unvollständige Datei'};
+    const group=create(box,'details');
+    create(group,'summary','Auffällige Dateien · '+files.length+' von '+count(report.total));
+    help(group,'Die Hinweise allein belegen keinen Defekt. Diese Prüfung verändert oder löscht keine Dateien.');
+    table(group,['Dateiname','Letzter Hinweis','Meldungen','Zuletzt gemeldet'],files.map(f=>[
+      f.name,Object.hasOwn(reasons,f.reason)?reasons[f.reason]:'Unbekannter Hinweis',count(f.count),format(f.at)
+    ]));
+  }
   function tdarrExchange(parent,report){
     const box=create(parent,'section','','record');
     const title=create(box,'h3','Tdarr-Sammelaustausch');
@@ -509,6 +573,8 @@ window.BAmaintenance22=async function(root,call){
     }
     if(!data.managed40)execution(overview);
     lastNight(overview,n.protected37?.last);
+    followUp62(overview,data.host?.night62);
+    mediaReport62(overview,data.media62);
     tdarrExchange(overview,n.tdarr39);
     for(const gap of n.gaps||[])create(overview,'p',gap,'notice');
     const protectedIds=new Set(n.protected37?.rows?.map(row=>row.id));

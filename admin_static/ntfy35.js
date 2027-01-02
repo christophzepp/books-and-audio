@@ -508,7 +508,9 @@ window.BAntfy35=async function(root,call){
           if(result.pending)help(info,'Die Hostprüfung läuft. Warte kurz und klicke dann auf „Probelauf erneut prüfen“. Es wird keine Nachricht versendet.');
           if(result.error)create(info,'p',result.error,'notice error');
           if(result.summary)create(info,'p',result.summary);
-          help(info,'Zuletzt '+date(result.last)+' · Nächste Prüfung '+date(result.next));
+          if(k==='inventory'&&result.retry_at&&result.retry_at+900<=result.next){
+            help(info,'Zuletzt '+date(result.last)+' · Nächste Wiederholung ab '+date(result.retry_at)+' · Regulär '+date(result.next));
+          }else help(info,'Zuletzt '+date(result.last)+' · Nächste Prüfung '+date(result.next));
         }
         const spec=grid(extra);
         if(['docker','systemd','kopia'].includes(k)){
@@ -546,6 +548,7 @@ window.BAntfy35=async function(root,call){
           help(extra,'Öffentliches Image auf Docker Hub oder ghcr.io. Name und Tag getrennt eingeben. Der Versionsvergleich ist bei Tags wie v2.1.0 oder 3.13-alpine möglich.');
         }else if(k==='inventory'){
           help(extra,'Übernimmt automatisch den Bestand aktiver Docker-Prüfungen samt deren Filtern. Der Probelauf zeigt den Bestand. Die automatische Prüfung fragt die Registrys schrittweise ab und behält nach einem Neustart ihren Fortschritt.');
+          help(extra,'Bei Fehlern wiederholt Books & Audio nur die betroffene Manifest- oder Versionsprüfung. Die Wartezeit steigt von 15 Minuten auf bis zu 6 Stunden. Längere Anbieterpausen gelten weiterhin. Kurz vor dem nächsten regulären Lauf entfällt der Zusatzversuch.');
           const reference=field(spec,'Hibiscus-Referenz (optional)',item,'hibiscus_reference','text',[],value=>{
             if(!value)delete item.hibiscus_reference;
             resetPermission();
@@ -639,8 +642,13 @@ window.BAntfy35=async function(root,call){
           const ref=create(tr,'td',row.image);ref.style.overflowWrap='anywhere';
           if(row.platform)help(ref,row.platform);
           create(tr,'td',row.containers.map(n=>n+(row.inactive?.includes(n)?' (inaktiv)':'')).join(', '));
-          const result=create(tr,'td',row.state);
-          if(row.detail)help(result,row.detail);
+          const outcome=create(tr,'td',row.state);
+          if(row.detail)help(outcome,row.detail);
+          for(const retry of row.retries||[]){
+            const regular=!result.more&&result.next&&retry.at+900>result.next;
+            const when=regular?'Mit dem regulären Lauf':'Wiederholung ab '+date(retry.at);
+            help(outcome,retry.check+' · '+retry.failures+' Fehlversuch'+(retry.failures===1?'':'e')+' · '+when);
+          }
           create(tr,'td',date(row.last));
         }
         more.hidden=limit>=matches.length;

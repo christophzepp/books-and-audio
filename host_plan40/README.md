@@ -65,3 +65,20 @@ Die zusätzlichen lokalen Tests starten keine Dienste und senden keine Benachric
 ```sh
 python3 -B -m unittest test_backup60 test_roll60
 ```
+
+## Dynamisches Bibliotheksfenster und Nachholung ab Beta 62
+
+Die Bibliotheksprüfung behält ihre freigegebene Obergrenze von 90 Minuten. Ein früher Start nutzt wie bisher höchstens die freigegebene Zeit. Beim Start um 22:32:12 Uhr gilt zunächst die Grenze 23:55 Uhr. Nur wenn der selbst gestartete Auftrag weiterhin läuft und Jellyfin neue Fortschrittswerte bestätigt, kann er bis höchstens 00:02:12 Uhr laufen. Jede Verlängerung braucht eine neue Steigerung in den letzten zwei Minuten. Lücken von über 90 Sekunden, Rücksprünge und unplausible Werte zählen nicht. Bei MusicBrainz-Überlastung beträgt ein Schritt zwei Minuten, sonst fünf. Die letzte Verlängerung wird auf die verbleibende Zeit gekürzt. Fehlende Bestätigung der Sperren verhindert zusätzliche Zeit. Nach Mitternacht bleiben Reserven für Sicherung und GPU-Aufgaben erhalten. Für einen fremden Auftrag gelten die bisherigen Grenzen und der schreibgeschützte Beobachtungsmodus.
+
+Vor dem ersten Start kann Tdarr bei einer Wiedergabe bis zu 150 Sekunden auf eine freie Umgebung warten. Eine erneute Zulassungsprüfung erfolgt nur nach bestätigtem Leerlauf ohne Startabsicht, Verarbeitung oder Veröffentlichung. Die Wartezeit zählt zur bisherigen Stunde. NeutArr prüft eine vorübergehende Sperre vor der ersten Übergabe höchstens zwei Minuten erneut. Die ursprünglichen Zeitfenster, der Kopia-Nachweis, der Abgleich der laufenden Aufträge und das Journal gelten weiterhin. Bleibt die Arbeit gesperrt oder ist das Fenster geschlossen, prüft der nächste reguläre Termin den offenen Bedarf. Ein abgebrochener oder bereits übermittelter Auftrag wird in derselben Nacht nicht automatisch erneut gesendet.
+
+Nach der Medienkette prüft der Ablauf bei zurückgestellten Ordnerscans die eigenen Dienstpläne von Lidarr, Readarr, Bookshelf und Chaptarr über lesende API-Aufrufe. Nur ein zeitlich zugehöriger, eindeutig erfolgreicher, geplanter Gesamtauftrag bestätigt den Erfolg. Ein Ende ohne Befehlsbeleg steht in der Oberfläche gesondert. Die Zusatzbelege verändern weder den ursprünglichen Laufstatus noch die Abhängigkeiten oder die Freigabe weiterer Arbeiten. Unter „Nachtlauf“ erscheinen die Laufzeitgrenzen und die Entscheidungen zur Nachholung.
+
+### Abnahme auf einem bestehenden Host
+
+1. Im Leerlauf die aktiven Modulstände, die geschützte JSON-Konfiguration mit ihren Prüfsummen und den Zeitplan sichern. Den Medienablauf und seine Timer unverändert lassen.
+2. Auf Arbeitskopien der bisherigen Adapter mit `patch --dry-run -p1 < runtime62.patch` die exakten Änderungen an `runner.py`, `jellyfin_adapter.py` und `night_host.py` prüfen. Bei abweichendem Quellstand jede Änderung einzeln abgleichen. Die beiden Python-Module `night_budget62.py` und `brainz62.py` der gleichen Version ergänzen. `host_probe22.py` im Verzeichnis der Hostbrücke ebenfalls aktualisieren.
+3. Die geprüften Module in `native_hashes40`, im Hostmanifest und den Pins für den Medienablauf nachführen. Taskvorlagen, Höchstdauer, andere Schutzprofile und die Datei `clock.json` bleiben unverändert. Die Zeitsteuerung für den Dateitausch nur im Leerlauf kurz pausieren.
+4. Vor und nach der Installation die geschützten Module mit `python3 -ISB` importieren, alle Prüfsummen und die Freigaben kontrollieren. Nach dem Wechsel die Zeitsteuerung und die lesende Hostbrücke neu starten. Die aktuelle Planantwort, den Hoststatus mit dem Feld `night62` und die unveränderten Termine prüfen. Bei einer Abweichung die gesicherten Versionen mit den bisherigen Prüfsummen zurückspielen. Keine Medienaufgabe zur Installation auslösen.
+
+Die Regressionstests laufen mit `python3 -m unittest test_night_budget62 test_library_window59 test_probe36 test_media_adapter36`. Die Simulation unterscheidet die gewährte Laufzeit vom tatsächlichen Erfolg einer künftigen Mediennacht.
