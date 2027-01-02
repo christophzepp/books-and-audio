@@ -16,6 +16,7 @@ import music_pipeline46 as pipeline
 import music_stage56
 import test_backup71
 import test_music22
+import test_music71
 import test_music72
 import test_music_batch
 import test_music_routes52
@@ -135,6 +136,28 @@ class Music73(unittest.TestCase):
         self.assertEqual(x.call('history')['superseded73'], 29)
         self.assertEqual(x.call('history')['index_issue72'], '')
         return x
+
+    def test_03_repeated_verification_crosses_clock_boundary(self):
+        t = self.fixture(test_music71.Index)
+        x = t.x
+        t.db.save(t.job, 'uncertain', 'simulation')
+        with patch('time.time', return_value=x.now):
+            music22.reconcile(t.db, x.api, x.ctx, t.job, x.now)
+        saved = t.db.job(t.job['id'])
+        expires = saved['expires']
+        for seconds in (1, 7):
+            with patch('time.time', return_value=x.now + seconds):
+                again = importer.finalize71(x.api, x.ctx, saved)
+            self.assertEqual(again['timestamp'], x.now)
+            self.assertEqual(saved['expires'], expires)
+        self.assertEqual(t.decoder.call_count, 3)
+        self.assertFalse(x.tick(expires - x.now - 1))
+        self.assertTrue(x.stage.exists())
+        self.assertTrue(x.tick(expires - x.now))
+        self.assertFalse(x.stage.exists())
+        self.assertEqual(x.source.read_bytes(), b'original')
+        self.assertEqual(x.library.read_bytes(), b'tagged')
+        x.api.call.assert_not_called()
 
     def test_03_resumed_releases_only_expired_copy(self):
         x = self.resumed()

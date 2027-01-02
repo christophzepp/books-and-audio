@@ -4,7 +4,7 @@
 
 Die Nummern verweisen auf die 31 Befunde aus der Prüfung von Beta 72.
 
-1. **Musikimport (1–5)**. Der automatische Import prüft die Freigabe auch bei Einzeldateien. Für Archivimporte gelten die Filter am tatsächlichen Ziel. Ein bestätigter Folgeauftrag kann eine veraltete Sperre nach Prüfung der Aufnahme und des Index ablösen. Geprüfte WAV-Arbeitskopien können in den Papierkorb. Die Upload-Vorschau zeigt erkannte Lidarr-Ziele zur Auswahl.
+1. **Musikimport (1–5)**. Der automatische Import prüft die Freigabe auch bei Einzeldateien. Für Archivimporte gelten die Filter am tatsächlichen Ziel. Ein bestätigter Folgeauftrag kann eine veraltete Sperre nach Prüfung der Aufnahme und des Index ablösen. Eine erneute Bestätigung derselben Datei erhält den ursprünglichen Zeitbeleg. Geprüfte WAV-Arbeitskopien können in den Papierkorb. Die Upload-Vorschau zeigt erkannte Lidarr-Ziele zur Auswahl.
 2. **Benachrichtigungen (6–10)**. Jedes Thema bekommt einen eigenen Versandstatus. Ein Timeout lässt die übrigen Ziele weiterlaufen. Geänderte Prioritäten oder Tags verwerfen keine offenen Meldungen. Fortlaufende Nummern, normalisierte Ziele und Bestätigungen bleiben auch beim Kürzen des Verlaufs wirksam.
 3. **Nachtlauf und Überwachung (11–13)**. Der Nachweis des NeutArr-Nachlaufs gehört zu seinem ursprünglichen Lauf. Die zentrale Prüfung wertet weitere Befunde des Wächters aus. HTTP 503 gilt weiter als Störung.
 4. **Katalog und Hörspiele (14–17)**. Widersprüchliche Ausgaben bleiben auch bei gleicher ASIN getrennt. Eine neue Referenz oder die bloße Erreichbarkeit eines Dienstes schließt keine ungeklärten Titel. Der Organizer erkennt doppelte Zielpfade.

@@ -20,7 +20,7 @@ from music_archive44 import _source_name
 from music_recognition52 import normalize
 from music_lidarr import command, positive, upgrade
 from music_audio import Review, copy_checked, digest, mounted, opened, relative, sha256_file, stamp
-from music_activation53 import copy_id72, index_state72
+from music_activation53 import copy_id72, copy_receipt, index_state72
 from music_orphans40 import need
 from music_recovery import album_open, begin_work, remember, cleanup_failed
 
@@ -349,6 +349,8 @@ def finalize71(api, ctx, job):
     """One idempotent physical and index receipt for live and recovered copies."""
     cfg = api.cfg
     method, proof, sent, link = _copy_proof71(job, cfg)
+    original_time = job.get('verified40')
+    original_target = proof.get('target40')
     music22.require_window(ctx)
     imports.physical(api, job, lambda: music22.require_window(ctx))
     ref, tid = job['row'], proof['track']
@@ -385,6 +387,15 @@ def finalize71(api, ctx, job):
              and previous.get('fingerprint') == proof['pcm'] and previous.get('path') == str(target)
              and all(prior['checks'].get(k) == v for k, v in checks.items()), 'Abweichender früherer Medienbeleg')
         checks = dict(prior['checks'])
+        # A repeat verification can cross a wall-clock second. Preserve the
+        # original receipt only after independently rechecking the same bytes,
+        # file identity, command, index and complete signed-off job.
+        if (job.get('status') == 'verified' and job.get('media52') and
+                type(original_time) is int and 0 < original_time <= job['verified40']
+                and original_target == proof['target40'] and prior.get('stamp') == identity
+                and copy_receipt(ctx, cfg, dict(job, verified40=original_time), Path(proof['path']).suffix,
+                                 lookup=lambda source, item: prior)):
+            confirmed['at'] = job['verified40'] = original_time
     mid = media48.record(ctx, 'music', source, item, path=str(target), stamp=identity,
                          checksum=proof['target40'], fingerprint=proof['pcm'],
                          metadata=dict(artist=artist, album=a['title'], title=t['title']),
